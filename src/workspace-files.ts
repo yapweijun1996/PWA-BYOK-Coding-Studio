@@ -1,4 +1,12 @@
 import { VfsError } from './vfs/errors';
+import { codeHighlight } from './tools/code-highlight';
+import { renderUnifiedDiff } from './tools/diff-view';
+import { renderFileTree } from './tools/file-tree';
+import { PREVIEW_SAMPLE_ID, previewSampleFiles } from './tools/preview-sample';
+import { WasmTools } from './tools/worker-client';
+import { workspaceCheckpoints } from './tools/workspace-checkpoints';
+import { workspacePreview } from './tools/workspace-preview';
+import { readWorkspace } from './vfs/read-lock';
 import { OpfsStore } from './vfs/store';
 import { Workspace } from './vfs/workspace';
 import { DEFAULT_IMPORT_LIMITS, exportZip, planImport, type ImportPlan } from './vfs/zip';
@@ -11,23 +19,54 @@ const comparePaths = new Intl.Collator('en-US', { numeric: true }).compare;
 
 type ArchiveSort = { column: 'path' | 'size'; direction: 'ascending' | 'descending' };
 const DEFAULT_ARCHIVE_SORT: ArchiveSort = { column: 'path', direction: 'ascending' };
+const normalizeLineEndings = (text: string) => text.replace(/\r\n?/g, '\n');
+
+interface OpenFile {
+  workspace: Workspace;
+  path: string;
+  revision: number;
+  hash: string;
+  text: string;
+  hasBom: boolean;
+}
+
+async function editedBytes(file: OpenFile, draft: string): Promise<Uint8Array> {
+  if (draft.includes('\0')) throw new Error('Text files cannot contain null bytes.');
+  const limitMessage = `The edited file exceeds ${formatBytes.format(PREVIEW_LIMIT)} bytes.`;
+  if (draft.length > PREVIEW_LIMIT) throw new Error(limitMessage);
+  const endings = file.text.match(/\r\n|[\r\n]/g) ?? [];
+  const firstEnding = endings[0] ?? '\n';
+  let text: string;
+  if (endings.every((ending) => ending === firstEnding)) {
+    text = draft.replaceAll('\n', firstEnding);
+  } else {
+    // Textareas normalize all line endings. Recover the original bytes of unchanged lines.
+    const { diffLines } = await import('diff');
+    const changes = diffLines(normalizeLineEndings(file.text), draft, { timeout: 500 });
+    if (!changes) throw new Error('Could not preserve mixed line endings in this edit. Try a smaller change.');
+    let originalLine = 0;
+    text = changes.map((change) => {
+      if (change.removed) {
+        originalLine += (change.value.match(/\n/g) ?? []).length;
+        return '';
+      }
+      return change.value.replaceAll('\n', () => change.added ? firstEnding : (endings[originalLine++] ?? firstEnding));
+    }).join('');
+  }
+  const bytes = new TextEncoder().encode(file.hasBom ? '\uFEFF' + text : text);
+  if (bytes.byteLength > PREVIEW_LIMIT) throw new Error(limitMessage);
+  return bytes;
+}
 
 function searchText(value: string): string {
   return value.normalize('NFC').toLowerCase();
 }
 
-function readLocked<T>(workspace: Workspace, read: () => Promise<T>): Promise<T> {
-  return navigator.locks.request(`byok-ws:${workspace.id}`, { mode: 'shared' }, async () => {
-    await workspace.refresh();
-    return read();
-  });
-}
-
-async function restoredWorkspaceIds(): Promise<string[]> {
+async function localWorkspaceIds(): Promise<string[]> {
   const root = await navigator.storage.getDirectory();
   const ids: string[] = [];
   for await (const [id, entry] of root.entries()) {
-    if (entry.kind !== 'directory' || !RESTORED_ID.test(id)) continue;
+    if (entry.kind !== 'directory' || (id !== PREVIEW_SAMPLE_ID && !RESTORED_ID.test(id))) continue;
     try {
       const handle = await (entry as FileSystemDirectoryHandle).getFileHandle('manifest');
       const manifest = JSON.parse(await (await handle.getFile()).text());
@@ -112,16 +151,42 @@ function renderArchivePreview(plan?: ImportPlan, filter = '', sort = DEFAULT_ARC
   }
 }
 
-export function workspaceFiles(allowsExport: (path: string) => boolean) {
+export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected, onEditingChange, onClosePreview }: {
+  allowsExport: (path: string) => boolean;
+  onWorkspaceChange: (workspace?: Workspace) => void;
+  onFileSelected: () => void;
+  onEditingChange: (editing: boolean) => void;
+  onClosePreview: () => void;
+}) {
   const workspacePicker = document.querySelector<HTMLSelectElement>('#file-workspace')!;
   const fileFilter = document.querySelector<HTMLInputElement>('#file-filter')!;
   const fileFilterStatus = document.querySelector<HTMLElement>('#file-filter-status')!;
-  const filePicker = document.querySelector<HTMLSelectElement>('#file-picker')!;
+  const fileList = document.querySelector<HTMLUListElement>('#file-list')!;
+  const fileListEmpty = document.querySelector<HTMLElement>('#file-list-empty')!;
+  const fileName = document.querySelector<HTMLElement>('#editor-file-name')!;
+  const fileEmpty = document.querySelector<HTMLElement>('#file-empty p')!;
+  const editorEmpty = document.querySelector<HTMLElement>('#file-empty')!;
   const refreshButton = document.querySelector<HTMLButtonElement>('#refresh-files')!;
   const exportButton = document.querySelector<HTMLButtonElement>('#export-zip')!;
+  const checkpointsButton = document.querySelector<HTMLButtonElement>('#open-checkpoints')!;
   const fileStatus = document.querySelector<HTMLElement>('#file-status')!;
-  const preview = document.querySelector<HTMLPreElement>('#file-preview')!;
+  const editor = document.querySelector<HTMLElement>('#file-editor')!;
+  const preview = document.querySelector<HTMLTextAreaElement>('#file-preview')!;
+  const syntax = codeHighlight(preview, document.querySelector<HTMLPreElement>('#code-highlight')!);
+  const lineForm = document.querySelector<HTMLFormElement>('#file-line-form')!;
+  const lineInput = document.querySelector<HTMLInputElement>('#file-line-input')!;
+  const gutter = document.querySelector<HTMLElement>('#file-gutter')!;
+  const lineNumbers = document.querySelector<HTMLElement>('#file-line-numbers')!;
+  const unlockButton = document.querySelector<HTMLButtonElement>('#unlock-file')!;
+  const diffButton = document.querySelector<HTMLButtonElement>('#preview-file-diff')!;
+  const diffPanel = document.querySelector<HTMLElement>('#file-diff-panel')!;
+  const diffStatus = document.querySelector<HTMLElement>('#file-diff-status')!;
+  const diffText = document.querySelector<HTMLPreElement>('#file-diff')!;
+  const saveButton = document.querySelector<HTMLButtonElement>('#save-file')!;
+  const cancelButton = document.querySelector<HTMLButtonElement>('#cancel-file-edit')!;
+  const copyDraftButton = document.querySelector<HTMLButtonElement>('#copy-file-draft')!;
   const archiveInput = document.querySelector<HTMLInputElement>('#archive-file')!;
+  const archiveDialog = document.querySelector<HTMLDialogElement>('#archive-dialog')!;
   const verifyButton = document.querySelector<HTMLButtonElement>('#verify-zip')!;
   const restoreButton = document.querySelector<HTMLButtonElement>('#restore-zip')!;
   const archiveStatus = document.querySelector<HTMLElement>('#archive-status')!;
@@ -130,105 +195,285 @@ export function workspaceFiles(allowsExport: (path: string) => boolean) {
   let activeWorkspace: Workspace | undefined;
   let viewedWorkspace: Workspace | undefined;
   let workspacePaths: string[] = [];
+  let selectedFilePath = '';
+  let openedFile: OpenFile | undefined;
+  let editBaseline = '';
+  let editing = false;
+  let agentWriting = false;
+  let saving = false;
+  let lineCount = 1;
+  let diffRequest: AbortController | undefined;
+  let diffTimer: number | undefined;
+  const diffWorker = new WasmTools();
+  let archiveWorking = false;
   let importPlan: ImportPlan | undefined;
   let archiveSort = DEFAULT_ARCHIVE_SORT;
   let workspaceRequest = 0;
   let fileRequest = 0;
   let restoreListRequest = 0;
   let exporting = false;
+  const expandedFolders = new Map<string, Set<string>>();
 
   const message = (error: unknown) => error instanceof Error ? error.message : String(error);
-  const defaultFile = () => new Option('Select a file', '');
 
-  function renderFilePicker(selected: string) {
+  const sitePreview = workspacePreview({ allowsPath: allowsExport, openSample: openPreviewSample, onClose: onClosePreview });
+  function publishWorkspace(workspace?: Workspace) {
+    sitePreview.setWorkspace(workspace);
+    onWorkspaceChange(workspace);
+  }
+
+  function updateCheckpointButton() {
+    checkpointsButton.disabled = !viewedWorkspace || editing || agentWriting || archiveWorking;
+  }
+
+  workspaceCheckpoints(
+    () => viewedWorkspace,
+    () => workspacePicker.selectedOptions[0]?.textContent ?? 'Workspace',
+    async (workspace) => { if (workspace === viewedWorkspace) await showWorkspace(); },
+  );
+
+  function showLineNumbers() {
+    if (editor.hidden) return;
+    const lineHeight = Number.parseFloat(getComputedStyle(preview).lineHeight);
+    const scroll = Math.max(0, preview.scrollTop);
+    const first = Math.min(lineCount - 1, Math.floor(scroll / lineHeight));
+    const visible = Math.min(lineCount - first, Math.ceil(preview.clientHeight / lineHeight) + 1);
+    lineNumbers.style.transform = `translateY(${first * lineHeight - scroll}px)`;
+    lineNumbers.textContent = Array.from({ length: visible }, (_, index) => first + index + 1).join('\n');
+  }
+
+  function updateLineNumbers() {
+    const text = preview.value;
+    lineCount = 1;
+    for (let newline = text.indexOf('\n'); newline !== -1; newline = text.indexOf('\n', newline + 1)) lineCount++;
+    lineInput.max = String(lineCount);
+    gutter.style.width = `calc(${Math.max(2, String(lineCount).length)}ch + 1rem)`;
+    showLineNumbers();
+  }
+
+  function syncEditorScroll() {
+    showLineNumbers();
+    syntax.syncScroll();
+  }
+  preview.onscroll = syncEditorScroll;
+  new ResizeObserver(syncEditorScroll).observe(preview);
+  lineForm.onsubmit = (event) => {
+    event.preventDefault();
+    const line = lineInput.valueAsNumber;
+    if (editor.hidden || !Number.isInteger(line) || line < 1 || line > lineCount) return;
+    const text = preview.value;
+    let offset = 0;
+    for (let current = 1; current < line; current++) offset = text.indexOf('\n', offset) + 1;
+    preview.focus();
+    preview.setSelectionRange(offset, offset);
+    preview.scrollLeft = 0;
+    preview.scrollTop = (line - 1) * Number.parseFloat(getComputedStyle(preview).lineHeight);
+    syncEditorScroll();
+  };
+
+  function updateDiff() {
+    window.clearTimeout(diffTimer);
+    diffRequest?.abort();
+    diffText.hidden = true;
+    diffText.textContent = '';
+    const file = openedFile;
+    if (diffPanel.hidden || !file) return;
+    const draft = preview.value;
+    if (draft === editBaseline) {
+      diffStatus.textContent = 'No draft changes.';
+      return;
+    }
+    const request = new AbortController();
+    diffRequest = request;
+    diffStatus.textContent = 'Comparing draft…';
+    diffTimer = window.setTimeout(async () => {
+      try {
+        const bytes = await editedBytes(file, draft);
+        request.signal.throwIfAborted();
+        const before = file.hasBom ? '\uFEFF' + file.text : file.text;
+        const after = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
+        const diff = await diffWorker.diff(before, after, request.signal);
+        if (request.signal.aborted) return;
+        if (diff.error) throw new Error(diff.error);
+        diffStatus.textContent = `Draft diff from revision ${file.revision} · +${diff.added} −${diff.removed}`;
+        renderUnifiedDiff(diffText, diff.unified);
+        diffText.hidden = !diff.unified;
+      } catch (error) {
+        if (!request.signal.aborted) diffStatus.textContent = `Diff unavailable. ${message(error)}`;
+      }
+    }, 150);
+  }
+
+  function setDiffOpen(open: boolean) {
+    diffPanel.hidden = !open;
+    diffButton.textContent = open ? 'Hide Diff' : 'Preview Diff';
+    diffButton.setAttribute('aria-expanded', String(open));
+    updateDiff();
+    if (!open) diffWorker.dispose();
+  }
+
+  function renderFileList(selected: string) {
     const query = searchText(fileFilter.value.trim());
     const paths = query
       ? workspacePaths.filter((path) => searchText(path.slice(path.lastIndexOf('/') + 1)).includes(query))
       : workspacePaths;
-    filePicker.replaceChildren(defaultFile(), ...paths.map((path) => new Option(path, path)));
-    if (paths.includes(selected)) filePicker.value = selected;
-    filePicker.disabled = paths.length === 0;
+    selectedFilePath = paths.includes(selected) ? selected : (paths.find(allowsExport) ?? '');
+    const workspaceId = viewedWorkspace?.id;
+    let expanded = workspaceId ? expandedFolders.get(workspaceId) : undefined;
+    if (!expanded) {
+      expanded = new Set();
+      for (let slash = selectedFilePath.lastIndexOf('/'); slash > 0; slash = selectedFilePath.lastIndexOf('/', slash - 1)) {
+        expanded.add(selectedFilePath.slice(0, slash));
+      }
+      if (workspaceId && paths.length) expandedFolders.set(workspaceId, expanded);
+    }
+    renderFileTree(fileList, paths, selectedFilePath, expanded, Boolean(query));
+    fileListEmpty.hidden = paths.length > 0;
+    fileListEmpty.textContent = query ? 'No matching files.' : 'This workspace is empty.';
     fileFilterStatus.hidden = !query || workspacePaths.length === 0;
     fileFilterStatus.textContent = fileFilterStatus.hidden ? '' : `Showing ${paths.length} of ${workspacePaths.length} files`;
   }
 
   async function refreshRestores() {
     const request = ++restoreListRequest;
-    const ids = await restoredWorkspaceIds();
+    const ids = await localWorkspaceIds();
     if (request !== restoreListRequest) return;
     const selected = workspacePicker.value;
     workspacePicker.replaceChildren(
       new Option('Current demo workspace', ''),
-      ...ids.map((id) => new Option(`Restored workspace ${id.slice(RESTORE_PREFIX.length)}`, id)),
+      ...ids.map((id) => new Option(id === PREVIEW_SAMPLE_ID ? 'Preview sample' : `Restored workspace ${id.slice(RESTORE_PREFIX.length)}`, id)),
     );
     if (ids.includes(selected)) workspacePicker.value = selected;
   }
 
+  async function openPreviewSample() {
+    if (editing || agentWriting || archiveWorking) return;
+    const request = workspaceRequest;
+    const sample = await Workspace.open(await OpfsStore.open(PREVIEW_SAMPLE_ID), { workspaceId: PREVIEW_SAMPLE_ID });
+    if (sample.revision === 0) {
+      try {
+        await sample.commit(previewSampleFiles(), { baseRevision: 0 });
+      } catch (error) {
+        if (!(error instanceof VfsError) || error.code !== 'CONFLICT') throw error;
+      }
+    }
+    await refreshRestores();
+    if (request !== workspaceRequest || editing || agentWriting || archiveWorking) return;
+    workspacePicker.value = PREVIEW_SAMPLE_ID;
+    fileFilter.value = '';
+    await showWorkspace();
+  }
+
   async function showFile() {
+    if (editing) return;
     const request = ++fileRequest;
     const workspace = viewedWorkspace;
-    const path = filePicker.value;
-    preview.hidden = true;
-    preview.textContent = '';
+    const path = selectedFilePath;
+    openedFile = undefined;
+    unlockButton.disabled = true;
+    editor.hidden = true;
+    editorEmpty.hidden = false;
+    fileEmpty.textContent = path ? 'Loading file…' : 'Open a file from the sidebar.';
+    fileName.textContent = path || 'No file open';
+    fileName.title = path;
+    preview.value = '';
+    syntax.update('');
     if (!workspace) return;
     try {
-      const info = await readLocked(workspace, async () => {
+      const info = await readWorkspace(workspace, async () => {
         const rev = workspace.revision;
-        if (!path) return { status: `Revision ${rev} · ${workspace.allPaths().length} files`, text: null };
+        if (!path) return { status: `Revision ${rev} · ${workspace.allPaths().length} files`, file: undefined };
         const entry = workspace.stat(path);
         if (!entry || entry.type !== 'file') throw new Error('File is no longer available. Refresh the list.');
         const label = `${path} · revision ${rev} · ${entry.size} bytes`;
-        if (entry.size > PREVIEW_LIMIT) return { status: `${label} · file exceeds the preview limit`, text: null };
+        if (entry.size > PREVIEW_LIMIT) return { status: `${label} · file exceeds the preview limit`, file: undefined };
+        const { bytes, hash, revision } = await workspace.readBytes(path);
+        if (bytes.includes(0)) return { status: `${label} · binary file`, file: undefined };
         try {
-          const { text } = await workspace.readText(path);
-          if (text.includes('\0')) return { status: `${label} · binary file`, text: null };
-          return { status: label, text };
+          const decoded = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+          const hasBom = decoded.startsWith('\uFEFF');
+          const text = hasBom ? decoded.slice(1) : decoded;
+          return { status: `Read-only · ${label}`, file: { workspace, path, revision, hash, text, hasBom } };
         } catch (error) {
-          if (error instanceof VfsError && error.code === 'NOT_TEXT') {
-            return { status: `${label} · binary or non-UTF-8 file`, text: null };
+          if (error instanceof TypeError) {
+            return { status: `${label} · binary or non-UTF-8 file`, file: undefined };
           }
           throw error;
         }
       });
       if (request !== fileRequest) return;
+      publishWorkspace(workspace);
       fileStatus.textContent = info.status;
-      if (info.text !== null) {
-        preview.textContent = info.text;
-        preview.hidden = false;
-      }
+      openedFile = info.file;
+      if (openedFile) {
+        preview.value = openedFile.text;
+        lineInput.value = '';
+        preview.scrollTop = 0;
+        preview.scrollLeft = 0;
+        editor.hidden = false;
+        editorEmpty.hidden = true;
+        updateLineNumbers();
+        syntax.update(path);
+        unlockButton.disabled = archiveWorking || agentWriting;
+      } else if (path) fileEmpty.textContent = 'Text preview unavailable.';
     } catch (error) {
-      if (request === fileRequest) fileStatus.textContent = message(error);
+      if (request === fileRequest) {
+        fileStatus.textContent = message(error);
+        fileEmpty.textContent = 'Could not read this file.';
+      }
     }
   }
 
   async function showWorkspace() {
+    if (editing) return;
     const request = ++workspaceRequest;
     ++fileRequest;
-    const path = filePicker.value;
+    const path = selectedFilePath;
     const id = workspacePicker.value;
+    if (viewedWorkspace?.id !== (id || activeWorkspace?.id)) sitePreview.setWorkspace();
     viewedWorkspace = undefined;
+    updateCheckpointButton();
+    openedFile = undefined;
+    unlockButton.disabled = true;
     workspacePaths = [];
     fileFilter.disabled = true;
     fileFilterStatus.hidden = true;
-    filePicker.disabled = true;
-    filePicker.replaceChildren(defaultFile());
+    selectedFilePath = '';
+    fileList.replaceChildren();
+    fileListEmpty.hidden = false;
+    fileListEmpty.textContent = 'Loading files…';
     exportButton.disabled = true;
-    preview.hidden = true;
-    preview.textContent = '';
+    editor.hidden = true;
+    editorEmpty.hidden = false;
+    fileEmpty.textContent = 'Loading workspace…';
+    fileName.textContent = 'No file open';
+    fileName.title = '';
+    preview.value = '';
+    syntax.update('');
     fileStatus.textContent = 'Loading files…';
     try {
       const workspace = id ? await Workspace.open(await OpfsStore.open(id), { workspaceId: id }) : activeWorkspace;
-      const paths = workspace ? await readLocked(workspace, async () => workspace.allPaths()) : [];
+      const paths = workspace ? await readWorkspace(workspace, () => workspace.allPaths()) : [];
       if (request !== workspaceRequest) return;
       viewedWorkspace = workspace;
+      updateCheckpointButton();
+      publishWorkspace(workspace);
       workspacePaths = paths;
       fileFilter.disabled = paths.length === 0;
-      renderFilePicker(path);
+      renderFileList(path);
       exportButton.disabled = !workspace || exporting;
       if (workspace) await showFile();
-      else fileStatus.textContent = 'Open a demo workspace to view its files.';
+      else {
+        fileStatus.textContent = '';
+        fileEmpty.textContent = 'Open a workspace to view its files.';
+      }
     } catch (error) {
-      if (request === workspaceRequest) fileStatus.textContent = message(error);
+      if (request === workspaceRequest) {
+        publishWorkspace();
+        fileStatus.textContent = message(error);
+        fileListEmpty.textContent = 'Could not load workspace files.';
+        fileEmpty.textContent = 'Could not open the workspace.';
+      }
     }
   }
 
@@ -237,11 +482,130 @@ export function workspaceFiles(allowsExport: (path: string) => boolean) {
     void showWorkspace();
   };
   fileFilter.oninput = () => {
-    const path = filePicker.value;
-    renderFilePicker(path);
-    if (path !== filePicker.value) void showFile();
+    const path = selectedFilePath;
+    renderFileList(path);
+    if (path !== selectedFilePath) void showFile();
   };
-  filePicker.onchange = showFile;
+  fileList.onclick = (event) => {
+    const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('.file-entry') : null;
+    const path = button?.dataset.path;
+    if (!button || !path || editing) return;
+    onFileSelected();
+    if (path === selectedFilePath) return;
+    fileList.querySelector('[aria-current]')?.removeAttribute('aria-current');
+    button.setAttribute('aria-current', 'true');
+    selectedFilePath = path;
+    void showFile();
+  };
+
+  function warnBeforeLeaving(event: BeforeUnloadEvent) {
+    if (preview.value === editBaseline) return;
+    event.preventDefault();
+    event.returnValue = '';
+  }
+
+  function setEditing(enabled: boolean) {
+    editing = enabled;
+    preview.readOnly = !enabled;
+    unlockButton.hidden = enabled;
+    diffButton.hidden = !enabled;
+    saveButton.hidden = !enabled;
+    cancelButton.hidden = !enabled;
+    copyDraftButton.hidden = true;
+    saveButton.disabled = !enabled || preview.value === editBaseline;
+    cancelButton.disabled = false;
+    workspacePicker.disabled = enabled;
+    refreshButton.disabled = enabled;
+    fileFilter.disabled = enabled || workspacePaths.length === 0;
+    fileList.inert = enabled;
+    exportButton.disabled = enabled || !viewedWorkspace || exporting;
+    archiveBusy(archiveWorking);
+    onEditingChange(enabled);
+    if (enabled) {
+      window.addEventListener('beforeunload', warnBeforeLeaving);
+    } else {
+      window.removeEventListener('beforeunload', warnBeforeLeaving);
+      setDiffOpen(false);
+    }
+  }
+
+  unlockButton.onclick = () => {
+    if (!openedFile || editing || archiveWorking || agentWriting) return;
+    editBaseline = preview.value;
+    setEditing(true);
+    fileStatus.textContent = `Editing ${openedFile.path} · revision ${openedFile.revision}`;
+    preview.focus();
+  };
+  diffButton.onclick = () => setDiffOpen(diffPanel.hidden === true);
+  preview.oninput = () => {
+    saveButton.disabled = !editing || saving || preview.value === editBaseline;
+    updateLineNumbers();
+    syntax.update(selectedFilePath);
+    if (!diffPanel.hidden) updateDiff();
+  };
+  preview.onkeydown = (event) => {
+    if (!editing || event.isComposing || event.altKey || event.shiftKey
+      || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's') return;
+    event.preventDefault();
+    if (!event.repeat && !saveButton.disabled) saveButton.click();
+  };
+  cancelButton.onclick = async () => {
+    if (!editing || saving) return;
+    setEditing(false);
+    await showFile();
+    unlockButton.focus();
+  };
+  copyDraftButton.onclick = async () => {
+    if (!editing || saving) return;
+    try {
+      await navigator.clipboard.writeText(preview.value);
+      if (editing) fileStatus.textContent = 'Draft copied. Cancel to reload the saved file.';
+    } catch {
+      if (!editing) return;
+      preview.focus();
+      preview.select();
+      fileStatus.textContent = 'Draft selected. Use your copy shortcut, then cancel to reload.';
+    }
+  };
+  saveButton.onclick = async () => {
+    const file = openedFile;
+    if (!editing || saving || !file || preview.value === editBaseline) return;
+    saving = true;
+    const draft = preview.value;
+    preview.readOnly = true;
+    saveButton.disabled = true;
+    cancelButton.disabled = true;
+    copyDraftButton.disabled = true;
+    fileStatus.textContent = 'Saving…';
+    try {
+      const bytes = await editedBytes(file, draft);
+      const { revision } = await file.workspace.writeFile(file.path, bytes, {
+        baseRevision: file.revision,
+        expectHash: file.hash,
+        trackUndo: true,
+      });
+      setEditing(false);
+      publishWorkspace(file.workspace);
+      await showFile();
+      if (selectedFilePath === file.path && file.workspace === viewedWorkspace) {
+        fileStatus.textContent = `Saved ${file.path} · revision ${revision} · ${bytes.byteLength} bytes`;
+        unlockButton.focus();
+      }
+    } catch (error) {
+      copyDraftButton.hidden = false;
+      fileStatus.textContent = error instanceof VfsError && error.code === 'CONFLICT'
+        ? 'Workspace changed. Copy your draft, then cancel to load the latest file.'
+        : `Save failed. ${message(error)}`;
+    } finally {
+      saving = false;
+      if (editing) {
+        preview.readOnly = false;
+        saveButton.disabled = preview.value === editBaseline;
+        cancelButton.disabled = false;
+        copyDraftButton.disabled = false;
+      }
+    }
+  };
   refreshButton.onclick = async () => {
     try {
       await refreshRestores();
@@ -252,12 +616,12 @@ export function workspaceFiles(allowsExport: (path: string) => boolean) {
   };
   exportButton.onclick = async () => {
     const workspace = viewedWorkspace;
-    if (!workspace || exporting) return;
+    if (!workspace || exporting || editing) return;
     exporting = true;
     exportButton.disabled = true;
     const request = fileRequest;
     try {
-      const { zip, revision } = await readLocked(workspace, async () => ({
+      const { zip, revision } = await readWorkspace(workspace, async () => ({
         zip: await exportZip(workspace, { exclude: workspace.allPaths().filter((path) => !allowsExport(path)) }),
         revision: workspace.revision,
       }));
@@ -272,15 +636,22 @@ export function workspaceFiles(allowsExport: (path: string) => boolean) {
       if (request === fileRequest) fileStatus.textContent = `Export failed. ${message(error)}`;
     } finally {
       exporting = false;
-      exportButton.disabled = !viewedWorkspace;
+      exportButton.disabled = editing || !viewedWorkspace;
     }
   };
 
   function archiveBusy(busy: boolean) {
+    archiveWorking = busy;
     archiveInput.disabled = busy;
     verifyButton.disabled = busy || !archiveInput.files?.length;
-    restoreButton.disabled = busy || !importPlan;
+    restoreButton.disabled = busy || editing || !importPlan;
+    unlockButton.disabled = busy || agentWriting || !openedFile;
+    updateCheckpointButton();
+    sitePreview.setEditing(editing || agentWriting || busy);
   }
+
+  document.querySelector<HTMLButtonElement>('#open-archive')!.onclick = () => archiveDialog.showModal();
+  document.querySelector<HTMLButtonElement>('#close-archive')!.onclick = () => archiveDialog.close();
 
   function sortArchive(column: ArchiveSort['column']) {
     const direction = column === archiveSort.column
@@ -323,7 +694,7 @@ export function workspaceFiles(allowsExport: (path: string) => boolean) {
   };
   restoreButton.onclick = async () => {
     const plan = importPlan;
-    if (!plan) return;
+    if (!plan || editing) return;
     archiveBusy(true);
     archiveStatus.textContent = 'Restoring ZIP…';
     const id = RESTORE_PREFIX + crypto.randomUUID();
@@ -351,6 +722,8 @@ export function workspaceFiles(allowsExport: (path: string) => boolean) {
       workspacePicker.value = id;
       fileFilter.value = '';
       await showWorkspace();
+      archiveDialog.close();
+      workspacePicker.focus();
     } catch (error) {
       archiveStatus.textContent = importPlan ? `Restore failed. ${message(error)}` : `Restored locally. Could not open the files panel. ${message(error)}`;
     } finally {
@@ -360,10 +733,17 @@ export function workspaceFiles(allowsExport: (path: string) => boolean) {
 
   void refreshRestores().catch((error) => { archiveStatus.textContent = message(error); });
   return {
+    openPreview() {
+      sitePreview.open(selectedFilePath);
+    },
+    setAgentWriting(writing: boolean) {
+      agentWriting = writing;
+      archiveBusy(archiveWorking);
+    },
     setActiveWorkspace(workspace: Workspace | undefined) {
       if (!workspacePicker.value && activeWorkspace?.id !== workspace?.id) fileFilter.value = '';
       activeWorkspace = workspace;
-      if (!workspacePicker.value) void showWorkspace();
+      if (!workspacePicker.value) return showWorkspace();
     },
   };
 }

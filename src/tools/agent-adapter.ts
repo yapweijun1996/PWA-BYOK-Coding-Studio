@@ -101,7 +101,8 @@ async function previewChange(
 export function workspaceTools(
   dispatcher: ToolDispatcher, workspace: Workspace, worker: WasmTools, review: Review,
 ): AgentTool[] {
-  return tools.map((tool) => ({
+  const availableTools = dispatcher.canWrite ? tools : tools.filter((tool) => !dispatcher.isMutating(tool.name));
+  return availableTools.map((tool) => ({
     ...tool,
     async execute(_id, args, signal) {
       const call = { name: tool.name, args };

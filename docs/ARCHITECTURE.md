@@ -62,7 +62,8 @@ The repository has one Rust crate for grep and line diff, a TypeScript VFS and d
 | ZIP import/export (`src/vfs/zip.ts`): atomic, zip-slip / symlink / encrypted / ZIP64 / CRC / zip-bomb / lying-header rejection, SHA-256 manifest verify, export exclusions | VERIFIED in real Chrome | `vfs-test.html` 25 hostile-archive cases, workspace untouched on every failure; mutation-tested |
 | Local file editor and ZIP recovery from the workspace page | VERIFIED in headless Chrome | Tests cover jumping to a line, scrolling line numbers, colored draft and agent diffs, unlock, cancel, save and relock, stale-save draft preservation, UTF-8 BOM, and unchanged line endings. ZIP coverage includes filtering, sorting, full export and restore, truncated archive rejection, and reopening the isolated restore. |
 | Two real tabs writing one OPFS workspace (`multitab.html`, `scripts/headless-multi.mjs`) | VERIFIED in real Chrome | 2 x 100 concurrent commits: 200/200 kept with Web Locks; with locks disabled 52 commits lost (negative control) |
-| IndexedDB fallback, quota eviction, editor UI, preview isolation, local Git, optional WebContainer | NOT STARTED | |
+| Static website preview | VERIFIED in headless Chrome | Saved and ZIP-restored HTML, local styles and raster images render at 390 and 768 px. Draft cancellation preserves the saved view. Offline reopen, Stop, workspace switching and external request denial were exercised. |
+| IndexedDB editor fallback, quota eviction, executable site preview, local Git, optional WebContainer | NOT STARTED | |
 
 ### 5.1 Run the agent review demo
 
@@ -115,7 +116,11 @@ Code-execution sandbox (WebContainer / QuickJS / none for P0); OPFS + IndexedDB 
 
 ### 7.1 Web Development Studio proposal
 
-The [Web Development Studio design](WEB-DEVELOPMENT-STUDIO.md) proposes a local website preview beside the editor. A draft diff compares source text. The website preview renders a specific saved workspace revision. Only a successful local save or approved workspace commit triggers an automatic refresh.
+The [Web Development Studio design](WEB-DEVELOPMENT-STUDIO.md) describes local website preview beside the editor. The static preview reads a specific saved revision from the selected OPFS workspace under a shared Web Lock. A local save, approved workspace commit, or checkpoint restoration refreshes the preview for that workspace. Unsaved drafts stay in the editor.
+
+The preview builder parses project HTML and CSS as data. It emits allowlisted markup, rewrites permitted local raster resources to data URLs, and presents the result in an opaque sandboxed iframe with a restrictive Content Security Policy. Workspace paths use the same protected-path filter as export. The preview bounds input files, encoded images, decoded dimensions and markup depth. Stop and workspace switching remove the iframe and discard obsolete render work. [Iframe sandbox](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/iframe#sandbox) · [CSP default-src](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/default-src)
+
+Run `node scripts/headless-agent.mjs --preview http://127.0.0.1:5173/agent-workspace.html` to exercise the preview in an isolated Chrome profile. Add `--offline` and use a production preview URL to verify that the saved project and its static assets reopen offline.
 
 The first renderer would display inert HTML, supported CSS and local assets. Project scripts stay disabled until S6 passes for the browser and hosting configuration. An element selection can suggest source locations to the agent. It grants no file access or write permission. Remote development requires a separate architecture decision.
 
@@ -131,7 +136,7 @@ See the [milestone checklist](../task.md#web-development-studio-proposal) for pr
 | S3 | LM Studio real local endpoint | text path PASS on a remote self-hosted server; local-network policy untested |
 | S4 | Rust WASM vs JS parity | diff + grep parity PASS; benchmarked (section 5.2); mobile and memory not tested |
 | S5 | Storage: OPFS/IDB, crash journal, quota, ZIP, multi-tab | OPFS, crash recovery, limits, ZIP, real two-tab locking PASS; IDB fallback and eviction not done |
-| S6 | Preview isolation | Design proposed. Runtime verification pending for storage isolation, network and navigation restrictions, forged messages and teardown. |
+| S6 | Preview isolation | Static mode verified in Chrome for opaque origin, network and navigation denial, and teardown. Executable project isolation and any future frame messaging bridge remain pending. |
 | S7 to S9 | WebContainer, Git, release hardening | not started |
 
 Phases: 0 feasibility, 1 local workspace and compute, 2 BYOK agent MVP, 3 quality, 4 experimental.
@@ -165,4 +170,4 @@ The design document was written independently of the code. What the implemented 
 | Offline editing with durable recovery, quota simulation (UX-03) | OPFS + crash tests PASS | Quota simulation and PWA offline install are untested. |
 | Review modes Read-only / Review (5.3) | Ask and Plan expose read tools only. Code proposals use the dispatcher and require approval. | Each run uses the mode chosen at submission. |
 
-The demo has a responsive workspace shell, an expandable file tree built from workspace paths, and a syntax-highlighted local text editor. The file tree keeps expansion state per workspace in the current tab. File-name filtering expands matching branches temporarily. Full editor integration, a virtual terminal, preview isolation, and session history are pending.
+The demo has a responsive workspace shell, an expandable file tree, a syntax-highlighted local text editor and a static website preview. The file tree keeps expansion state per workspace in the current tab. File-name filtering expands matching branches temporarily. Full editor integration, a virtual terminal, executable project preview, and session history are pending.

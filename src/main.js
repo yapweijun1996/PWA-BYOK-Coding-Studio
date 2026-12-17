@@ -4,6 +4,7 @@ import { anthropicProvider } from '@earendil-works/pi-ai/providers/anthropic';
 import { googleProvider } from '@earendil-works/pi-ai/providers/google';
 import { openrouterProvider } from '@earendil-works/pi-ai/providers/openrouter';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
+import './register-service-worker';
 
 const models = createModels();
 for (const p of [openaiProvider(), anthropicProvider(), googleProvider(), openrouterProvider()]) {
@@ -268,8 +269,3 @@ makeRow('Google Gemini', { providerId: 'google' });
 makeRow('OpenRouter', { providerId: 'openrouter' });
 makeRow('LM Studio (local, OpenAI-compatible)', { lm: true });
 document.querySelector('.row:last-child .load').click();
-
-// Register the service worker in production builds only (dev would serve stale files).
-if ('serviceWorker' in navigator && import.meta.env.PROD) {
-  navigator.serviceWorker.register('./sw.js').catch((e) => console.warn('SW registration failed', e));
-}

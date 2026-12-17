@@ -82,11 +82,19 @@ export class ToolDispatcher {
     readonly approvals: ApprovalStore,
     private readonly search: SearchEngine,
     private readonly allowsPath: (path: string) => boolean = () => true,
+    private readonly options: { allowWrites?: boolean; trackUndo?: boolean } = {},
   ) {}
+
+  get canWrite(): boolean {
+    return this.options.allowWrites !== false;
+  }
 
   async dispatch(call: ToolCall, host: DispatchOptions = {}): Promise<ToolResult> {
     try {
       host.signal?.throwIfAborted();
+      if (!this.canWrite && this.isMutating(call.name)) {
+        return { status: 'denied', code: 'READ_ONLY', reason: 'This agent mode only reads workspace files' };
+      }
       await this.ws.refresh();
       host.signal?.throwIfAborted();
       switch (call.name) {
@@ -252,7 +260,7 @@ export class ToolDispatcher {
     if (!verdict.ok) return { status: 'denied', code: verdict.code, reason: verdict.reason };
 
     // The approval is spent. A second CAS check inside commit() closes the window between check and write.
-    const opts = { baseRevision: this.ws.revision, signal };
+    const opts = { baseRevision: this.ws.revision, signal, trackUndo: this.options.trackUndo };
     const ops = operations.map((operation): Op => operation.type === 'put'
       ? { type: 'put', path: operation.path, bytes: encoder.encode(operation.content) }
       : operation);

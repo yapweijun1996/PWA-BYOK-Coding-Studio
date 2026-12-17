@@ -3,98 +3,252 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Agent Workspace</title>
-  <style>
-    :root { color-scheme: light dark; }
-    body { font: 16px/1.5 system-ui, sans-serif; margin: 2rem auto; padding: 0 1rem; max-width: 54rem; }
-    h1 { margin-bottom: .25rem; }
-    form, .actions { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
-    input, select, button { font: inherit; padding: .4rem .65rem; }
-    pre { padding: .75rem; border: 1px solid GrayText; border-radius: .4rem; overflow: auto; max-height: 28rem; tab-size: 4; }
-    #result { white-space: pre-wrap; overflow-wrap: anywhere; }
-    section { margin-top: 1.5rem; }
-    #file-picker, #archive-file { max-width: 100%; }
-    #archive-entries { max-height: 18rem; overflow: auto; }
-    #archive-entries table { width: 100%; border-collapse: collapse; text-align: left; }
-    #archive-entries caption { text-align: left; font-weight: bold; }
-    #archive-entries th, #archive-entries td { padding: .25rem .5rem .25rem 0; }
-    #archive-entries th button { padding: 0; border: 0; background: transparent; color: inherit; font-weight: inherit; text-decoration: underline; cursor: pointer; }
-    #archive-entries th[aria-sort="ascending"] button::after { content: " ↑"; }
-    #archive-entries th[aria-sort="descending"] button::after { content: " ↓"; }
-    #archive-entries td:first-child, #archive-exclusions li { overflow-wrap: anywhere; }
-    #archive-entries th:last-child, #archive-entries td:last-child { text-align: right; white-space: nowrap; }
-    #archive-preview p { margin-block: .5rem; }
-    #archive-exclusions { max-height: 12rem; overflow: auto; }
-  </style>
+  <meta name="theme-color" content="#191c25">
+  <title>Coding Studio &middot; Workspace</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icons/icon-192.png">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="/src/agent-workspace.css">
 </head>
-<body>
-  <main>
-    <h1>Agent Workspace</h1>
-    <p id="revision"></p>
-    <form id="run-form">
-      <label for="provider">Provider</label>
-      <select id="provider" disabled>
+<body data-panel="editor">
+  <header class="studio-bar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">&gt;_</span>
+      <h1>Coding Studio</h1>
+    </div>
+    <button id="open-settings" class="compact" type="button" aria-haspopup="dialog">Settings</button>
+  </header>
+
+  <main class="workbench">
+    <nav class="panel-links" aria-label="Workspace panels">
+      <button type="button" data-panel="files" aria-controls="files-pane" title="Files">
+        <span class="activity-files" aria-hidden="true"></span><span class="activity-label">Files</span>
+      </button>
+      <button type="button" data-panel="editor" aria-controls="editor-pane" aria-current="true" title="Editor">
+        <span class="activity-editor" aria-hidden="true">&lt;/&gt;</span><span class="activity-label">Editor</span>
+      </button>
+      <button type="button" data-panel="preview" aria-controls="preview-pane" title="Preview">
+        <span class="activity-preview" aria-hidden="true"></span><span class="activity-label">Preview</span>
+      </button>
+      <button type="button" data-panel="agent" aria-controls="agent-pane" title="Agent">
+        <span class="activity-agent" aria-hidden="true">✦</span><span class="activity-label">Agent</span>
+      </button>
+    </nav>
+    <aside id="files-pane" class="pane files-pane" aria-labelledby="files-heading">
+      <div class="pane-heading">
+        <h2 id="files-heading" tabindex="-1">Explorer</h2>
+        <div class="actions">
+          <button id="open-checkpoints" class="compact" type="button" aria-haspopup="dialog" disabled>Checkpoints</button>
+          <button id="refresh-files" class="compact" type="button" aria-label="Refresh files" title="Refresh files">&#x21bb;</button>
+        </div>
+      </div>
+      <div class="files-controls">
+        <label for="file-workspace">Workspace</label>
+        <select id="file-workspace">
+          <option value="">Current demo workspace</option>
+        </select>
+        <label class="sr-only" for="file-filter">Filter by file name</label>
+        <input id="file-filter" type="search" placeholder="Filter files" autocomplete="off" aria-controls="file-list" disabled>
+      </div>
+      <p id="file-filter-status" class="pane-note" role="status" hidden></p>
+      <ul id="file-list" class="file-list" aria-label="Workspace files"></ul>
+      <p id="file-list-empty" class="pane-note">Loading files&hellip;</p>
+      <div class="actions file-tools">
+        <button id="export-zip" class="compact" type="button" disabled>Export ZIP</button>
+        <button id="open-archive" class="compact" type="button" aria-haspopup="dialog">Restore ZIP</button>
+      </div>
+    </aside>
+
+    <section id="editor-pane" class="pane editor-pane" aria-label="File editor">
+      <header class="editor-tabs" tabindex="-1">
+        <div class="editor-tab">
+          <span class="document-icon" aria-hidden="true"></span>
+          <span id="editor-file-name">No file open</span>
+        </div>
+        <div class="actions editor-actions">
+          <button id="open-preview" class="compact" type="button" aria-controls="preview-pane">Preview</button>
+          <button id="unlock-file" class="compact" type="button" disabled>Unlock to edit</button>
+          <button id="preview-file-diff" class="compact" type="button" aria-expanded="false" aria-controls="file-diff-panel" hidden>Preview Diff</button>
+          <button id="save-file" class="primary compact" type="button" aria-keyshortcuts="Control+S Meta+S" title="Save (Ctrl+S or Command+S)" hidden disabled>Save</button>
+          <button id="cancel-file-edit" class="compact" type="button" hidden>Cancel</button>
+          <button id="copy-file-draft" class="compact" type="button" hidden>Copy draft</button>
+        </div>
+      </header>
+      <div id="file-empty" class="editor-empty"><p>Open a file from the sidebar.</p></div>
+      <div id="file-editor" hidden>
+        <form id="file-line-form">
+          <label for="file-line-input">Line</label>
+          <input id="file-line-input" type="number" inputmode="numeric" min="1" step="1" required>
+          <button class="compact" type="submit">Go to line</button>
+        </form>
+        <div id="file-gutter" aria-hidden="true"><div id="file-line-numbers"></div></div>
+        <div class="editor-surface">
+          <pre id="code-highlight" aria-hidden="true" hidden><code></code></pre>
+          <textarea id="file-preview" aria-label="File contents" aria-describedby="file-status" readonly
+            wrap="off" spellcheck="false" autocomplete="off"></textarea>
+        </div>
+      </div>
+      <div id="file-diff-panel" class="changes-panel" hidden>
+        <p id="file-diff-status" role="status"></p>
+        <pre id="file-diff" aria-label="Draft diff" tabindex="0" hidden></pre>
+      </div>
+      <section id="review" class="changes-panel" hidden aria-labelledby="review-heading">
+        <div class="review-heading">
+          <div>
+            <h2 id="review-heading" tabindex="-1">Review changes</h2>
+            <p id="proposal"></p>
+          </div>
+          <div class="actions">
+            <button id="reject" type="button">Reject</button>
+            <button id="approve" class="primary" type="button">Approve and apply</button>
+          </div>
+        </div>
+        <div id="diff"></div>
+      </section>
+      <p id="file-status" class="editor-status" role="status"></p>
+    </section>
+
+    <section id="preview-pane" class="pane preview-pane" aria-labelledby="preview-heading" hidden>
+      <div class="pane-heading">
+        <h2 id="preview-heading" tabindex="-1">Preview</h2>
+        <p id="preview-summary"></p>
+        <button id="close-preview" class="compact" type="button" aria-label="Close preview" title="Close preview">&times;</button>
+      </div>
+      <div class="preview-controls">
+        <label class="sr-only" for="preview-entry">HTML entry</label>
+        <select id="preview-entry" disabled><option value="">No HTML pages</option></select>
+        <div class="actions">
+          <label class="sr-only" for="preview-width">Preview width</label>
+          <select id="preview-width" disabled>
+            <option value="fit">Fit</option>
+            <option value="390">390 px</option>
+            <option value="768">768 px</option>
+            <option value="1440">1440 px</option>
+          </select>
+          <button id="reload-preview" class="compact" type="button" disabled>Reload</button>
+          <button id="stop-preview" class="compact" type="button" disabled>Stop</button>
+        </div>
+        <p class="preview-mode">Static preview · Scripts off</p>
+      </div>
+      <p id="preview-status" role="status"></p>
+      <div class="preview-content">
+        <div id="preview-stage"></div>
+        <div class="preview-placeholder">
+          <p id="preview-empty">Select a workspace in Explorer.</p>
+          <button id="open-preview-sample" class="compact" type="button">Open sample</button>
+        </div>
+      </div>
+      <details id="preview-issues" hidden>
+        <summary>Omissions and resource issues</summary>
+        <ul></ul>
+      </details>
+    </section>
+
+    <aside id="agent-pane" class="pane agent-pane" aria-labelledby="agent-heading">
+      <div class="pane-heading">
+        <h2 id="agent-heading" tabindex="-1">AI Agent</h2>
+        <p id="status" role="status">Opening workspace&hellip;</p>
+      </div>
+      <p id="agent-access" class="agent-access" role="status">Ask · Read access to the provider’s demo workspace</p>
+      <section class="output-panel" aria-labelledby="result-heading" tabindex="0">
+        <h2 id="result-heading" class="sr-only">Agent output</h2>
+        <p id="sent-prompt" aria-label="Sent request" hidden></p>
+        <pre id="result" aria-label="Agent response"></pre>
+        <p id="output-empty" class="output-empty">Ask about the code or describe a change.</p>
+        <button id="retry-workspace" class="compact" type="button" hidden>Retry opening workspace</button>
+      </section>
+      <form id="run-form" aria-label="Agent composer">
+        <p id="agent-hint" class="composer-hint">Local mock uses scripted examples. Choose OpenAI in Settings for coding requests.</p>
+        <label class="sr-only" for="agent-prompt">Request</label>
+        <textarea id="agent-prompt" placeholder="Ask the agent…" rows="3" aria-describedby="agent-access agent-hint" required disabled></textarea>
+        <div class="actions run-actions">
+          <label class="sr-only" for="agent-mode">Agent mode</label>
+          <select id="agent-mode" aria-describedby="agent-access" disabled>
+            <option value="ask">Ask</option>
+            <option value="plan">Plan</option>
+            <option value="code">Code</option>
+          </select>
+          <button id="run" class="primary" aria-keyshortcuts="Control+Enter Meta+Enter" title="Send (Ctrl+Enter or Command+Enter)" disabled>Send</button>
+          <button id="stop" type="button" disabled>Stop</button>
+        </div>
+        <details class="composer-examples">
+          <summary>Example requests</summary>
+          <label class="sr-only" for="task">Example request</label>
+          <select id="task" disabled>
+            <option value="">Choose an example</option>
+            <option value="read">Read src/a.js</option>
+            <option value="list">List files</option>
+            <option value="search">Search for answer</option>
+            <option value="create">Create src/note.txt</option>
+            <option value="edit">Change the answer to 43</option>
+            <option value="batch">Change the answer and update the note</option>
+            <option value="delete">Delete src/a.js</option>
+            <option value="move">Move src/a.js to src/answer.js</option>
+          </select>
+        </details>
+      </form>
+    </aside>
+  </main>
+
+  <footer class="studio-status">
+    <span id="revision" class="revision" role="status">Opening local workspace…</span>
+    <span id="connection" role="status"></span>
+  </footer>
+
+  <dialog id="settings-dialog" aria-labelledby="settings-heading">
+    <div class="dialog-heading">
+      <h2 id="settings-heading">BYOK Settings</h2>
+      <form method="dialog"><button class="compact">Done</button></form>
+    </div>
+    <div class="dialog-body settings-fields">
+      <label for="provider">Agent provider</label>
+      <select id="provider" disabled autofocus>
         <option value="mock">Local mock</option>
         <option value="openai">OpenAI (gpt-4.1-mini)</option>
       </select>
       <div id="openai-fields" hidden>
         <label for="openai-key">OpenAI API key</label>
-        <input id="openai-key" type="password" autocomplete="off" spellcheck="false" required disabled
-          aria-describedby="openai-scope">
-        <p id="openai-scope">OpenAI receives your selected task and any tool results from its dedicated demo workspace.</p>
+        <input id="openai-key" type="password" autocomplete="off" spellcheck="false" disabled aria-describedby="openai-scope">
+        <p id="openai-scope">The key stays in this tab. OpenAI receives your request and tool results from the OpenAI demo workspace.</p>
       </div>
-      <label for="task">Task</label>
-      <select id="task">
-        <option value="read">Read src/a.js</option>
-        <option value="list">List files</option>
-        <option value="search">Search for answer</option>
-        <option value="create">Create src/note.txt</option>
-        <option value="edit">Change the answer to 43</option>
-        <option value="batch">Change the answer and update the note</option>
-        <option value="delete">Delete src/a.js</option>
-        <option value="move">Move src/a.js to src/answer.js</option>
-      </select>
-      <button id="run" disabled>Run</button>
-      <button id="stop" type="button" disabled>Stop</button>
-    </form>
-    <p id="status" role="status">Opening workspace…</p>
-    <section id="review" hidden aria-labelledby="review-heading">
-      <h2 id="review-heading" tabindex="-1">Review changes</h2>
-      <p id="proposal"></p>
-      <div id="diff"></div>
+    </div>
+  </dialog>
+
+  <dialog id="checkpoints-dialog" aria-labelledby="checkpoints-heading">
+    <div class="dialog-heading">
+      <h2 id="checkpoints-heading">Checkpoints</h2>
+      <button id="close-checkpoints" class="compact" type="button">Done</button>
+    </div>
+    <div class="dialog-body checkpoints-body">
+      <p id="checkpoints-current"></p>
+      <form id="create-checkpoint" class="actions">
+        <label class="sr-only" for="checkpoint-label">Checkpoint name</label>
+        <input id="checkpoint-label" placeholder="Checkpoint name" maxlength="80">
+        <button id="save-checkpoint">Save checkpoint</button>
+      </form>
+      <label for="checkpoint-revision">Saved checkpoints</label>
+      <select id="checkpoint-revision"><option value="">Choose a checkpoint</option></select>
       <div class="actions">
-        <button id="reject" type="button">Reject</button>
-        <button id="approve" type="button">Approve and apply</button>
+        <button id="restore-checkpoint" type="button" disabled>Restore checkpoint</button>
+        <button id="undo-workspace" type="button" disabled>Undo last change</button>
       </div>
-    </section>
-    <section aria-labelledby="result-heading">
-      <h2 id="result-heading">Result</h2>
-      <pre id="result"></pre>
-    </section>
-    <section aria-labelledby="files-heading">
-      <h2 id="files-heading">Workspace files</h2>
+      <p id="checkpoints-status" role="status"></p>
+    </div>
+    <div id="confirm-checkpoint" class="dialog-footer checkpoint-confirm" hidden>
+      <p id="checkpoint-confirm-text"></p>
       <div class="actions">
-        <label for="file-workspace">Workspace</label>
-        <select id="file-workspace">
-          <option value="">Current demo workspace</option>
-        </select>
-        <button id="refresh-files" type="button">Refresh</button>
-        <button id="export-zip" type="button" disabled>Export ZIP</button>
+        <button id="cancel-checkpoint" type="button">Cancel</button>
+        <button id="apply-checkpoint" class="primary" type="button" aria-describedby="checkpoint-confirm-text">Restore as new revision</button>
       </div>
-      <div class="actions">
-        <label for="file-filter">Filter by file name</label>
-        <input id="file-filter" type="search" autocomplete="off" aria-controls="file-picker" disabled>
-        <label for="file-picker">Read-only file</label>
-        <select id="file-picker" disabled>
-          <option value="">Select a file</option>
-        </select>
-      </div>
-      <p id="file-filter-status" role="status" hidden></p>
-      <p id="file-status" role="status"></p>
-      <pre id="file-preview" hidden></pre>
-    </section>
-    <section aria-labelledby="archive-heading">
+    </div>
+  </dialog>
+
+  <dialog id="archive-dialog" aria-labelledby="archive-heading">
+    <div class="dialog-heading">
       <h2 id="archive-heading">Restore ZIP</h2>
+      <button id="close-archive" class="compact" type="button" aria-label="Close restore ZIP" title="Close">&times;</button>
+    </div>
+    <div class="dialog-body">
       <div class="actions">
         <label for="archive-file">ZIP archive</label>
         <input id="archive-file" type="file" accept=".zip,application/zip">
@@ -126,9 +280,11 @@
         <p id="archive-exclusions-status"></p>
         <ul id="archive-exclusions" hidden aria-label="Declared exclusions" tabindex="0"></ul>
       </div>
-      <button id="restore-zip" type="button" disabled>Restore as new workspace</button>
-    </section>
-  </main>
+    </div>
+    <div class="dialog-footer">
+      <button id="restore-zip" class="primary" type="button" disabled>Restore as new workspace</button>
+    </div>
+  </dialog>
   <script type="module" src="/src/agent-workspace.ts"></script>
 </body>
 </html>

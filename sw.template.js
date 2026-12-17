@@ -22,7 +22,9 @@ self.addEventListener('fetch', (e) => {
   // Never touch cross-origin traffic (LLM APIs, model lists) or non-GET requests: API keys and streams pass straight through.
   if (req.method !== 'GET' || url.origin !== self.location.origin) return;
   if (req.mode === 'navigate') {
-    e.respondWith(fetch(req).catch(() => caches.match('./index.html')));
+    e.respondWith(fetch(req).catch(async () =>
+      await caches.match(req, { cacheName: CACHE, ignoreSearch: true })
+      ?? await caches.match('./index.html', { cacheName: CACHE })));
     return;
   }
   e.respondWith(caches.match(req).then((hit) => hit || fetch(req)));

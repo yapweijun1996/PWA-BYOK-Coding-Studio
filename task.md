@@ -46,7 +46,7 @@ Phase 0 about 42%, Phase 1 about 40%. All evidence below is headless Chrome only
 
 The [design and acceptance examples](docs/WEB-DEVELOPMENT-STUDIO.md#7-delivery-and-acceptance) describe a proposed sequence. These milestones do not change the verified phase estimates. Start with M1 and the S6 isolation tests before enabling project scripts.
 
-- [ ] **M1 · P0** Render a saved HTML page with local CSS and images. Verify offline reload, viewport resizing, Stop and a visible revision. Cancelled edits must leave the page unchanged.
+- [x] **M1 · P0** Render saved and ZIP-restored HTML, local CSS and raster images. Chrome verifies offline reopen, viewport widths, Stop, revision readback, draft isolation and external request denial.
 - [ ] **M2 · P0** Test S6 isolation and teardown per browser and hosting configuration. Enable local JavaScript and bounded diagnostics only where the checks pass. Keep the inert fallback elsewhere.
 - [ ] **M3 · P0 discovery** Evaluate TypeScript, React and Vue fixtures. Record render results, unsupported features, latency, memory and offline behavior.
 - [ ] **M4 · P1** Map a selected element to source. Test shared styles, ambiguous matches, scoped AI review, rejection and stale approval with the Pomelo example.

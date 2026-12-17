@@ -72,3 +72,11 @@ Keep a ZIP download outside browser storage for backup. ZIP restore supports arc
 Open **Checkpoints** in Explorer for the workspace you are viewing. Enter a name and click **Save checkpoint** to keep a copy of the current saved revision. Checkpoints stay in local workspace storage across reloads. A ZIP contains the exported file revision.
 
 Editor saves and approved Code changes keep one automatic undo point. Select **Undo last change**, or select a saved checkpoint and click **Restore checkpoint**. Confirm with **Restore as new revision**. Restoration keeps the state immediately before it available through **Undo last change**. If another tab saves after confirmation begins, the operation stops and shows the newer revision. Review it before starting a new restore.
+
+## F. Preview a local website
+
+Restore a ZIP containing your site, then open **Preview**. The panel prefers `index.html` and lists other HTML pages in the selected workspace. **Open sample** creates a separate local sample workspace. If that workspace already exists, it reopens the saved copy.
+
+The panel shows the saved revision and available viewport width. **Fit** uses the panel width. The 390, 768, and 1440 px presets set a fixed viewport. Pan inside the panel when a preset exceeds the space available. **Reload** reads disk again. **Stop** removes the preview until you choose **Reload** or close and reopen the panel.
+
+The preview updates after a save, approved change, or checkpoint restoration in the selected workspace. It renders a subset of HTML and CSS, including local stylesheet links and PNG, JPEG, GIF, and WebP images. The omissions list shows blocked and missing resources. Scripts, external resources, CSS imports, form submission, and link navigation are disabled. Visit the production studio online once to cache the preview code, then reopen a saved workspace from Explorer while offline.

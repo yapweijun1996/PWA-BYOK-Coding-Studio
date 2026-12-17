@@ -13,6 +13,7 @@ interface Manifest {
   workspaceId: string;
   revision: number;
   files: Record<string, FileEntry>;
+  undo?: { revision: number; files: Record<string, FileEntry> };
 }
 interface SnapshotRecord {
   revision: number;
@@ -42,6 +43,11 @@ export interface Change {
 export interface CommitResult {
   revision: number;
   changes: Change[];
+}
+interface CommitOptions {
+  baseRevision?: number;
+  signal?: AbortSignal;
+  trackUndo?: boolean;
 }
 export interface DirEntry {
   name: string;
@@ -121,6 +127,11 @@ export class Workspace {
       const m = JSON.parse(dec.decode(raw)) as Manifest;
       if (m.schema !== 1 || typeof m.revision !== 'number' || !m.files || typeof m.files !== 'object' || Array.isArray(m.files)) throw new Error('bad shape');
       m.files = copyFiles(m.files);
+      if (m.undo !== undefined) {
+        if (!m.undo || !Number.isSafeInteger(m.undo.revision) || m.undo.revision < 0 || m.undo.revision >= m.revision
+          || !m.undo.files || typeof m.undo.files !== 'object' || Array.isArray(m.undo.files)) throw new Error('bad undo record');
+        m.undo.files = copyFiles(m.undo.files);
+      }
       return m;
     } catch (e) {
       // Never overwrite a manifest we cannot parse: that would destroy the user's project.
@@ -141,12 +152,17 @@ export class Workspace {
   private static async referencedKeys(store: Store, manifest: Manifest): Promise<Set<string>> {
     const keys = new Set<string>();
     for (const f of Object.values(manifest.files)) keys.add(blobKey(f.hash));
+    for (const f of Object.values(manifest.undo?.files ?? {})) keys.add(blobKey(f.hash));
     for (const s of await Workspace.snapshotRecords(store)) for (const f of Object.values(s.files)) keys.add(blobKey(f.hash));
     return keys;
   }
 
   get revision(): number {
     return this.manifest.revision;
+  }
+
+  get undoRevision(): number | undefined {
+    return this.manifest.undo?.revision;
   }
 
   /** Re-read the manifest (another tab may have committed). Reads use the last loaded manifest until refreshed. */
@@ -161,6 +177,21 @@ export class Workspace {
     const next = this.chain.then(run, run) as Promise<T>;
     this.chain = next.catch(() => undefined);
     return next;
+  }
+
+  private checkRevision(expected?: number): void {
+    if (expected !== undefined && expected !== this.revision) {
+      throw new VfsError('CONFLICT', `workspace is at revision ${this.revision}, caller expected ${expected}`);
+    }
+  }
+
+  private async publish(files: Manifest['files'], changes: Change[], trackUndo?: boolean): Promise<CommitResult> {
+    // Publish the undo pointer with the files, so a failed commit cannot replace it.
+    const undo = trackUndo ? (changes.length ? { revision: this.revision, files: this.manifest.files } : this.manifest.undo) : undefined;
+    const next: Manifest = { ...this.manifest, revision: this.revision + 1, files, undo };
+    await this.store.put('manifest', enc.encode(JSON.stringify(next)));
+    this.manifest = next;
+    return { revision: next.revision, changes };
   }
 
   // ---------- reads ----------
@@ -225,13 +256,11 @@ export class Workspace {
    * Apply a batch of operations atomically. Either every operation lands in one new revision or none does.
    * baseRevision: if given and not the current revision, fails with CONFLICT (stale editor or stale agent).
    */
-  commit(ops: Op[], opts: { baseRevision?: number; signal?: AbortSignal } = {}): Promise<CommitResult> {
+  commit(ops: Op[], opts: CommitOptions = {}): Promise<CommitResult> {
     return this.exclusive(async () => {
       opts.signal?.throwIfAborted();
       await this.refresh(); // another tab may have advanced the manifest while we waited for the lock
-      if (opts.baseRevision !== undefined && opts.baseRevision !== this.manifest.revision) {
-        throw new VfsError('CONFLICT', `workspace is at revision ${this.manifest.revision}, caller expected ${opts.baseRevision}`);
-      }
+      this.checkRevision(opts.baseRevision);
       const files = copyFiles(this.manifest.files);
       const changes = new Map<string, Change>();
       const newBlobs = new Map<string, Uint8Array>();
@@ -289,16 +318,12 @@ export class Workspace {
       }
       // Step 2: the commit point. Atomic replace of the manifest.
       opts.signal?.throwIfAborted();
-      const next: Manifest = { ...this.manifest, revision: this.manifest.revision + 1, files };
-      await this.store.put('manifest', enc.encode(JSON.stringify(next)));
-      this.manifest = next;
-      return { revision: next.revision, changes: [...changes.values()].filter((c) => c.before !== c.after) };
+      return this.publish(files, [...changes.values()].filter((c) => c.before !== c.after), opts.trackUndo);
     });
   }
 
-  writeFile(path: string, bytes: Uint8Array, opts: { baseRevision?: number; expectHash?: string | null } = {}): Promise<CommitResult> {
-    const op: Op = { type: 'put', path, bytes, ...(opts.expectHash !== undefined ? { expectHash: opts.expectHash } : {}) };
-    return this.commit([op], opts.baseRevision !== undefined ? { baseRevision: opts.baseRevision } : {});
+  writeFile(path: string, bytes: Uint8Array, { expectHash, ...opts }: CommitOptions & { expectHash?: string | null } = {}): Promise<CommitResult> {
+    return this.commit([{ type: 'put', path, bytes, expectHash }], opts);
   }
 
   private checkTreeShape(files: Record<string, FileEntry>, p: string): void {
@@ -317,9 +342,10 @@ export class Workspace {
 
   // ---------- snapshots (PRD ED-07) ----------
 
-  snapshot(label: string): Promise<number> {
+  snapshot(label: string, baseRevision?: number): Promise<number> {
     return this.exclusive(async () => {
       await this.refresh();
+      this.checkRevision(baseRevision);
       const rec: SnapshotRecord = { revision: this.manifest.revision, label, createdAt: Date.now(), files: { ...this.manifest.files } };
       await this.store.put(snapKey(rec.revision), enc.encode(JSON.stringify(rec)));
       return rec.revision;
@@ -330,26 +356,54 @@ export class Workspace {
     return (await Workspace.snapshotRecords(this.store)).map((s) => ({ revision: s.revision, label: s.label, createdAt: s.createdAt, files: Object.keys(s.files).length }));
   }
 
-  /** Restoring never rewrites history: it creates a new revision whose files equal the snapshot's. */
-  restore(snapshotRevision: number): Promise<CommitResult> {
+  history() {
     return this.exclusive(async () => {
       await this.refresh();
+      return { revision: this.revision, undoRevision: this.undoRevision, snapshots: await this.listSnapshots() };
+    });
+  }
+
+  /** Restoring never rewrites history: it creates a new revision whose files equal the snapshot's. */
+  restore(snapshotRevision: number, opts: Pick<CommitOptions, 'baseRevision' | 'trackUndo'> = {}): Promise<CommitResult> {
+    return this.exclusive(async () => {
+      await this.refresh();
+      this.checkRevision(opts.baseRevision);
       const raw = await this.store.get(snapKey(snapshotRevision));
       if (!raw) throw new VfsError('NOT_FOUND', `no snapshot at revision ${snapshotRevision}`);
       const snap = JSON.parse(dec.decode(raw)) as SnapshotRecord;
-      const changes: Change[] = [];
-      const files = copyFiles(snap.files);
-      const paths = new Set([...Object.keys(this.manifest.files), ...Object.keys(files)]);
-      for (const p of paths) {
-        const before = this.manifest.files[p]?.hash ?? null;
-        const after = files[p]?.hash ?? null;
-        if (before !== after) changes.push({ path: p, before, after });
-      }
-      const next: Manifest = { ...this.manifest, revision: this.manifest.revision + 1, files };
-      await this.store.put('manifest', enc.encode(JSON.stringify(next)));
-      this.manifest = next;
-      return { revision: next.revision, changes };
+      return this.restoreFiles(snap.files, opts.trackUndo);
     });
+  }
+
+  undo(baseRevision: number): Promise<CommitResult> {
+    return this.exclusive(async () => {
+      await this.refresh();
+      if (!Number.isSafeInteger(baseRevision)) throw new VfsError('CONFLICT', 'undo requires the confirmed workspace revision');
+      this.checkRevision(baseRevision);
+      if (!this.manifest.undo) throw new VfsError('NOT_FOUND', 'no undo available at this revision');
+      return this.restoreFiles(this.manifest.undo.files, true);
+    });
+  }
+
+  private async restoreFiles(target: Manifest['files'], trackUndo?: boolean): Promise<CommitResult> {
+    const files = copyFiles(target);
+    const blobs = new Set(await this.store.list('blob/'));
+    for (const [path, entry] of Object.entries(files)) {
+      if (!blobs.has(blobKey(entry.hash))) throw new VfsError('IO', `missing checkpoint data for ${path}`);
+      if (entry.size > this.limits.maxFileBytes) throw new VfsError('LIMIT_EXCEEDED', `${path} exceeds the file limit`);
+    }
+    if (Object.keys(files).length > this.limits.maxFiles
+      || Object.values(files).reduce((total, entry) => total + entry.size, 0) > this.limits.maxWorkspaceBytes) {
+      throw new VfsError('LIMIT_EXCEEDED', 'checkpoint exceeds workspace limits');
+    }
+    const changes: Change[] = [];
+    const paths = new Set([...Object.keys(this.manifest.files), ...Object.keys(files)]);
+    for (const path of paths) {
+      const before = this.manifest.files[path]?.hash ?? null;
+      const after = files[path]?.hash ?? null;
+      if (before !== after) changes.push({ path, before, after });
+    }
+    return this.publish(files, changes, trackUndo);
   }
 
   /** Delete blobs no manifest or snapshot references. Runs under the write lock. */

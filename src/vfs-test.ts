@@ -1,6 +1,7 @@
 // Browser test suite for the VFS and the tool dispatcher. Runs against an in-memory store and real OPFS.
 // Results are written to #result as JSON and to document.title (read by scripts/headless-run.mjs).
 import { ApprovalStore } from './tools/approvals';
+import { workspaceTools } from './tools/agent-adapter';
 import { PATCH_LIMITS, ToolDispatcher, type FileOperation } from './tools/dispatcher';
 import { WasmTools } from './tools/worker-client';
 import { VfsError, type VfsErrorCode } from './vfs/errors';
@@ -212,6 +213,31 @@ test('ws: snapshot and restore keep history, nothing is lost', async (_e, ctx) =
   await rejectsWith('NOT_FOUND', ws.restore(999), 'restore unknown snapshot');
 });
 
+test('ws: undo survives reopening and a failed write, with revision-checked restoration', async (_e, ctx) => {
+  const failing = new FailingStore(ctx.store);
+  const ws = await Workspace.open(failing, { workspaceId: ctx.wsId });
+  await ws.writeFile('a.txt', bytes('original'));
+  await ws.commit([
+    { type: 'delete', path: 'a.txt' },
+    { type: 'put', path: 'b.txt', bytes: bytes('later') },
+  ], { baseRevision: 1, trackUndo: true });
+  eq(ws.undoRevision, 1, 'the complete batch has one undo point');
+  failing.failOnKey = 'manifest';
+  let failed = false;
+  try { await ws.writeFile('b.txt', bytes('failed version'), { trackUndo: true }); } catch { failed = true; }
+  assert(failed, 'the failed manifest write surfaced');
+  const reopened = await openWs(ctx);
+  eq(reopened.undoRevision, 1, 'undo and current files survived recovery together');
+  eq((await reopened.readText('b.txt')).text, 'later', 'failed content never became current');
+  await rejectsWith('CONFLICT', reopened.snapshot('stale', 1), 'checkpoint observes the displayed revision');
+  await rejectsWith('CONFLICT', reopened.undo(1), 'undo refuses a stale confirmation');
+  eq((await reopened.undo(2)).revision, 3, 'undo creates a new revision');
+  eq((await reopened.readText('a.txt')).text, 'original', 'deleted source bytes can be recovered');
+  eq(reopened.stat('b.txt'), null, 'undo removes the newly created file');
+  eq((await reopened.undo(3)).revision, 4, 'undo can restore the state before the undo');
+  eq((await reopened.readText('b.txt')).text, 'later', 'previous current state is recoverable');
+});
+
 test('ws: crash before the manifest commit leaves the old state; orphans are cleaned on reopen', async (_e, ctx) => {
   const failing = new FailingStore(ctx.store);
   const ws = await Workspace.open(failing, { workspaceId: ctx.wsId });
@@ -356,6 +382,21 @@ test('tools: a write needs approval and changes nothing until granted', async (_
   const done = await d.dispatch({ name: 'write_file', args: { path: 'src/new.js', content: 'x' } }, { approvalId: r.request.id });
   assert(done.status === 'ok', 'write succeeds after grant');
   eq((await ws.readText('src/new.js')).text, 'x', 'content written');
+});
+
+test('tools: read-only mode omits mutators and denies even a valid approval', async (_e, ctx) => {
+  const { d, ws, approvals } = await setupDispatcher(ctx);
+  const readOnly = new ToolDispatcher(ws, approvals, rustSearch, () => true, { allowWrites: false });
+  const tools = workspaceTools(readOnly, ws, rustSearch, async () => false);
+  eq(tools.map((tool) => tool.name), ['read_dir', 'read_file', 'search_text'], 'only readers reach the model');
+  const call = { name: 'write_file', args: { path: 'never.txt', content: 'blocked' } };
+  const proposal = await d.dispatch(call);
+  assert(proposal.status === 'approval_required', 'a writable agent requested approval');
+  assert(approvals.grant(proposal.request.id), 'grant is valid for the writable agent');
+  const denied = await readOnly.dispatch(call, { approvalId: proposal.request.id });
+  assert(denied.status === 'denied' && denied.code === 'READ_ONLY', 'read-only dispatcher rejects the approved write');
+  eq(ws.stat('never.txt'), null, 'no file was created');
+  assert((await readOnly.dispatch({ name: 'read_dir', args: {} })).status === 'ok', 'reading still works');
 });
 
 test('tools: approval is one-time, argument-bound, revision-bound, expiring', async (_e, ctx) => {

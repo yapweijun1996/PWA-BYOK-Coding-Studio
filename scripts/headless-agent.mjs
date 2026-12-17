@@ -1,8 +1,11 @@
 // Run against a local Vite server with the scripted mock listening on port 1234.
 // Add --openai to use OPENAI_API_KEY from .env with a trusted loopback Vite server.
+// Add --offline to verify service-worker reload against a production build.
+// Add --preview to run just the local site preview flow.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -11,7 +14,9 @@ import { parseEnv } from 'node:util';
 
 const args = process.argv.slice(2);
 const useOpenAI = args.includes('--openai');
-const url = new URL(args.find((arg) => arg !== '--openai') ?? 'http://127.0.0.1:4178/agent-workspace.html');
+const testOfflineReload = args.includes('--offline');
+const previewOnly = args.includes('--preview');
+const url = new URL(args.find((arg) => !arg.startsWith('--')) ?? 'http://127.0.0.1:4178/agent-workspace.html');
 let key;
 if (useOpenAI) {
   if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.pathname !== '/agent-workspace.html'
@@ -78,7 +83,7 @@ async function open() {
 }
 
 const state = (tab) => evaluate(tab, `({
-  ready: !document.querySelector('#run')?.disabled,
+  ready: !document.querySelector('#provider')?.disabled,
   status: document.querySelector('#status')?.textContent,
   revision: Number(document.querySelector('#revision')?.textContent.split(' ').at(-1)),
   result: document.querySelector('#result')?.textContent,
@@ -87,9 +92,38 @@ const state = (tab) => evaluate(tab, `({
   reviewing: !document.querySelector('#review')?.hidden
 })`);
 const click = (tab, button) => evaluate(tab, `document.querySelector('${button}').click()`);
+const setMode = (tab, mode) => evaluate(tab, `{
+  const picker = document.querySelector('#agent-mode');
+  picker.value = ${JSON.stringify(mode)};
+  picker.dispatchEvent(new Event('change'));
+}`);
 const propose = async (tab, task) => {
-  await evaluate(tab, `document.querySelector('#task').value = ${JSON.stringify(task)}; document.querySelector('#run').click()`);
+  if (!['read', 'list', 'search'].includes(task)) await setMode(tab, 'code');
+  await evaluate(tab, `{
+    const example = document.querySelector('#task');
+    example.value = ${JSON.stringify(task)};
+    example.dispatchEvent(new Event('change'));
+    document.querySelector('#run').click();
+  }`);
 };
+const switchPanel = (tab, panel) => click(tab, `.panel-links [data-panel="${panel}"]`);
+async function sendPrompt(tab, text, modifier = 'Control') {
+  assert.equal(await evaluate(tab, `(() => {
+    const composer = document.querySelector('#agent-prompt');
+    composer.focus();
+    return document.activeElement === composer;
+  })()`), true, 'the composer can receive keyboard input');
+  await send('Input.insertText', { text }, tab);
+  const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers: modifier === 'Meta' ? 4 : 2 };
+  await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...key }, tab);
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', ...key }, tab);
+}
+
+function setOffline(tab, offline) {
+  return send('Network.emulateNetworkConditions', {
+    offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1,
+  }, tab);
+}
 const reviewed = (tab) => waitFor('review panel', async () => {
   const current = await state(tab);
   if (current.ready) {
@@ -112,6 +146,8 @@ async function read(tab, expected, revision) {
 
 async function selectOpenAI(tab) {
   assert.equal(await evaluate(tab, 'location.href'), url.href, 'trusted loopback page is loaded');
+  await click(tab, '#open-settings');
+  assert.equal(await evaluate(tab, "document.querySelector('#settings-dialog').open"), true);
   await evaluate(tab, `{
     const provider = document.querySelector('#provider');
     provider.value = 'openai';
@@ -143,10 +179,20 @@ async function runOpenAI() {
   await selectOpenAI(tab);
   await evaluate(tab, "document.querySelector('#openai-key').focus()");
   await send('Input.insertText', { text: key }, tab);
+  await click(tab, '#settings-dialog button');
   const original = { revision: 1, answer: 'export const answer = 42;\n', note: null };
   assert.deepEqual(await openAIStorage(tab), original);
 
-  await propose(tab, 'batch');
+  await switchPanel(tab, 'agent');
+  await setMode(tab, 'code');
+  await sendPrompt(tab, [
+    'Read src/a.js first, then call propose_patch once with the following exact operations.',
+    'Use the complete file content strings from this JSON, including punctuation and final newlines.',
+    JSON.stringify({ operations: [
+      { type: 'put', path: 'src/a.js', content: 'export const answer = 44;\n' },
+      { type: 'put', path: 'src/note.txt', content: 'Batch answer recorded.\n' },
+    ] }),
+  ].join('\n'));
   const proposal = await reviewed(tab);
   assert.equal(proposal.fileTitles.length, 2);
   assert.deepEqual([...proposal.fileTitles].sort(), ['Create src/note.txt', 'Edit src/a.js']);
@@ -173,22 +219,31 @@ async function runOpenAI() {
     return Boolean(key) && [localStorage, sessionStorage].every(store =>
       Object.keys(store).every(name => !name.includes(key) && !store.getItem(name).includes(key)));
   })()`), true, 'key appears in neither web storage area');
-  console.log('PASS OpenAI gpt-4.1-mini: grouped review, no write before approval, one revision and both files read back from OPFS after reopening');
+  await click(reopened, '#settings-dialog button');
+  await openCheckpoints(reopened, 2);
+  await click(reopened, '#undo-workspace');
+  await confirmCheckpoint(reopened, 3);
+  assert.deepEqual(await openAIStorage(reopened), { ...original, revision: 3 });
+  console.log('PASS OpenAI Code mode: grouped approval, persisted files, and durable undo of both changes');
 }
 
 async function chooseFile(tab, path) {
   await waitFor(`file list contains ${path}`, () => evaluate(tab,
     `(() => {
-      const picker = document.querySelector('#file-picker');
-      return !picker.disabled && [...picker.options].some(option => option.value === ${JSON.stringify(path)});
+      const list = document.querySelector('#file-list');
+      return !list.inert && [...list.querySelectorAll('.file-entry')].some(button => button.dataset.path === ${JSON.stringify(path)});
     })()`));
   await evaluate(tab, `{
-    const picker = document.querySelector('#file-picker');
-    picker.value = ${JSON.stringify(path)};
-    picker.dispatchEvent(new Event('change'));
+    const button = [...document.querySelectorAll('#file-list .file-entry')].find(entry => entry.dataset.path === ${JSON.stringify(path)});
+    const ancestors = [];
+    for (let folder = button.closest('details'); folder; folder = folder.parentElement.closest('details')) ancestors.unshift(folder);
+    for (const folder of ancestors) {
+      if (!folder.open) folder.querySelector(':scope > summary').click();
+    }
+    button.click();
   }`);
   return waitFor(`preview for ${path}`, () => evaluate(tab,
-    "document.querySelector('#file-preview').hidden ? null : document.querySelector('#file-preview').textContent"));
+    "document.querySelector('#file-editor').hidden ? null : document.querySelector('#file-preview').value"));
 }
 
 async function setArchive(tab, path) {
@@ -206,7 +261,7 @@ function setFilter(tab, selector, query) {
 }
 
 const fileOptions = (tab) => evaluate(tab,
-  "[...document.querySelector('#file-picker').options].map(option => option.value).filter(Boolean)");
+  "[...document.querySelectorAll('#file-list .file-entry')].map(button => button.dataset.path)");
 const zipPaths = (tab) => evaluate(tab,
   "[...document.querySelectorAll('#archive-files td:first-child')].map(cell => cell.textContent)");
 
@@ -217,7 +272,7 @@ async function runWorkspaceFiles(sourceTab) {
     const workspace = await root.getDirectoryHandle('byok-agent-demo');
     const file = await workspace.getFileHandle('manifest');
     const manifest = JSON.parse(await (await file.getFile()).text());
-    manifest.files['secrets/preview-fixture.txt'] = manifest.files['src/a.js'];
+    manifest.files['secrets/examples/preview-fixture.txt'] = manifest.files['src/a.js'];
     manifest.revision++;
     const writer = await file.createWritable();
     await writer.write(JSON.stringify(manifest));
@@ -226,6 +281,10 @@ async function runWorkspaceFiles(sourceTab) {
   const tab = await open();
   const sourceRevision = (await state(tab)).revision;
   const answer = await chooseFile(tab, 'src/a.js');
+  assert.equal(await chooseFile(tab, 'secrets/examples/preview-fixture.txt'), answer);
+  assert.equal(await evaluate(tab, `[...document.querySelectorAll('#file-list details[data-folder]')]
+    .filter(folder => folder.open && folder.dataset.folder.startsWith('secrets')).map(folder => folder.dataset.folder).join(',')`),
+  'secrets,secrets/examples');
   const note = await chooseFile(tab, 'src/note.txt');
   assert.equal(answer, 'export const answer = 44;\n');
   assert.equal(note, 'Batch answer recorded.\n');
@@ -233,10 +292,10 @@ async function runWorkspaceFiles(sourceTab) {
   const allFiles = await fileOptions(tab);
   await setFilter(tab, '#file-filter', ' NOTE ');
   assert.deepEqual(await fileOptions(tab), ['src/note.txt']);
-  assert.equal(await evaluate(tab, "document.querySelector('#file-preview').textContent"), note);
+  assert.equal(await evaluate(tab, "document.querySelector('#file-preview').value"), note);
   await setFilter(tab, '#file-filter', 'src/');
   assert.deepEqual(await fileOptions(tab), []);
-  assert.equal(await evaluate(tab, "document.querySelector('#file-preview').hidden && document.querySelector('#file-picker').disabled"), true);
+  assert.equal(await evaluate(tab, "document.querySelector('#file-editor').hidden && !document.querySelector('#file-list .file-entry')"), true);
   assert.match(await evaluate(tab, "document.querySelector('#file-filter-status').textContent"), /^Showing 0 of 4 files$/);
   await setFilter(tab, '#file-filter', '');
   assert.deepEqual(await fileOptions(tab), allFiles);
@@ -247,19 +306,28 @@ async function runWorkspaceFiles(sourceTab) {
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads });
   await click(tab, '#export-zip');
   const zip = join(downloads, `byok-agent-demo-r${sourceRevision}.zip`);
-  const bytes = await waitFor('ZIP download', () => readFile(zip).catch((error) => {
-    if (error.code !== 'ENOENT') throw error;
-    return false;
-  }));
+  const bytes = await waitFor('complete ZIP download', async () => {
+    const archive = await readFile(zip).catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    return archive && archive.length >= 22 && archive.readUInt32LE(archive.length - 22) === 0x06054b50 && archive;
+  });
   assert.equal(bytes.readUInt32LE(0), 0x04034b50, 'download is a ZIP archive');
 
   const invalid = join(downloads, 'invalid.zip');
   await writeFile(invalid, bytes.subarray(0, bytes.length / 2));
+  await click(tab, '#open-archive');
+  assert.equal(await evaluate(tab, "document.querySelector('#archive-dialog').open"), true);
   const verifyDownloadedZip = async () => {
     await setArchive(tab, zip);
+    await waitFor('ZIP selected', () => evaluate(tab, "!document.querySelector('#verify-zip').disabled"));
     await click(tab, '#verify-zip');
-    await waitFor('SHA-256 verification', () => evaluate(tab,
-      "document.querySelector('#archive-status').textContent.startsWith('Workspace manifest and SHA-256 verified')"));
+    const verification = await waitFor('ZIP verification result', () => evaluate(tab, `(() => {
+      const message = document.querySelector('#archive-status').textContent;
+      return /^(Workspace manifest and SHA-256 verified|ZIP verification failed)/.test(message) && message;
+    })()`));
+    assert.match(verification, /^Workspace manifest and SHA-256 verified/);
   };
   await verifyDownloadedZip();
   assert.deepEqual(await evaluate(tab, `({
@@ -273,7 +341,7 @@ async function runWorkspaceFiles(sourceTab) {
       ['src/answer.js', String(Buffer.byteLength('export const answer = 43;\n'))],
       ['src/note.txt', String(Buffer.byteLength(note))],
     ],
-    excluded: ['secrets/preview-fixture.txt'],
+    excluded: ['secrets/examples/preview-fixture.txt'],
   });
   assert.match(await evaluate(tab, "document.querySelector('#archive-status').textContent"), /3 files · 75 bytes uncompressed$/);
   assert.equal(await evaluate(tab, "document.querySelector('#file-workspace').options.length"), 1);
@@ -296,7 +364,7 @@ async function runWorkspaceFiles(sourceTab) {
   assert.match(await evaluate(tab, "document.querySelector('#archive-filter-status').textContent"), /^Showing 1 of 3 files$/);
   await setFilter(tab, '#archive-filter', 'SECRETS/');
   assert.deepEqual(await zipPaths(tab), ['No files match the path filter.']);
-  assert.equal(await evaluate(tab, "document.querySelector('#archive-exclusions li').textContent"), 'secrets/preview-fixture.txt');
+  assert.equal(await evaluate(tab, "document.querySelector('#archive-exclusions li').textContent"), 'secrets/examples/preview-fixture.txt');
   await setFilter(tab, '#archive-filter', '');
   assert.deepEqual(await zipPaths(tab), ['src/note.txt', 'src/a.js', 'src/answer.js']);
   await click(tab, '#archive-sort-path');
@@ -318,15 +386,16 @@ async function runWorkspaceFiles(sourceTab) {
   await setFilter(tab, '#archive-filter', 'src/note');
   assert.deepEqual(await zipPaths(tab), ['src/note.txt']);
   await click(tab, '#restore-zip');
-  const restoredId = await waitFor('restored workspace selected', () => evaluate(tab,
-    "document.querySelector('#file-workspace').value"));
+  const restoredId = await waitFor('restore completed', () => evaluate(tab,
+    "!document.querySelector('#archive-dialog').open && document.querySelector('#file-workspace').value"));
   assert.match(restoredId, /^byok-agent-restored-/);
+  assert.equal(await evaluate(tab, "document.querySelector('#archive-dialog').open"), false);
   assert.equal(await evaluate(tab, "document.querySelector('#archive-preview').hidden"), true);
   assert.equal(await evaluate(tab, "document.querySelector('#file-filter').value"), '');
   assert.equal(await chooseFile(tab, 'src/a.js'), answer);
   assert.equal(await chooseFile(tab, 'src/note.txt'), note);
   assert.match(await evaluate(tab, "document.querySelector('#file-status').textContent"), /revision 1/);
-  assert.equal((await state(tab)).revision, sourceRevision);
+  assert.equal((await state(tab)).revision, 1);
 
   const reopened = await open();
   await waitFor('restored workspace listed after reopening', () => evaluate(reopened,
@@ -337,12 +406,641 @@ async function runWorkspaceFiles(sourceTab) {
     picker.dispatchEvent(new Event('change'));
   }`);
   assert.equal(await chooseFile(reopened, 'src/note.txt'), note);
+  await click(reopened, '#unlock-file');
+  await setFilter(reopened, '#file-preview', 'Edited restored copy.\n');
+  await click(reopened, '#save-file');
+  await waitFor('restored file save', () => evaluate(reopened,
+    "document.querySelector('#file-status').textContent.startsWith('Saved src/note.txt · revision 2')"));
+  assert.equal((await state(reopened)).revision, 2);
+  const source = await open();
+  assert.equal(await chooseFile(source, 'src/note.txt'), note);
+  assert.equal((await state(source)).revision, sourceRevision);
   console.log('PASS file-name filtering, archive filtering and sorting, full export and restore, and isolated restore after reopen');
 }
 
-async function runMock() {
+async function pressSaveShortcut(tab, modifier) {
+  const key = { key: 's', code: 'KeyS', windowsVirtualKeyCode: 83, modifiers: modifier === 'Meta' ? 4 : 2 };
+  await evaluate(tab, "document.querySelector('#file-preview').focus()");
+  await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...key }, tab);
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', ...key }, tab);
+}
+
+async function runManualEditing() {
   const first = await open();
   const second = await open();
+  const path = 'src/note.txt';
+  const original = await chooseFile(first, path);
+  const originalRevision = (await state(first)).revision;
+  assert.equal(await evaluate(first, "document.querySelector('#file-preview').readOnly"), true);
+  const acceptsBrowserSave = "document.querySelector('#file-preview').dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, cancelable: true }))";
+  assert.equal(await evaluate(first, acceptsBrowserSave), true);
+
+  await click(first, '#unlock-file');
+  assert.equal(await evaluate(first, "document.querySelector('#file-preview').readOnly"), false);
+  assert.equal(await evaluate(first, "document.querySelector('#save-file').disabled"), true);
+  assert.equal(await evaluate(first, acceptsBrowserSave), false);
+  assert.equal((await state(first)).revision, originalRevision);
+  await setFilter(first, '#file-preview', Array.from({ length: 80 }, (_, i) => `Line ${i + 1}`).join('\n'));
+  assert.match(await evaluate(first, "document.querySelector('#file-line-numbers').textContent"), /^1\n2\n3\n/);
+  await evaluate(first, `{
+    document.querySelector('#file-line-input').value = '35';
+    document.querySelector('#file-line-form').requestSubmit();
+  }`);
+  assert.equal(await evaluate(first, `(() => {
+    const editor = document.querySelector('#file-preview');
+    return document.activeElement === editor && editor.selectionStart === editor.value.indexOf('Line 35')
+      && editor.selectionEnd === editor.selectionStart;
+  })()`), true);
+  assert.match(await evaluate(first, "document.querySelector('#file-line-numbers').textContent"), /^35\n36\n37\n/);
+  assert.equal(await evaluate(first, `(() => {
+    const line = document.querySelector('#file-line-input');
+    line.value = '81';
+    return line.validity.rangeOverflow;
+  })()`), true);
+  await evaluate(first, `{
+    const editor = document.querySelector('#file-preview');
+    editor.scrollTop = 12 * Number.parseFloat(getComputedStyle(editor).lineHeight);
+    editor.dispatchEvent(new Event('scroll'));
+  }`);
+  assert.match(await evaluate(first, "document.querySelector('#file-line-numbers').textContent"), /^13\n14\n15\n/);
+
+  await setFilter(first, '#file-preview', 'Discard this draft.\n');
+  await click(first, '#preview-file-diff');
+  await waitFor('draft diff', () => evaluate(first,
+    "document.querySelector('#file-diff').textContent.includes('+Discard this draft.')"));
+  assert.match(await evaluate(first, "document.querySelector('#file-diff').textContent"), /-Batch answer recorded\./);
+  assert.deepEqual(await evaluate(first, `(() => {
+    const diff = document.querySelector('#file-diff');
+    const added = diff.querySelector('.diff-added');
+    const removed = diff.querySelector('.diff-removed');
+    return [added.textContent.trimEnd(), removed.textContent.trimEnd(),
+      getComputedStyle(added).color !== getComputedStyle(removed).color,
+      diff.firstChild.nodeType === Node.TEXT_NODE];
+  })()`), ['+Discard this draft.', '-Batch answer recorded.', true, true]);
+  assert.equal((await state(first)).revision, originalRevision);
+  await setFilter(first, '#file-preview', '++Refreshed draft.\n');
+  await waitFor('updated draft diff', () => evaluate(first,
+    "document.querySelector('#file-diff').textContent.includes('+Refreshed draft.')"));
+  assert.doesNotMatch(await evaluate(first, "document.querySelector('#file-diff').textContent"), /Discard this draft/);
+  assert.equal(await evaluate(first, "document.querySelector('#file-diff .diff-added').textContent.trimEnd()"), '+++Refreshed draft.');
+  await click(first, '#cancel-file-edit');
+  assert.equal(await evaluate(first, "document.querySelector('#file-diff-panel').hidden"), true);
+  assert.equal(await chooseFile(first, path), original);
+  assert.equal((await state(first)).revision, originalRevision);
+
+  await chooseFile(second, path);
+  await click(first, '#unlock-file');
+  await click(second, '#unlock-file');
+  await setFilter(first, '#file-preview', 'Keep my stale draft.\n');
+  const committed = 'Saved from the second tab.\n';
+  await setFilter(second, '#file-preview', committed);
+  await setOffline(second, true);
+  await waitFor('offline status', () => evaluate(second, "document.querySelector('#connection').dataset.state === 'offline'"));
+  await pressSaveShortcut(second, 'Control');
+  await waitFor('Ctrl+S save', () => evaluate(second,
+    "document.querySelector('#file-status').textContent.startsWith('Saved src/note.txt')"));
+  assert.equal((await state(second)).revision, originalRevision + 1);
+  assert.equal(await evaluate(second, "document.querySelector('#file-preview').readOnly"), true);
+  await setOffline(second, false);
+
+  await pressSaveShortcut(first, 'Meta');
+  await waitFor('stale Command+S save', () => evaluate(first,
+    "document.querySelector('#file-status').textContent.startsWith('Workspace changed.')"));
+  assert.equal(await evaluate(first, "document.querySelector('#file-preview').value"), 'Keep my stale draft.\n');
+  assert.equal(await evaluate(first, "document.querySelector('#file-preview').readOnly"), false);
+  assert.equal(await evaluate(first, "document.querySelector('#copy-file-draft').hidden"), false);
+  await evaluate(first, `{
+    Object.defineProperty(navigator.clipboard, 'writeText', { value: () => Promise.reject(new Error('Clipboard unavailable')) });
+    document.querySelector('#copy-file-draft').click();
+  }`);
+  await waitFor('stale draft selected for manual copying', () => evaluate(first, `(() => {
+    const draft = document.querySelector('#file-preview');
+    return document.activeElement === draft && draft.selectionStart === 0 && draft.selectionEnd === draft.value.length;
+  })()`));
+  await click(first, '#cancel-file-edit');
+  assert.equal(await chooseFile(first, path), committed);
+  const reopened = await open();
+  assert.equal(await chooseFile(reopened, path), committed);
+  assert.equal((await state(reopened)).revision, originalRevision + 1);
+  console.log('PASS line navigation, colored draft diff, offline keyboard save, conflict recovery and durable readback');
+}
+
+async function runTextFormatEditing() {
+  const path = 'src/line-endings.txt';
+  const original = '\uFEFFfirst\r\nsecond\nthird\r\n';
+  const source = await open();
+  // Seed exact bytes that cannot be entered directly through a browser textarea.
+  await evaluate(source, `navigator.locks.request('byok-ws:byok-agent-demo', async () => {
+    const root = await navigator.storage.getDirectory();
+    const workspace = await root.getDirectoryHandle('byok-agent-demo');
+    const file = await workspace.getFileHandle('manifest');
+    const manifest = JSON.parse(await (await file.getFile()).text());
+    const bytes = new TextEncoder().encode(${JSON.stringify(original)});
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    const hash = Array.from(new Uint8Array(digest), x => x.toString(16).padStart(2, '0')).join('');
+    const blobs = await workspace.getDirectoryHandle('blob');
+    const shard = await blobs.getDirectoryHandle(hash.slice(0, 2), { create: true });
+    const blob = await shard.getFileHandle(hash, { create: true });
+    const blobWriter = await blob.createWritable();
+    await blobWriter.write(bytes);
+    await blobWriter.close();
+    manifest.files[${JSON.stringify(path)}] = { hash, size: bytes.length, mtime: Date.now() };
+    manifest.revision++;
+    const writer = await file.createWritable();
+    await writer.write(JSON.stringify(manifest));
+    await writer.close();
+  })`);
+  const tab = await open();
+  assert.equal(await chooseFile(tab, path), 'first\nsecond\nthird\n');
+  await click(tab, '#unlock-file');
+  await setFilter(tab, '#file-preview', 'updated first\nsecond\nthird\n');
+  await click(tab, '#save-file');
+  await waitFor('mixed line endings save', () => evaluate(tab,
+    "document.querySelector('#file-status').textContent.startsWith('Saved src/line-endings.txt')"));
+  const saved = await evaluate(tab, `(async () => {
+    const root = await navigator.storage.getDirectory();
+    const workspace = await root.getDirectoryHandle('byok-agent-demo');
+    const manifest = JSON.parse(await (await (await workspace.getFileHandle('manifest')).getFile()).text());
+    const { hash } = manifest.files[${JSON.stringify(path)}];
+    const blobs = await workspace.getDirectoryHandle('blob');
+    const shard = await blobs.getDirectoryHandle(hash.slice(0, 2));
+    const file = await (await shard.getFileHandle(hash)).getFile();
+    return new TextDecoder('utf-8', { ignoreBOM: true }).decode(await file.arrayBuffer());
+  })()`);
+  assert.equal(saved, '\uFEFFupdated first\r\nsecond\nthird\r\n');
+  console.log('PASS manual edit preserves the UTF-8 BOM and unchanged mixed line endings');
+}
+
+async function runComposer() {
+  const tab = await open();
+  const viewport = (width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }, tab);
+  const visiblePanels = () => evaluate(tab, `[...document.querySelectorAll('.pane')]
+    .filter(pane => getComputedStyle(pane).display !== 'none').map(pane => pane.id)`);
+  const fits = () => evaluate(tab, `document.documentElement.scrollHeight === innerHeight
+    && document.documentElement.scrollWidth === innerWidth`);
+  await viewport(1366, 900);
+  assert.deepEqual(await visiblePanels(), ['files-pane', 'editor-pane', 'agent-pane']);
+  assert.equal(await fits(), true);
+  await viewport(1024, 768);
+  assert.deepEqual(await visiblePanels(), ['editor-pane']);
+  await viewport(390, 844);
+  await switchPanel(tab, 'files');
+  assert.deepEqual(await visiblePanels(), ['files-pane']);
+  assert.equal(await chooseFile(tab, 'src/a.js'), 'export const answer = 42;\n');
+  assert.deepEqual(await visiblePanels(), ['editor-pane']);
+  await switchPanel(tab, 'agent');
+  assert.deepEqual(await visiblePanels(), ['agent-pane']);
+  assert.equal(await fits(), true);
+  assert.equal(await evaluate(tab, `(() => {
+    const dialog = document.querySelector('#settings-dialog');
+    return !dialog.open && dialog.contains(document.querySelector('#openai-key'));
+  })()`), true);
+
+  await setFilter(tab, '#agent-prompt', '   ');
+  assert.equal(await evaluate(tab, "document.querySelector('#run').disabled"), true);
+  await setFilter(tab, '#agent-prompt', '');
+  await evaluate(tab, `{
+    const response = document.querySelector('#result');
+    new MutationObserver(() => {
+      const status = document.querySelector('#status').textContent;
+      if (response.textContent && status === 'Reading workspace…') response.dataset.streamed = 'true';
+    }).observe(response, { childList: true });
+  }`);
+  const request = 'List the files in this workspace.\nSummarize the root entries.';
+  await sendPrompt(tab, request, 'Meta');
+  assert.match((await finished(tab)).result, /"name":"src"/);
+  assert.equal(await evaluate(tab, "document.querySelector('#sent-prompt').textContent"), request);
+  assert.equal(await evaluate(tab, "document.querySelector('#result').dataset.streamed"), 'true');
+
+  await send('Network.enable', {}, tab);
+  await send('Network.setBlockedURLs', { urls: ['http://127.0.0.1:1234/v1/*'] }, tab);
+  await sendPrompt(tab, request);
+  assert.equal((await finished(tab)).status, 'Agent failed');
+  assert.equal(await evaluate(tab, "document.querySelector('#agent-prompt').value"), request);
+  assert.equal(await evaluate(tab, "document.querySelector('#run').textContent"), 'Retry');
+  await send('Network.setBlockedURLs', { urls: [] }, tab);
+  await click(tab, '#run');
+  assert.match((await finished(tab)).result, /"name":"src"/);
+
+  for (const mode of ['ask', 'plan']) {
+    await setMode(tab, mode);
+    await sendPrompt(tab, 'Edit src/a.js and change the answer to 43.');
+    const blocked = await finished(tab);
+    assert.equal(blocked.revision, 1);
+    assert.equal(blocked.reviewing, false);
+    assert.match(blocked.result, /not found|only read|not available|unknown tool/i);
+  }
+  console.log('PASS Ask and Plan reject a model-requested write before review or a revision change');
+  await propose(tab, 'edit');
+  assert.match((await reviewed(tab)).diff, /\+export const answer = 43;/);
+  assert.deepEqual(await visiblePanels(), ['editor-pane']);
+  await click(tab, '#reject');
+  assert.equal((await finished(tab)).revision, 1);
+  await switchPanel(tab, 'agent');
+  await selectOpenAI(tab);
+  await click(tab, '#settings-dialog button');
+  await setOffline(tab, true);
+  await waitFor('offline composer', () => evaluate(tab, "document.querySelector('#connection').dataset.state === 'offline'"));
+  await sendPrompt(tab, request);
+  assert.equal(await evaluate(tab, "document.querySelector('#agent-prompt').value"), request);
+  assert.equal(await evaluate(tab, "document.querySelector('#run').disabled"), true);
+  await setOffline(tab, false);
+  await waitFor('online composer', () => evaluate(tab, "!document.querySelector('#run').disabled"));
+  console.log('PASS fullscreen and compact panels, composer shortcuts and streaming, provider retry, mobile review, and offline gating');
+}
+
+async function openCheckpoints(tab, revision) {
+  await switchPanel(tab, 'files');
+  await click(tab, '#open-checkpoints');
+  await waitFor('checkpoint dialog loaded', () => evaluate(tab,
+    `document.querySelector('#checkpoints-dialog').open
+      && !document.querySelector('#close-checkpoints').disabled
+      && document.querySelector('#checkpoints-current').textContent.endsWith('Revision ${revision}')`));
+}
+
+async function confirmCheckpoint(tab, revision) {
+  await click(tab, '#apply-checkpoint');
+  await waitFor('restore confirmation applied', () => evaluate(tab,
+    `document.querySelector('#checkpoints-status').textContent.endsWith('as revision ${revision}.')`));
+  await click(tab, '#close-checkpoints');
+  assert.equal((await state(tab)).revision, revision);
+}
+
+async function runCheckpointsAndSyntax() {
+  const first = await open();
+  const path = 'src/a.js';
+  const original = await chooseFile(first, path);
+  const base = (await state(first)).revision;
+  await waitFor('JavaScript tokens', () => evaluate(first,
+    "document.querySelector('#code-highlight .hljs-keyword')?.textContent === 'export'"));
+  await openCheckpoints(first, base);
+  await setFilter(first, '#checkpoint-label', 'Before edit');
+  await click(first, '#save-checkpoint');
+  await waitFor('named checkpoint saved', () => evaluate(first,
+    `document.querySelector('#checkpoint-revision').selectedOptions[0]?.textContent === 'r${base} · Before edit'`));
+  assert.equal((await state(first)).revision, base);
+  await click(first, '#close-checkpoints');
+  await switchPanel(first, 'editor');
+  await click(first, '#unlock-file');
+  const firstEdit = 'export const label = "highlight";\n// <script data-test>Example</script>\n';
+  await setFilter(first, '#file-preview', firstEdit);
+  await waitFor('highlighted draft and escaped code', () => evaluate(first, `(() => {
+    const layer = document.querySelector('#code-highlight');
+    return !layer.hidden && layer.querySelector('.hljs-string')?.textContent === '"highlight"'
+      && !layer.querySelector('script') && layer.textContent.includes('<script data-test>');
+  })()`));
+  await switchPanel(first, 'agent');
+  await setMode(first, 'code');
+  await setFilter(first, '#agent-prompt', 'Edit src/a.js.');
+  assert.equal(await evaluate(first, "document.querySelector('#run').disabled"), true);
+  await switchPanel(first, 'editor');
+  await pressSaveShortcut(first, 'Control');
+  await waitFor('edit saved with undo point', () => evaluate(first,
+    "document.querySelector('#file-status').textContent.startsWith('Saved src/a.js')"));
+  await openCheckpoints(first, base + 1);
+  await click(first, '#undo-workspace');
+  assert.equal(await evaluate(first, "document.querySelector('#confirm-checkpoint').hidden"), false);
+  await click(first, '#cancel-checkpoint');
+  assert.equal((await state(first)).revision, base + 1);
+  await click(first, '#undo-workspace');
+
+  const second = await open();
+  assert.equal(await chooseFile(second, path), firstEdit);
+  await click(second, '#unlock-file');
+  const secondEdit = 'export const label = "another tab";\n';
+  await setFilter(second, '#file-preview', secondEdit);
+  await pressSaveShortcut(second, 'Control');
+  await waitFor('second tab save', async () => (await state(second)).revision === base + 2);
+  await click(first, '#apply-checkpoint');
+  await waitFor('stale undo refused and checkpoint history reloaded', () => evaluate(first,
+    `document.querySelector('#checkpoints-status').textContent.startsWith('Workspace changed')
+      && document.querySelector('#checkpoints-current').textContent.endsWith('Revision ${base + 2}')`));
+
+  await click(first, '#undo-workspace');
+  await confirmCheckpoint(first, base + 3);
+  assert.equal(await chooseFile(first, path), firstEdit);
+  await openCheckpoints(first, base + 3);
+  await evaluate(first, `{
+    const picker = document.querySelector('#checkpoint-revision');
+    picker.value = '${base}';
+    picker.dispatchEvent(new Event('change'));
+  }`);
+  await click(first, '#restore-checkpoint');
+  await confirmCheckpoint(first, base + 4);
+  const reopened = await open();
+  assert.equal(await chooseFile(reopened, path), original);
+  assert.equal((await state(reopened)).revision, base + 4);
+  console.log('PASS syntax viewing and live editing, dirty draft protection, saved checkpoint, stale undo, and restart readback');
+}
+
+async function runOfflineReload() {
+  const tab = await open();
+  await waitFor('workspace controlled by service worker', () => evaluate(tab, 'Boolean(navigator.serviceWorker.controller)'));
+  const manifest = await evaluate(tab, `(async () => {
+    const link = document.querySelector('link[rel=manifest]');
+    const manifest = await fetch(link.href).then(response => response.json());
+    return { start: new URL(manifest.start_url, link.href).href, display: manifest.display };
+  })()`);
+  assert.deepEqual(manifest, { start: url.href, display: 'standalone' });
+  const before = await state(tab);
+  await setOffline(tab, true);
+  await waitFor('workspace connection lost', () => evaluate(tab, '!navigator.onLine'));
+  await evaluate(tab, 'window.beforeOfflineReload = true');
+  await send('Page.enable', {}, tab);
+  await send('Page.reload', {}, tab);
+  await waitFor('offline workspace reloaded', () => evaluate(tab, `location.href === ${JSON.stringify(url.href)}
+    && !window.beforeOfflineReload && navigator.serviceWorker.controller
+    && document.querySelector('#status')?.textContent === 'Ready'
+    && document.querySelector('#connection')?.dataset.state === 'offline'`));
+  assert.equal((await state(tab)).revision, before.revision);
+  assert.equal(await evaluate(tab, "document.querySelector('#file-preview').value"), 'export const answer = 42;\n');
+  await waitFor('syntax highlighting loaded offline', () => evaluate(tab,
+    "document.querySelector('#code-highlight .hljs-keyword')?.textContent === 'export'"));
+  await setOffline(tab, false);
+  console.log('PASS standalone manifest targets the studio and the OPFS workspace reopens after an offline reload');
+}
+
+const previewSessions = new Map();
+async function inspectPreview(tab, expression) {
+  const { root } = await send('DOM.getDocument', {}, tab);
+  const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector: '#preview-stage iframe' }, tab);
+  if (!nodeId) return false;
+  const { node: { frameId } } = await send('DOM.describeNode', { nodeId }, tab);
+  if (!frameId) return false;
+  try {
+    let inspection = previewSessions.get(tab);
+    if (inspection?.frameId !== frameId) {
+      // Chrome can place the opaque sandbox in its own target.
+      const { targetInfos } = await send('Target.getTargets', {});
+      const remote = targetInfos.find((target) => target.type === 'iframe' && target.targetId === frameId);
+      if (remote && remote.url !== 'about:srcdoc') return false;
+      if (!remote) {
+        const { frameTree } = await send('Page.getFrameTree', {}, tab);
+        if (!frameTree.childFrames?.some(({ frame }) => frame.id === frameId && frame.url === 'about:srcdoc')) return false;
+      }
+      const { sessionId } = remote ? await send('Target.attachToTarget', { targetId: frameId, flatten: true }) : { sessionId: tab };
+      const { executionContextId } = await send('Page.createIsolatedWorld', { frameId, worldName: 'preview-observer' }, sessionId);
+      inspection = { frameId, sessionId, executionContextId };
+      previewSessions.set(tab, inspection);
+    }
+    const { result, exceptionDetails } = await send('Runtime.evaluate', {
+      expression, contextId: inspection.executionContextId, returnByValue: true,
+    }, inspection.sessionId);
+    if (exceptionDetails) throw new Error('Preview inspection failed');
+    return result.value;
+  } catch (error) {
+    if (!/Cannot find context|Frame with the given id is not found|No target with given id/i.test(error.message)) throw error;
+    previewSessions.delete(tab);
+    return false;
+  }
+}
+
+function previewRevision(tab, revision) {
+  return waitFor(`preview at saved revision ${revision}`, async () => {
+    const current = await evaluate(tab, `({
+      summary: document.querySelector('#preview-summary').textContent.split(' · ')[0],
+      status: document.querySelector('#preview-status').textContent,
+      frame: Boolean(document.querySelector('#preview-stage iframe')),
+    })`);
+    if (!current.frame && current.status && current.status !== 'Reading saved page…') throw new Error(current.status);
+    return current.frame && current.summary === `Saved r${revision}`;
+  });
+}
+
+async function seedPreviewFiles(tab, files) {
+  await evaluate(tab, `navigator.locks.request('byok-ws:byok-agent-preview-sample', async () => {
+    const root = await navigator.storage.getDirectory();
+    const workspace = await root.getDirectoryHandle('byok-agent-preview-sample');
+    const file = await workspace.getFileHandle('manifest');
+    const manifest = JSON.parse(await (await file.getFile()).text());
+    const blobs = await workspace.getDirectoryHandle('blob');
+    for (const [path, base64] of Object.entries(${JSON.stringify(files)})) {
+      const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+      const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
+        byte => byte.toString(16).padStart(2, '0')).join('');
+      const directory = await blobs.getDirectoryHandle(hash.slice(0, 2), { create: true });
+      const blob = await directory.getFileHandle(hash, { create: true });
+      const writer = await blob.createWritable();
+      await writer.write(bytes);
+      await writer.close();
+      manifest.files[path] = { hash, size: bytes.length, mtime: Date.now() };
+    }
+    manifest.revision++;
+    const writer = await file.createWritable();
+    await writer.write(JSON.stringify(manifest));
+    await writer.close();
+  })`);
+}
+
+async function runStaticPreview() {
+  const tab = await open();
+  await send('Page.enable', {}, tab);
+  await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false }, tab);
+  await switchPanel(tab, 'preview');
+  await click(tab, '#open-preview-sample');
+  await previewRevision(tab, 1);
+  assert.equal(await waitFor('sample page painted', () => inspectPreview(tab, "document.querySelector('h1')?.textContent")), 'Make room for curiosity.');
+  assert.equal(await evaluate(tab, `(() => {
+    const iframe = document.querySelector('#preview-stage iframe');
+    return iframe.getAttribute('sandbox') === '' && iframe.contentDocument === null
+      && getComputedStyle(document.querySelector('#editor-pane')).display !== 'none';
+  })()`), true, 'opaque preview appears alongside the desktop editor');
+  const file = await chooseFile(tab, 'index.html');
+  const draft = file.replace('Make room for curiosity.', 'Changes from a saved revision.');
+  await click(tab, '#unlock-file');
+  await setFilter(tab, '#file-preview', draft);
+  assert.equal(await inspectPreview(tab, "document.querySelector('h1').textContent"), 'Make room for curiosity.');
+  await click(tab, '#cancel-file-edit');
+  await chooseFile(tab, 'index.html');
+  await previewRevision(tab, 1);
+  await click(tab, '#unlock-file');
+  await setFilter(tab, '#file-preview', draft);
+  await click(tab, '#save-file');
+  await previewRevision(tab, 2);
+  await waitFor('saved text painted', () => inspectPreview(tab, "document.querySelector('h1')?.textContent === 'Changes from a saved revision.'"));
+
+  const hits = [];
+  const observation = createServer((request, response) => {
+    hits.push(request.url);
+    response.writeHead(204).end();
+  });
+  observation.listen(0, '127.0.0.1');
+  await once(observation, 'listening');
+  try {
+    const endpoint = `http://127.0.0.1:${observation.address().port}`;
+    const html = `<!doctype html><html><head>
+      <meta http-equiv="refresh" content="0; url=${endpoint}/refresh">
+      <link rel="stylesheet" href="../styles/nested.css">
+      <link rel="stylesheet" href="${endpoint}/stylesheet">
+      <script>document.documentElement.dataset.ran = 'yes'; fetch('${endpoint}/script')</script>
+      </head><body onload="document.documentElement.dataset.ran='yes'">
+      <main><h1 class="entry">Nested page</h1>
+      <img id="local" src="../images/Pom%C3%A9lo.png" srcset="${endpoint}/srcset 2x" alt="Local icon">
+      <img id="missing" src="../images/missing.png" alt="Missing image">
+      <img id="protected" src="../secrets/protected.png" alt="Protected image">
+      <img src="../../../outside.png"><img src="${endpoint}/image">
+      <a href="${endpoint}/navigation" target="_blank">External link</a>
+      <iframe src="${endpoint}/frame"></iframe><form action="${endpoint}/form"><button>Send</button></form>
+      </main></body></html>`;
+    const css = `@import url("${endpoint}/import");
+      main { background-image: url("../images/Pom%C3%A9lo.png"); }
+      .entry { color: rgb(78, 90, 123); }
+      @media (max-width: 500px) { .entry { color: rgb(12, 34, 56); } }
+      body { background-image: image-set("${endpoint}/image-set" 1x); cursor: url("${endpoint}/cursor"), auto; }`;
+    const icon = (await readFile('public/icons/icon-192.png')).toString('base64');
+    await seedPreviewFiles(tab, {
+      'pages/about.html': Buffer.from(html).toString('base64'),
+      'styles/nested.css': Buffer.from(css).toString('base64'),
+      'images/Pomélo.png': icon,
+      'secrets/protected.png': icon,
+    });
+    await click(tab, '#refresh-files');
+    await waitFor('nested entry listed', () => evaluate(tab,
+      "[...document.querySelector('#preview-entry').options].some(option => option.value === 'pages/about.html')"));
+    await evaluate(tab, `{
+      const entry = document.querySelector('#preview-entry');
+      entry.value = 'pages/about.html';
+      entry.dispatchEvent(new Event('change'));
+      const width = document.querySelector('#preview-width');
+      width.value = '390';
+      width.dispatchEvent(new Event('change'));
+    }`);
+    await previewRevision(tab, 3);
+    await waitFor('nested page CSS and local image painted', () => inspectPreview(tab, `(() => {
+      const heading = document.querySelector('.entry');
+      return heading?.textContent === 'Nested page' && innerWidth === 390
+        && getComputedStyle(heading).color === 'rgb(12, 34, 56)'
+        && getComputedStyle(document.querySelector('main')).backgroundImage.startsWith('url("data:image/png')
+        && document.querySelector('#local').naturalWidth === 192;
+    })()`));
+    assert.equal(await inspectPreview(tab, `(() => {
+      let parentDenied = false;
+      try { void parent.document.body; } catch (error) { parentDenied = error.name === 'SecurityError'; }
+      return parentDenied && !document.documentElement.dataset.ran
+        && !document.querySelector('script, iframe, form, a[href], [onload], [srcset], #protected[src]');
+    })()`), true);
+    assert.match(await evaluate(tab, "document.querySelector('#preview-issues').textContent"), /blocked or unsupported resource/);
+    assert.match(await evaluate(tab, "document.querySelector('#preview-issues').textContent"), /Missing file: images\/missing\.png/);
+    await evaluate(tab, `{
+      const width = document.querySelector('#preview-width');
+      width.value = '768';
+      width.dispatchEvent(new Event('change'));
+    }`);
+    await waitFor('tablet preview media query', () => inspectPreview(tab,
+      "innerWidth === 768 && getComputedStyle(document.querySelector('.entry')).color === 'rgb(78, 90, 123)'"));
+    assert.deepEqual(hits, [], 'external requests never reached the independent observation server');
+
+    await evaluate(tab, "document.querySelector('#reload-preview').click(); document.querySelector('#stop-preview').click()");
+    await sleep(150);
+    assert.equal(await evaluate(tab, "document.querySelector('#preview-stage').childElementCount"), 0);
+    await click(tab, '#reload-preview');
+    await previewRevision(tab, 3);
+
+    const downloads = join(profile, 'preview-downloads');
+    await mkdir(downloads);
+    await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads });
+    await click(tab, '#export-zip');
+    const download = join(downloads, 'byok-agent-preview-sample-r3.zip');
+    await waitFor('preview workspace ZIP downloaded', async () => {
+      const zip = await readFile(download).catch((error) => {
+        if (error.code !== 'ENOENT') throw error;
+        return null;
+      });
+      return zip && zip.length >= 22 && zip.readUInt32LE(zip.length - 22) === 0x06054b50;
+    });
+    await click(tab, '#open-archive');
+    await setArchive(tab, download);
+    await waitFor('preview ZIP selected', () => evaluate(tab, "!document.querySelector('#verify-zip').disabled"));
+    await click(tab, '#verify-zip');
+    await waitFor('preview ZIP verified', () => evaluate(tab,
+      "document.querySelector('#archive-status').textContent.startsWith('Workspace manifest and SHA-256 verified')"));
+    await click(tab, '#restore-zip');
+    await waitFor('preview ZIP restored and selected', () => evaluate(tab, `!document.querySelector('#archive-dialog').open
+      && document.querySelector('#file-workspace').value.startsWith('byok-agent-restored-')`));
+    await previewRevision(tab, 1);
+    await evaluate(tab, `{
+      const entry = document.querySelector('#preview-entry');
+      entry.value = 'pages/about.html';
+      entry.dispatchEvent(new Event('change'));
+    }`);
+    await waitFor('restored nested page rendered', () => inspectPreview(tab,
+      "document.querySelector('.entry')?.textContent === 'Nested page' && document.querySelector('#local')?.naturalWidth === 192"));
+    assert.deepEqual(hits, [], 'restored workspace preview also denies external requests');
+
+    await evaluate(tab, `{
+      const picker = document.querySelector('#file-workspace');
+      picker.value = '';
+      picker.dispatchEvent(new Event('change'));
+    }`);
+    assert.equal(await evaluate(tab, "document.querySelector('#preview-stage').childElementCount"), 0);
+    console.log('PASS preview renders saved and ZIP-restored HTML, relative CSS and images at both widths, blocks external traffic, and discards stopped or switched frames');
+
+    if (testOfflineReload) {
+      await setOffline(tab, true);
+      await waitFor('preview test offline', () => evaluate(tab, '!navigator.onLine && Boolean(navigator.serviceWorker.controller)'));
+      await evaluate(tab, 'window.beforePreviewReload = true');
+      await send('Page.reload', {}, tab);
+      await waitFor('studio reopened offline', () => evaluate(tab,
+        "!window.beforePreviewReload && !navigator.onLine && document.querySelector('#status')?.textContent === 'Ready'"));
+      await waitFor('saved sample available offline', () => evaluate(tab,
+        "[...document.querySelector('#file-workspace').options].some(option => option.value === 'byok-agent-preview-sample')"));
+      await evaluate(tab, `{
+        const workspace = document.querySelector('#file-workspace');
+        workspace.value = 'byok-agent-preview-sample';
+        workspace.dispatchEvent(new Event('change'));
+      }`);
+      await switchPanel(tab, 'preview');
+      await waitFor('nested HTML available offline', () => evaluate(tab, "document.querySelector('#preview-entry').options.length === 2"));
+      await evaluate(tab, `{
+        const entry = document.querySelector('#preview-entry');
+        entry.value = 'pages/about.html';
+        entry.dispatchEvent(new Event('change'));
+      }`);
+      await previewRevision(tab, 3);
+      await waitFor('local image decoded offline', () => inspectPreview(tab,
+        "document.querySelector('.entry')?.textContent === 'Nested page' && document.querySelector('#local')?.naturalWidth === 192"));
+      await setOffline(tab, false);
+      console.log('PASS saved preview HTML, CSS parser and raster images reopen from OPFS offline');
+    }
+  } finally {
+    await new Promise((resolve) => observation.close(resolve));
+  }
+}
+
+async function runMock() {
+  if (testOfflineReload) await runOfflineReload();
+  await runComposer();
+  const first = await open();
+  const second = await open();
+  await waitFor('initial editor opens the first file', () => evaluate(first,
+    "document.querySelector('#file-list [aria-current=true]')?.dataset.path === 'src/a.js' && !document.querySelector('#file-editor').hidden"));
+  await evaluate(first, `(async () => {
+    const folder = document.querySelector('#file-list [data-folder="src"]');
+    const toggled = new Promise(resolve => folder.addEventListener('toggle', resolve, { once: true }));
+    folder.querySelector('summary').click();
+    await toggled;
+  })()`);
+  assert.equal(await evaluate(first, `(() => {
+    const folder = document.querySelector('#file-list [data-folder="src"]');
+    const file = folder.querySelector('.file-entry');
+    file.focus();
+    return !folder.open && document.activeElement !== file
+      && document.querySelector('#editor-file-name').textContent === 'src/a.js';
+  })()`), true);
+  await setFilter(first, '#file-filter', 'A.JS');
+  assert.equal(await evaluate(first, `document.querySelector('#file-list [data-folder="src"]').open`), true);
+  await setFilter(first, '#file-filter', '');
+  assert.equal(await evaluate(first, `document.querySelector('#file-list [data-folder="src"]').open`), false);
+  await evaluate(first, `{
+    document.querySelector('#file-list [data-folder="src"]').dataset.oldTree = 'true';
+    document.querySelector('#refresh-files').click();
+  }`);
+  await waitFor('refreshed tree keeps folder closed', () => evaluate(first, `(() => {
+    const folder = document.querySelector('#file-list [data-folder="src"]');
+    return Boolean(folder && !folder.dataset.oldTree && !folder.open);
+  })()`));
+  assert.equal(await chooseFile(first, 'src/a.js'), 'export const answer = 42;\n');
+  console.log('PASS native folder disclosure, temporary filter expansion, and retained collapse after refresh');
   assert.match((await read(first, /answer = 42/, 1)).result, /TOOL_RESULT_SEEN/);
   await propose(first, 'list');
   assert.match((await finished(first)).result, /"name":"src"/);
@@ -354,6 +1052,7 @@ async function runMock() {
   const change = await reviewed(first);
   assert.match(change.diff, /-export const answer = 42;/);
   assert.match(change.diff, /\+export const answer = 43;/);
+  assert.equal(await evaluate(first, `Boolean(document.querySelector('#diff .diff-added') && document.querySelector('#diff .diff-removed'))`), true);
   await read(second, /answer = 42/, 1);
   await click(first, '#reject');
   assert.equal((await finished(first)).status, 'Change rejected');
@@ -452,6 +1151,10 @@ async function runMock() {
   assert.match(search.result, /"path":"src\/note\.txt".*"text":"Batch answer recorded\."/);
   console.log('PASS all reviewed files persist together after one approval and one new revision');
   await runWorkspaceFiles(first);
+  await runManualEditing();
+  await runTextFormatEditing();
+  await runCheckpointsAndSyntax();
+  await runStaticPreview();
 }
 
 try {
@@ -475,6 +1178,7 @@ try {
     }
   });
   if (useOpenAI) await runOpenAI();
+  else if (previewOnly) await runStaticPreview();
   else await runMock();
 } finally {
   socket?.close();
