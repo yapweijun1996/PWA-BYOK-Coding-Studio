@@ -30,8 +30,21 @@ Phase 0 about 42%, Phase 1 about 40%. All evidence below is headless Chrome only
 - [ ] Verify standalone PWA installation and launch on desktop and mobile
 - [ ] First UI: responsive shell + design tokens (UI/UX V1.0), then file tree and editor
 
+## Web Development Studio proposal
+
+The [design and acceptance examples](docs/WEB-DEVELOPMENT-STUDIO.md#7-delivery-and-acceptance) describe a proposed sequence. These milestones do not change the verified phase estimates. Start with M1 and the S6 isolation tests before enabling project scripts.
+
+- [ ] **M1 · P0** Render a saved HTML page with local CSS and images. Verify offline reload, viewport resizing, Stop and a visible revision. Cancelled edits must leave the page unchanged.
+- [ ] **M2 · P0** Test S6 isolation and teardown per browser and hosting configuration. Enable local JavaScript and bounded diagnostics only where the checks pass. Keep the inert fallback elsewhere.
+- [ ] **M3 · P0 discovery** Evaluate TypeScript, React and Vue fixtures. Record render results, unsupported features, latency, memory and offline behavior.
+- [ ] **M4 · P1** Map a selected element to source. Test shared styles, ambiguous matches, scoped AI review, rejection and stale approval with the Pomelo example.
+- [ ] **M5 · P1** Evaluate authorized repository import and remote Git operations. Verify separate commit and push actions and recovery from a failed push.
+- [ ] **M6 · P1** Evaluate an optional browser runtime, virtual terminal and hot reload. Verify dependency permissions, cancellation and actual test results.
+- [ ] **M7 · P2** Compare responsive layouts with opt-in local captures. Record the renderer, viewport and revision for each result.
+- [ ] **M8 · Separate decision** Review remote development and authorized site inspection boundaries before adding integrations.
+
 ## Later
-- [ ] Preview isolation (S6), local Git, code-execution sandbox decision, Read-only agent mode
+- [ ] Local Git, code-execution sandbox decision, Read-only agent mode
 - [ ] Export secret-scan test, recovery dialog and session journal
 - [ ] Split crates per PRD, rebuild app in React + TypeScript
 - [ ] Test on real Safari/iPhone and Firefox

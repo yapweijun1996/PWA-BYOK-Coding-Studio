@@ -109,6 +109,14 @@ Provider findings: self-hosted servers may allow only a few CORS headers, so the
 
 Code-execution sandbox (WebContainer / QuickJS / none for P0); OPFS + IndexedDB commit protocol; local Git via isomorphic-git; Monaco on mobile; public vs private release.
 
+### 7.1 Web Development Studio proposal
+
+The [Web Development Studio design](WEB-DEVELOPMENT-STUDIO.md) proposes a local website preview beside the editor. A draft diff compares source text. The website preview renders a specific saved workspace revision. Only a successful local save or approved workspace commit triggers an automatic refresh.
+
+The first renderer would display inert HTML, supported CSS and local assets. Project scripts stay disabled until S6 passes for the browser and hosting configuration. An element selection can suggest source locations to the agent. It grants no file access or write permission. Remote development requires a separate architecture decision.
+
+See the [milestone checklist](../task.md#web-development-studio-proposal) for proposed work and acceptance criteria.
+
 ## 8. Feasibility gates (PRD 11.1) and delivery
 
 | Gate | Topic | Status |
@@ -119,7 +127,8 @@ Code-execution sandbox (WebContainer / QuickJS / none for P0); OPFS + IndexedDB 
 | S3 | LM Studio real local endpoint | text path PASS on a remote self-hosted server; local-network policy untested |
 | S4 | Rust WASM vs JS parity | diff + grep parity PASS; benchmarked (section 5.2); mobile and memory not tested |
 | S5 | Storage: OPFS/IDB, crash journal, quota, ZIP, multi-tab | OPFS, crash recovery, limits, ZIP, real two-tab locking PASS; IDB fallback and eviction not done |
-| S6 to S9 | Preview isolation, WebContainer, Git, release hardening | not started |
+| S6 | Preview isolation | Design proposed. Runtime verification pending for storage isolation, network and navigation restrictions, forged messages and teardown. |
+| S7 to S9 | WebContainer, Git, release hardening | not started |
 
 Phases: 0 feasibility, 1 local workspace and compute, 2 BYOK agent MVP, 3 quality, 4 experimental.
 
