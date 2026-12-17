@@ -172,6 +172,9 @@ If a capability regresses, disable that adapter, destroy its contexts and return
 
 This is a proposed sequence for the preview workstream. It leaves project phase estimates and other release gates unchanged. The first two milestones together pursue the static preview goal. An inert-only result leaves JavaScript support outstanding. Basic error reporting and reload start in P0. Framework-specific hot replacement depends on an admitted runtime.
 
+> **Status 2026-12-17 (headless Chrome only):** M1, M2 and M3 are verified, and M4 has a first slice (pick to source line). Details and limits are in [ARCHITECTURE.md section 7.2](ARCHITECTURE.md). Firefox and Safari are untested.
+
+
 | Milestone | Deliverable | Acceptance example |
 |---|---|---|
 | M1 · P0 | Saved HTML and CSS beside the editor, local assets, widths, Reload, Stop and diagnostics | Import Pomelo, disconnect, change the heading and save. The new page shows the saved revision. Cancelled edits never appear. Unsupported scripts are listed. |
