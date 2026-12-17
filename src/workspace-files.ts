@@ -216,7 +216,8 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
 
   const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-  const sitePreview = workspacePreview({ allowsPath: allowsExport, openSample: openPreviewSample, onClose: onClosePreview });
+  let pendingLine: { path: string; line: number } | undefined;
+  const sitePreview = workspacePreview({ allowsPath: allowsExport, openSample: openPreviewSample, onClose: onClosePreview, openSource });
   function publishWorkspace(workspace?: Workspace) {
     sitePreview.setWorkspace(workspace);
     onWorkspaceChange(workspace);
@@ -415,6 +416,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
         updateLineNumbers();
         syntax.update(path);
         unlockButton.disabled = archiveWorking || agentWriting;
+        applyPendingLine();
       } else if (path) fileEmpty.textContent = 'Text preview unavailable.';
     } catch (error) {
       if (request === fileRequest) {
@@ -486,6 +488,27 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     renderFileList(path);
     if (path !== selectedFilePath) void showFile();
   };
+  function applyPendingLine() {
+    if (!pendingLine || pendingLine.path !== selectedFilePath || editor.hidden) return;
+    lineInput.value = String(Math.min(pendingLine.line, lineCount));
+    pendingLine = undefined;
+    lineForm.dispatchEvent(new Event('submit', { cancelable: true }));
+  }
+
+  function openSource(path: string, line: number) {
+    if (editing) {
+      fileStatus.textContent = 'Finish or cancel the current edit before opening another location.';
+      return;
+    }
+    onFileSelected();
+    pendingLine = { path, line };
+    if (path === selectedFilePath && openedFile) {
+      applyPendingLine();
+      return;
+    }
+    renderFileList(path);
+    void showFile();
+  }
   fileList.onclick = (event) => {
     const button = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('.file-entry') : null;
     const path = button?.dataset.path;

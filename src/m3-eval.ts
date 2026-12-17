@@ -222,7 +222,7 @@ async function main() {
 
   const outside = performance.getEntriesByType('resource').filter((entry) => !entry.name.startsWith(location.origin));
   log(`INFO  heap before ${baseHeap} MB, after ${heap()} MB (Chrome-only measure)`);
-  log(`${outside.length ? 'FAIL' : 'PASS'}  offline readiness: ${outside.length ? `${outside.length} cross-origin requests` : 'every resource loaded from this origin'}; full offline reload NOT RUN for this page`);
+  log(`${outside.length ? 'FAIL' : 'PASS'}  offline readiness: ${outside.length ? `${outside.length} cross-origin requests` : 'every resource loaded from this origin'}; full offline reload is checked by scripts/m3-offline.mjs`);
   if (outside.length) failures.push('cross-origin');
   log(`Type check: NOT RUN (esbuild strips types). Browser: ${navigator.userAgent}`);
   document.title = failures.length ? `M3 FAIL ${failures.join(',')}` : 'M3 DONE';

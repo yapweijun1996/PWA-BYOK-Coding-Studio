@@ -1,12 +1,13 @@
 import type { Workspace } from '../vfs/workspace';
-import { Bridge, probeScriptIsolation, projectBootstrap, type BridgeSession, type ScriptGate } from './preview-bridge';
+import { Bridge, probeScriptIsolation, projectBootstrap, type BridgeSession, type ElementPick, type ScriptGate } from './preview-bridge';
 import { isHtmlPage } from './preview-path';
 
 type RenderedPage = { revision: number; entry: string; frame: HTMLIFrameElement; session?: BridgeSession };
 
 export function workspacePreview({
-  allowsPath, openSample, onClose,
+  allowsPath, openSample, onClose, openSource,
 }: {
+  openSource: (path: string, line: number) => void;
   allowsPath: (path: string) => boolean;
   openSample: () => Promise<void>;
   onClose: () => void;
@@ -23,6 +24,10 @@ export function workspacePreview({
   const summary = document.querySelector<HTMLElement>('#preview-summary')!;
   const empty = document.querySelector<HTMLElement>('#preview-empty')!;
   const scriptToggle = document.querySelector<HTMLInputElement>('#preview-scripts')!;
+  const pickToggle = document.querySelector<HTMLInputElement>('#preview-pick')!;
+  const selectionText = document.querySelector<HTMLElement>('#preview-selection')!;
+  const sourceButton = document.querySelector<HTMLButtonElement>('#open-source')!;
+  let selection: { path: string; line: number; revision: number; workspaceId: string } | undefined;
   const scriptState = document.querySelector<HTMLElement>('#preview-script-state')!;
   const modeText = document.querySelector<HTMLElement>('#preview-mode-text')!;
   const consolePanel = document.querySelector<HTMLDetailsElement>('#preview-console')!;
@@ -52,6 +57,9 @@ export function workspacePreview({
 
   function clearFrame() {
     if (rendered?.session) bridge.detach(rendered.session);
+    selection = undefined;
+    selectionText.textContent = '';
+    sourceButton.hidden = true;
     rendered = undefined;
     consoleList.replaceChildren();
     consolePanel.hidden = true;
@@ -95,8 +103,10 @@ export function workspacePreview({
     try {
       const { buildStaticPreview } = await import('./static-preview');
       current.signal.throwIfAborted();
-      const session = scriptToggle.checked ? bridge.create(++generation) : undefined;
-      const result = await buildStaticPreview(target, path, allowsPath, current.signal, session ? { bootstrap: projectBootstrap(session) } : undefined);
+      const session = scriptToggle.checked || pickToggle.checked ? bridge.create(++generation) : undefined;
+      const result = await buildStaticPreview(target, path, allowsPath, current.signal, session
+        ? { bootstrap: projectBootstrap(session, { pick: pickToggle.checked }), project: scriptToggle.checked, pick: pickToggle.checked }
+        : undefined);
       if (current.signal.aborted || operation !== current) return;
       if (rendered?.session) bridge.detach(rendered.session);
       const frame = document.createElement('iframe');
@@ -105,7 +115,10 @@ export function workspacePreview({
       frame.referrerPolicy = 'no-referrer';
       frame.srcdoc = result.markup;
       consoleList.replaceChildren();
-      consolePanel.hidden = !session;
+      consolePanel.hidden = !scriptToggle.checked;
+      selection = undefined;
+      selectionText.textContent = pickToggle.checked ? 'Click an element in the preview.' : '';
+      sourceButton.hidden = true;
       stage.replaceChildren(frame);
       rendered = { revision: result.revision, entry: path, frame, session };
       if (session) {
@@ -115,6 +128,15 @@ export function workspacePreview({
           const item = document.createElement('li');
           item.textContent = `r${revision} · ${text}`;
           consoleList.append(item);
+        };
+        session.onPick = (pick: ElementPick) => {
+          // The frame names only the page it was built from. Anything else is ignored.
+          const [, line] = pick.src.slice(path.length).split(':');
+          if (!pick.src.startsWith(`${path}:`) || !line) return;
+          selection = { path, line: Number(line), revision, workspaceId: target.id };
+          const shared = pick.same > 1 ? ` Shared by ${pick.same} elements with the same tag and classes, so a change may affect all of them.` : '';
+          selectionText.textContent = `<${pick.tag}${pick.classes ? ` class="${pick.classes}"` : ''}> at ${pick.src.replace(/:(\d+)$/, ' column $1')} · saved r${revision}.${shared}`;
+          sourceButton.hidden = false;
         };
         bridge.attach(frame, session);
       }
@@ -161,24 +183,36 @@ export function workspacePreview({
   reload.onclick = loadSelected;
   entry.onchange = loadSelected;
   stop.onclick = stopPreview;
-  scriptToggle.onchange = async () => {
+  async function allowed(box: HTMLInputElement) {
     scriptState.textContent = '';
-    if (scriptToggle.checked) {
-      scriptToggle.disabled = true;
+    if (box.checked) {
+      scriptToggle.disabled = pickToggle.disabled = true;
       scriptState.textContent = 'Checking isolation…';
       gate ??= probeScriptIsolation();
       const result = await gate;
-      scriptToggle.disabled = false;
+      scriptToggle.disabled = pickToggle.disabled = false;
       if (!result.ok) {
         gate = undefined;
-        scriptToggle.checked = false;
-        scriptState.textContent = `Scripts blocked. ${result.reason}`;
+        box.checked = false;
+        scriptState.textContent = `Blocked. ${result.reason}`;
       } else {
         scriptState.textContent = '';
       }
     }
-    modeText.textContent = scriptToggle.checked ? 'Sandboxed scripts on · No network or storage' : 'Static preview · Scripts off';
+    modeText.textContent = scriptToggle.checked ? 'Sandboxed scripts on · No network or storage'
+      : pickToggle.checked ? 'Pick mode · Project scripts off' : 'Static preview · Scripts off';
     if (running && !panel.hidden) void render();
+  }
+  scriptToggle.onchange = () => allowed(scriptToggle);
+  pickToggle.onchange = () => allowed(pickToggle);
+  sourceButton.onclick = () => {
+    if (!selection) return;
+    if (workspace?.id !== selection.workspaceId || workspace.revision !== selection.revision) {
+      selectionText.textContent = 'The saved page changed since this pick. Reload the preview and pick again.';
+      sourceButton.hidden = true;
+      return;
+    }
+    openSource(selection.path, selection.line);
   };
   document.querySelector<HTMLButtonElement>('#close-preview')!.onclick = () => {
     stopPreview();

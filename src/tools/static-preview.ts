@@ -4,7 +4,7 @@ import type { Workspace } from '../vfs/workspace';
 import { previewAssets } from './preview-assets';
 import { previewCss } from './preview-css';
 import { INERT_CSP, SCRIPT_CSP } from './preview-bridge';
-import { isHtmlPage } from './preview-path';
+import { isHtmlPage, resolvePreviewPath } from './preview-path';
 
 type Node = DefaultTreeAdapterTypes.Node;
 type Element = DefaultTreeAdapterTypes.Element;
@@ -34,7 +34,8 @@ const encode = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<',
 const attribute = (node: Element, name: string) => node.attrs.find((attr) => !attr.namespace && attr.name === name)?.value;
 const cssMarkup = (text: string, media = '') => `<style${media ? ` media="${encode(media)}"` : ''}>${text.replace(/<\/style/gi, '\\3c /style')}</style>`;
 
-export type PreviewScripts = { bootstrap: string };
+/** `project: false` keeps Studio's own script (for picking) but never runs the project's scripts. */
+export type PreviewScripts = { bootstrap: string; project?: boolean; pick?: boolean };
 const scriptTypes = new Set(['', 'text/javascript', 'application/javascript', 'module']);
 const scriptMarkup = (text: string) => text.replace(/<\/script/gi, '<\\/script');
 
@@ -53,6 +54,7 @@ export function buildStaticPreview(workspace: Workspace, entry: string, allowsPa
     if (source === undefined) throw new Error([...diagnostics][0] ?? 'Could not read the selected page.');
     const document = parse(source, { sourceCodeLocationInfo: true, scriptingEnabled: Boolean(scripts) });
     let nodes = 0;
+    const emittedRuntimes = new Set<string>();
 
     async function children(element: Element, depth: number) {
       const parts: string[] = [];
@@ -83,6 +85,10 @@ export function buildStaticPreview(workspace: Workspace, entry: string, allowsPa
       const from = `${entry}:${node.sourceCodeLocation?.startLine ?? 1}`;
       if (tag === 'noscript' && scripts) return '';
       if (tag === 'head' || tag === 'noscript' || tag === 'picture') return children(node, depth);
+      if (tag === 'script' && scripts && scripts.project === false) {
+        report(`${from}: omitted <script>`);
+        return '';
+      }
       if (tag === 'script' && scripts) {
         const kind = (attribute(node, 'type') ?? '').trim().toLowerCase();
         if (!scriptTypes.has(kind) || attribute(node, 'nomodule') !== undefined) {
@@ -90,6 +96,29 @@ export function buildStaticPreview(workspace: Workspace, entry: string, allowsPa
           return '';
         }
         const src = attribute(node, 'src');
+        if (src !== undefined && (kind === 'module' || /\.(tsx?|jsx|mts|vue)$/i.test(src.split(/[?#]/, 1)[0]!))) {
+          // Modules and TypeScript, JSX or Vue sources are compiled in the browser into one script.
+          const path = resolvePreviewPath(entry, src);
+          if (!path || !allowsPath(path)) {
+            report(`${from}: blocked or unsupported resource`);
+            return '';
+          }
+          const { compileProject } = await import('./project-compiler');
+          const { runtimeSources } = await import('./preview-runtimes');
+          const compiled = await compileProject(workspace, path, allowsPath, signal, report);
+          if (!compiled) return '';
+          const parts: string[] = [];
+          for (const runtime of compiled.runtimes) {
+            if (emittedRuntimes.has(runtime)) continue;
+            emittedRuntimes.add(runtime);
+            for (const text of await runtimeSources(runtime)) parts.push(`<script>${scriptMarkup(text)}</script>`);
+          }
+          const code = assets.addScript(compiled.code, from);
+          if (code === undefined) return '';
+          // Modules run after parsing, so a bundle placed in <head> waits for the document.
+          const wrapped = `{ const __run = () => { ${code}\n}; document.readyState === 'loading' ? addEventListener('DOMContentLoaded', __run) : __run(); }`;
+          return `${parts.join('')}<script>${scriptMarkup(wrapped)}</script>`;
+        }
         const inline = node.childNodes.map((child) => 'value' in child ? child.value : '').join('');
         const code = src === undefined ? assets.addScript(inline, from) : await assets.script(entry, src, from);
         if (code === undefined) return '';
@@ -130,6 +159,9 @@ export function buildStaticPreview(workspace: Workspace, entry: string, allowsPa
         } else if (name.startsWith('on') || (tag === 'img' && name === 'srcset')) {
           report(`${from}: omitted ${name.startsWith('on') ? 'event handler' : name}`);
         }
+      }
+      if (scripts?.pick && tag !== 'html' && node.sourceCodeLocation) {
+        attrs.push(` data-studio-src="${encode(entry)}:${node.sourceCodeLocation.startLine}:${node.sourceCodeLocation.startCol}"`);
       }
       if (tag === 'a' && attribute(node, 'href') !== undefined) report(`${from}: link navigation disabled`);
       if (tag === 'button') attrs.push(' type="button"');

@@ -71,7 +71,9 @@ async function send(method, params, sessionId) {
 
 async function evaluate(tab, expression) {
   const reply = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, tab);
-  if (reply.exceptionDetails) throw new Error('Browser test expression failed');
+  if (reply.exceptionDetails) {
+    throw new Error(`Browser test expression failed: ${reply.exceptionDetails.exception?.description?.split(String.fromCharCode(10))[0] ?? reply.exceptionDetails.text} in ${expression.trim().slice(0, 100)}`);
+  }
   return reply.result.value;
 }
 
@@ -762,10 +764,17 @@ async function runOfflineReload() {
 
 const previewSessions = new Map();
 async function inspectPreview(tab, expression) {
-  const { root } = await send('DOM.getDocument', {}, tab);
-  const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector: '#preview-stage iframe' }, tab);
-  if (!nodeId) return false;
-  const { node: { frameId } } = await send('DOM.describeNode', { nodeId }, tab);
+  let frameId;
+  try {
+    const { root } = await send('DOM.getDocument', {}, tab);
+    const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector: '#preview-stage iframe' }, tab);
+    if (!nodeId) return false;
+    ({ node: { frameId } } = await send('DOM.describeNode', { nodeId }, tab));
+  } catch (error) {
+    // The frame was replaced between the two protocol calls.
+    if (/Could not find node with given id|Cannot find context/i.test(error.message)) return false;
+    throw error;
+  }
   if (!frameId) return false;
   try {
     let inspection = previewSessions.get(tab);
@@ -789,7 +798,7 @@ async function inspectPreview(tab, expression) {
     if (exceptionDetails) throw new Error('Preview inspection failed');
     return result.value;
   } catch (error) {
-    if (!/Cannot find context|Frame with the given id is not found|No target with given id/i.test(error.message)) throw error;
+    if (!/Cannot find context|Frame with the given id is not found|No target with given id|Session with given id not found/i.test(error.message)) throw error;
     previewSessions.delete(tab);
     return false;
   }
@@ -906,6 +915,33 @@ async function runStaticPreview() {
           count.textContent = String(Number(count.textContent) + 1);
           console.log('count ' + count.textContent);
         });`).toString('base64'),
+      'app/react.html': Buffer.from('<!doctype html><html><body><div id="root"></div><script type="module" src="react-main.tsx"></script></body></html>').toString('base64'),
+      'app/react-main.tsx': Buffer.from(`import { useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { label } from './util';
+function App({ title }: { title: string }) {
+  const [n, setN] = useState<number>(0);
+  return <main><h1>{title}</h1><button id="inc" type="button" onClick={() => setN(n + 1)}>Add</button> <span id="count">{n}</span></main>;
+}
+createRoot(document.getElementById('root')!).render(<App title={label('React')} />);`).toString('base64'),
+      'app/util.ts': Buffer.from("export const label = (name: string): string => name + ' project';").toString('base64'),
+      'app/vue.html': Buffer.from('<!doctype html><html><head><script type="module" src="vue-main.ts"></script></head><body><div id="root"></div></body></html>').toString('base64'),
+      'app/vue-main.ts': Buffer.from(`import { createApp } from 'vue';
+import Counter from './Counter.vue';
+createApp(Counter).mount('#root');`).toString('base64'),
+      'app/Counter.vue': Buffer.from(`<script setup lang="ts">
+import { ref } from 'vue';
+const count = ref<number>(0);
+</script>
+<template><main><h1>Vue project</h1><button id="inc" type="button" @click="count++">Add</button> <span id="count">{{ count }}</span></main></template>`).toString('base64'),
+      'app/ts.html': Buffer.from('<!doctype html><html><body><button id="inc" type="button">Add</button> <span id="count">0</span><script src="ts-main.ts"></script></body></html>').toString('base64'),
+      'app/ts-main.ts': Buffer.from(`enum Step { One = 1 }
+let total: number = 0;
+document.getElementById('inc')!.addEventListener('click', () => { total += Step.One; document.getElementById('count')!.textContent = String(total); });`).toString('base64'),
+      'site/cta.html': Buffer.from(['<!doctype html>', '<html><body>', '<main>', '<h1 id="hero">Hero</h1>', '<button class="cta primary" id="buy">Buy</button>', '<button class="cta primary">Other</button>', '</main>', '</body></html>', ''].join(String.fromCharCode(10))).toString('base64'),
+      'app/bad.html': Buffer.from('<!doctype html><html><body><p id="ok">Loaded</p><script type="module" src="bad.ts"></script></body></html>').toString('base64'),
+      'app/bad.ts': Buffer.from(`import _ from 'lodash';
+console.log(_);`).toString('base64'),
       'app/broken.html': Buffer.from('<!doctype html><html><body><p id="ok">Loaded</p><script>throw new Error("boom")</script><script>console.log("after")</script></body></html>').toString('base64'),
     });
     await click(tab, '#refresh-files');
@@ -990,6 +1026,65 @@ async function runStaticPreview() {
     await chooseEntry('pages/about.html');
     await previewRevision(tab, 3);
     assert.deepEqual(hits, [], 'sandboxed scripts never reached the independent observation server');
+
+    // M3: TypeScript, React and Vue sources compile in the browser and run in the same sandbox.
+    await evaluate(tab, "{ const box = document.querySelector('#preview-scripts'); box.checked = true; box.dispatchEvent(new Event('change')); }");
+    for (const [page, heading] of [['app/ts.html', null], ['app/react.html', 'React project'], ['app/vue.html', 'Vue project']]) {
+      await chooseEntry(page);
+      await previewRevision(tab, 3);
+      await waitFor(`${page} compiled and painted`, () => inspectPreview(tab, "Boolean(document.querySelector('#inc'))"));
+      await inspectPreview(tab, "document.querySelector('#inc').click(), document.querySelector('#inc').click(), true");
+      try {
+        await waitFor(`${page} updates its counter`, () => inspectPreview(tab, "document.querySelector('#inc').click(), Number(document.querySelector('#count').textContent) >= 2"));
+      } catch (error) {
+        console.log(page, 'console:', await evaluate(tab, "[...document.querySelectorAll('#preview-console li')].map(item => item.textContent).join(' | ')"),
+          'issues:', await evaluate(tab, "document.querySelector('#preview-issues').textContent"), 'count:', await inspectPreview(tab, "document.querySelector('#count')?.textContent"));
+        throw error;
+      }
+      if (heading) assert.equal(await inspectPreview(tab, "document.querySelector('h1').textContent"), heading);
+    }
+    await chooseEntry('app/bad.html');
+    await previewRevision(tab, 3);
+    await waitFor('missing package reported', () => evaluate(tab, "document.querySelector('#preview-issues').textContent.includes('Missing import: lodash')"));
+    assert.equal(await inspectPreview(tab, "document.querySelector('#ok')?.textContent"), 'Loaded', 'a failed compile still shows the rest of the page');
+    await evaluate(tab, "{ const box = document.querySelector('#preview-scripts'); box.checked = false; box.dispatchEvent(new Event('change')); }");
+    await chooseEntry('pages/about.html');
+    await previewRevision(tab, 3);
+    assert.deepEqual(hits, [], 'compiled projects never reached the independent observation server');
+    console.log('PASS TypeScript, React and Vue project files compile in the browser and run in the sandbox; a missing package is reported');
+
+    // M4 slice: pick an element, see its saved source line and whether the style is shared, and open that line.
+    await waitFor('site page listed', () => evaluate(tab,
+      "[...document.querySelector('#preview-entry').options].some(option => option.value === 'site/cta.html')"));
+    await chooseEntry('site/cta.html');
+    await previewRevision(tab, 3);
+    assert.equal(await inspectPreview(tab, "document.querySelectorAll('[data-studio-src]').length"), 0, 'source markers exist only in pick mode');
+    await evaluate(tab, "{ const box = document.querySelector('#preview-pick'); box.checked = true; box.dispatchEvent(new Event('change')); }");
+    await waitFor('pick mode ready', () => evaluate(tab, "document.querySelector('#preview-mode-text').textContent.startsWith('Pick mode')"));
+    await previewRevision(tab, 3);
+    await waitFor('source markers painted', () => inspectPreview(tab, "document.querySelectorAll('[data-studio-src]').length > 0"));
+    assert.equal(await evaluate(tab, "document.querySelector('#preview-scripts').checked"), false);
+    await inspectPreview(tab, "document.querySelector('#hero').click(), true");
+    await waitFor('heading pick reported', () => evaluate(tab, `(() => {
+      const text = document.querySelector('#preview-selection').textContent;
+      return text.includes('<h1> at site/cta.html:4 column 1') && text.includes('saved r3') && !text.includes('Shared');
+    })()`));
+    await inspectPreview(tab, "document.querySelector('#buy').click(), true");
+    await waitFor('button pick reports shared styling', () => evaluate(tab, `(() => {
+      const text = document.querySelector('#preview-selection').textContent;
+      return text.includes('<button class="cta primary"> at site/cta.html:5') && text.includes('Shared by 2 elements');
+    })()`));
+    await click(tab, '#open-source');
+    await waitFor('editor opens the picked line', () => evaluate(tab, `(() => {
+      const editor = document.querySelector('#file-preview');
+      return document.querySelector('#editor-file-name').textContent === 'site/cta.html' && !document.querySelector('#file-editor').hidden
+        && editor.value.slice(0, editor.selectionStart).split(String.fromCharCode(10)).length === 5;
+    })()`));
+    await evaluate(tab, "{ const box = document.querySelector('#preview-pick'); box.checked = false; box.dispatchEvent(new Event('change')); }");
+    await chooseEntry('pages/about.html');
+    await previewRevision(tab, 3);
+    assert.deepEqual(hits, [], 'pick mode never reached the independent observation server');
+    console.log('PASS pick mode maps a clicked element to its saved line, flags shared styling, opens the editor there, and runs no project scripts');
     console.log('PASS opt-in sandboxed scripts: counter updates, parent and storage denied, fetch blocked, errors carry the saved revision, Stop and off restore the inert frame');
 
     await evaluate(tab, "document.querySelector('#reload-preview').click(); document.querySelector('#stop-preview').click()");

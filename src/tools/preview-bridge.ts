@@ -10,6 +10,10 @@ export const SCRIPT_CSP = "default-src 'none'; script-src 'unsafe-inline'; img-s
 /** The Studio page must carry this, or a sandboxed project can still navigate its own frame to an external address. */
 export const HOST_FRAME_POLICY = /frame-src\s+about:/;
 
+export type ElementPick = { src: string; tag: string; classes: string; same: number };
+// file:line:col | tag | classes | count. The frame is untrusted, so the text is matched strictly before it is used.
+const PICK = /^([^|\s]{1,300}):(\d{1,6}):(\d{1,6})\|([a-z][a-z0-9-]{0,30})\|([^|]{0,200})\|(\d{1,5})$/;
+
 export type BridgeSession = {
   channel: string;
   nonce: string;
@@ -25,6 +29,8 @@ export type BridgeSession = {
   win?: Window;
   /** Called for each accepted log entry, already bounded. */
   onLog?: (text: string) => void;
+  /** Called for each accepted element pick. */
+  onPick?: (pick: ElementPick) => void;
 };
 
 export class Bridge {
@@ -78,6 +84,14 @@ export class Bridge {
     if (message!.gen !== session.gen) return reject('generation');
     if (typeof message!.seq !== 'number' || !Number.isInteger(message!.seq) || message!.seq <= session.lastSeq) return reject('replay');
     if (typeof message!.data !== 'string' || message!.data.length > MAX_DATA) return reject('size');
+    if (message!.type === 'pick') {
+      const match = PICK.exec(message!.data);
+      if (!match) return reject('pick');
+      session.lastSeq = message!.seq;
+      session.accepted++;
+      session.onPick?.({ src: `${match[1]}:${match[2]}:${match[3]}`, tag: match[4]!, classes: match[5]!, same: Number(match[6]) });
+      return;
+    }
     if (message!.type !== 'log' && message!.type !== 'result') return reject('type');
     session.lastSeq = message!.seq;
     session.accepted++;
@@ -100,7 +114,7 @@ const send = (type, data, over) => parent.postMessage(Object.assign({ v: 1, chan
 }
 
 /** Runs first in a project frame: forwards errors and console output through the bridge as bounded text. */
-export function projectBootstrap(session: Pick<BridgeSession, 'channel' | 'nonce' | 'gen'>) {
+export function projectBootstrap(session: Pick<BridgeSession, 'channel' | 'nonce' | 'gen'>, options: { pick?: boolean } = {}) {
   return `(function () {
 ${frameSender(session)}
 const clip = (value) => { try { return String(value).slice(0, 400); } catch (error) { return '?'; } };
@@ -110,6 +124,28 @@ for (const level of ['log', 'info', 'warn', 'error']) {
   const original = console[level];
   console[level] = (...args) => { send('log', level + ': ' + args.map(clip).join(' ')); original.apply(console, args); };
 }
+${options.pick ? `
+const mark = document.createElement('style');
+mark.textContent = '[data-studio-pick]{outline:2px solid #4c8dff !important;outline-offset:1px}';
+document.head.append(mark);
+let hover;
+const owner = (event) => (event.target && event.target.closest ? event.target.closest('[data-studio-src]') : null);
+document.addEventListener('mouseover', (event) => {
+  if (hover) hover.removeAttribute('data-studio-pick');
+  hover = owner(event);
+  if (hover) hover.setAttribute('data-studio-pick', '');
+}, true);
+document.addEventListener('click', (event) => {
+  const element = owner(event);
+  if (!element) return;
+  event.preventDefault();
+  event.stopPropagation();
+  event.stopImmediatePropagation();
+  const tag = element.tagName.toLowerCase();
+  const classes = (element.getAttribute('class') || '').trim().split(/\\s+/).filter(Boolean).slice(0, 6);
+  const selector = tag + classes.map((name) => '.' + CSS.escape(name)).join('');
+  send('pick', element.getAttribute('data-studio-src') + '|' + tag + '|' + classes.join(' ') + '|' + document.querySelectorAll(selector).length);
+}, true);` : ''}
 send('log', 'ready');
 })();`;
 }
