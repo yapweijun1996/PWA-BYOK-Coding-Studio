@@ -38,7 +38,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: 'index.html', s1: 's1.html', agentWorkspace: 'agent-workspace.html',
-        wasm: 'wasm.html', bench: 'bench.html', vfsTest: 'vfs-test.html', multitab: 'multitab.html', s6: 's6-isolation.html',
+        wasm: 'wasm.html', bench: 'bench.html', vfsTest: 'vfs-test.html', multitab: 'multitab.html', s6: 's6-isolation.html', m3: 'm3-eval.html',
       },
     },
   },
