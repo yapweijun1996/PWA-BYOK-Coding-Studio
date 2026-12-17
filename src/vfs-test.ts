@@ -6,6 +6,8 @@ import { VfsError, type VfsErrorCode } from './vfs/errors';
 import { normalizePath } from './vfs/path';
 import { MemoryStore, OpfsStore, type Store } from './vfs/store';
 import { storageEstimate, Workspace } from './vfs/workspace';
+import { DEFAULT_IMPORT_LIMITS, MANIFEST_NAME, deflateRaw, exportZip, importZip, readZip, writeZip } from './vfs/zip';
+import { buildRawZip, type RawEntry } from './vfs/zip-test-util';
 
 const te = new TextEncoder();
 const td = new TextDecoder();
@@ -377,6 +379,176 @@ test('tools: move and delete go through approval too', async (_e, ctx) => {
   const x = await d.dispatch({ name: 'delete_file', args: { path: '../outside' } });
   assert(x.status === 'error' && x.code === 'INVALID_PATH', 'traversal rejected before any approval is created');
   eq(approvals.pending().length, 0, 'no approval request was created for the invalid call');
+});
+
+// ---------- zip import / export ----------
+const stateOf = (ws: Workspace) => JSON.stringify({ rev: ws.revision, files: ws.allPaths().map((p) => [p, (ws.stat(p) as { hash: string }).hash]) });
+
+async function seededWorkspace(ctx: { store: Store; wsId: string }, limits = {}) {
+  const ws = await openWs(ctx, limits);
+  await ws.writeFile('keep.txt', bytes('existing project file'));
+  return ws;
+}
+
+async function sampleProject(ctx: { store: Store; wsId: string }) {
+  const ws = await openWs(ctx);
+  const bin = new Uint8Array(5000);
+  for (let i = 0; i < bin.length; i++) bin[i] = (i * 37 + 11) & 255;
+  await ws.commit([
+    { type: 'put', path: 'src/a.js', bytes: bytes('export const a = 1;\n') },
+    { type: 'put', path: 'unicode/\u65e5\u672c\u8a9e \u30d5\u30a1\u30a4\u30eb.txt', bytes: bytes('unicode name') },
+    { type: 'put', path: 'bin/data.bin', bytes: bin },
+    { type: 'put', path: 'empty.txt', bytes: new Uint8Array(0) },
+    { type: 'put', path: 'big.txt', bytes: bytes('compressible line\n'.repeat(12000)) },
+    { type: 'put', path: 'secrets/key.txt', bytes: bytes('do not export') },
+    { type: 'put', path: '.env', bytes: bytes('TOKEN=abc') },
+  ]);
+  return ws;
+}
+
+test('zip: export then import reproduces every file and hash, and the manifest verifies', async (env, ctx) => {
+  const src = await sampleProject(ctx);
+  const zip = await exportZip(src);
+  const other = await env.make();
+  try {
+    const dst = await Workspace.open(other.store, { workspaceId: 'ws-' + crypto.randomUUID() });
+    const r = await importZip(dst, zip);
+    eq(r.verified, true, 'manifest verified');
+    eq(r.imported, src.allPaths().length, 'file count');
+    eq(dst.allPaths(), src.allPaths(), 'same paths');
+    for (const p of src.allPaths()) eq((dst.stat(p) as { hash: string }).hash, (src.stat(p) as { hash: string }).hash, `hash parity for ${p}`);
+    eq(Array.from((await dst.readBytes('bin/data.bin')).bytes), Array.from((await src.readBytes('bin/data.bin')).bytes), 'binary round trip');
+  } finally {
+    await other.cleanup();
+  }
+});
+
+test('zip: export exclusions are honoured and recorded', async (env, ctx) => {
+  const src = await sampleProject(ctx);
+  const zip = await exportZip(src, { exclude: ['secrets/', '.env'] });
+  const names = (await readZip(zip)).map((e) => e.path);
+  assert(!names.includes('secrets/key.txt') && !names.includes('.env'), 'excluded files are absent');
+  assert(names.includes(MANIFEST_NAME) && names.includes('src/a.js'), 'manifest and normal files present');
+  const manifest = JSON.parse(td.decode((await readZip(zip)).find((e) => e.path === MANIFEST_NAME)!.bytes)) as { excluded: string[] };
+  eq(manifest.excluded.sort(), ['.env', 'secrets/key.txt'], 'exclusions recorded');
+  const other = await env.make();
+  try {
+    const dst = await Workspace.open(other.store, { workspaceId: 'ws-' + crypto.randomUUID() });
+    await importZip(dst, zip);
+    eq(dst.stat('.env'), null, 'excluded file not imported');
+  } finally {
+    await other.cleanup();
+  }
+});
+
+test('zip: replace removes files missing from the archive, merge keeps them', async (_e, ctx) => {
+  const ws = await seededWorkspace(ctx);
+  const zip = await writeZip([{ path: 'new.txt', bytes: bytes('n') }]);
+  const merged = await importZip(ws, zip);
+  eq(merged.verified, false, 'no manifest means not verified');
+  assert(ws.stat('keep.txt') !== null && ws.stat('new.txt') !== null, 'merge keeps old files');
+  await importZip(ws, zip, { replace: true });
+  eq(ws.allPaths(), ['new.txt'], 'replace leaves only the archive contents');
+});
+
+test('zip: hostile and broken archives are all rejected and leave the workspace untouched', async (_e, ctx) => {
+  const ws = await seededWorkspace(ctx);
+  const before = stateOf(ws);
+  const small = { ...DEFAULT_IMPORT_LIMITS };
+  const zeros20mb = new Uint8Array(20 * 1024 * 1024);
+  const good = await writeZip([{ path: 'ok.txt', bytes: bytes('fine') }]);
+  const E = (name: string, extra: Partial<RawEntry> = {}): RawEntry => ({ name, data: bytes('payload'), ...extra });
+  const cases: { name: string; want: VfsErrorCode; zip: () => Promise<Uint8Array>; limits?: typeof small }[] = [
+    { name: 'zip-slip ../', want: 'INVALID_PATH', zip: () => buildRawZip([E('../evil.txt')]) },
+    { name: 'absolute path', want: 'INVALID_PATH', zip: () => buildRawZip([E('/abs.txt')]) },
+    { name: 'nested traversal', want: 'INVALID_PATH', zip: () => buildRawZip([E('a/../../b.txt')]) },
+    { name: 'backslash', want: 'INVALID_PATH', zip: () => buildRawZip([E('a\\b.txt')]) },
+    { name: 'drive letter', want: 'INVALID_PATH', zip: () => buildRawZip([E('C:/x.txt')]) },
+    { name: 'control char', want: 'INVALID_PATH', zip: () => buildRawZip([E('ctl\u0001.txt')]) },
+    { name: 'symlink', want: 'INVALID_ARCHIVE', zip: () => buildRawZip([E('link', { externalAttr: (0o120777 << 16) >>> 0 })]) },
+    { name: 'fifo', want: 'INVALID_ARCHIVE', zip: () => buildRawZip([E('pipe', { externalAttr: (0o010644 << 16) >>> 0 })]) },
+    { name: 'encrypted', want: 'INVALID_ARCHIVE', zip: () => buildRawZip([E('secret.txt', { flags: 0x0801 })]) },
+    { name: 'crc mismatch', want: 'INVALID_ARCHIVE', zip: () => buildRawZip([E('a.txt', { crc: 12345 })]) },
+    { name: 'duplicate name', want: 'CONFLICT', zip: () => buildRawZip([E('a.txt'), E('a.txt')]) },
+    { name: 'case-only duplicate', want: 'CASE_COLLISION', zip: () => buildRawZip([E('A.txt'), E('a.txt')]) },
+    { name: 'local/central name mismatch', want: 'INVALID_ARCHIVE', zip: () => buildRawZip([E('safe.txt', { localName: 'other.txt' })]) },
+    { name: 'unsupported method', want: 'INVALID_ARCHIVE', zip: () => buildRawZip([E('a.txt', { method: 12 as unknown as 0 })]) },
+    { name: 'zip64 marker', want: 'INVALID_ARCHIVE', zip: () => buildRawZip([E('a.txt')], { totalEntriesField: 0xffff }) },
+    { name: 'random garbage', want: 'INVALID_ARCHIVE', zip: async () => crypto.getRandomValues(new Uint8Array(500)) },
+    { name: 'too short', want: 'INVALID_ARCHIVE', zip: async () => new Uint8Array(10) },
+    { name: 'truncated archive', want: 'INVALID_ARCHIVE', zip: async () => good.slice(0, good.length - 10) },
+    { name: 'directory entry with data', want: 'INVALID_ARCHIVE', zip: () => buildRawZip([E('dir/', { declaredUncompressed: 5 })]) },
+    { name: 'zip bomb by ratio', want: 'INVALID_ARCHIVE', limits: { ...small, maxFileBytes: 64 * 1024 * 1024 }, zip: () => buildRawZip([{ name: 'zeros.bin', data: zeros20mb }]) },
+    { name: 'lying header (inflates past declared size)', want: 'INVALID_ARCHIVE', zip: async () => buildRawZip([{ name: 'lie.bin', precompressed: await deflateRaw(new Uint8Array(5 * 1024 * 1024)), declaredUncompressed: 1000, crc: 0 }]) },
+    { name: 'too many entries', want: 'LIMIT_EXCEEDED', limits: { ...small, maxEntries: 2 }, zip: () => buildRawZip([E('1'), E('2'), E('3')]) },
+    { name: 'file over per-file limit', want: 'LIMIT_EXCEEDED', limits: { ...small, maxFileBytes: 5 }, zip: () => buildRawZip([E('big.txt')]) },
+    { name: 'total over limit', want: 'LIMIT_EXCEEDED', limits: { ...small, maxTotalBytes: 10 }, zip: () => buildRawZip([E('a'), E('b')]) },
+    { name: 'archive over size limit', want: 'LIMIT_EXCEEDED', limits: { ...small, maxArchiveBytes: 20 }, zip: () => buildRawZip([E('a.txt')]) },
+  ];
+  const problems: string[] = [];
+  for (const c of cases) {
+    try {
+      await importZip(ws, await c.zip(), c.limits ? { limits: c.limits } : {});
+      problems.push(`${c.name}: was ACCEPTED`);
+    } catch (e) {
+      const got = e instanceof VfsError ? e.code : String(e);
+      if (got !== c.want) problems.push(`${c.name}: wanted ${c.want}, got ${got}`);
+    }
+    if (stateOf(ws) !== before) problems.push(`${c.name}: workspace was modified`);
+  }
+  eq(problems, [], `hostile archive handling (${cases.length} cases)`);
+  eq((await ws.readText('keep.txt')).text, 'existing project file', 'existing data intact');
+});
+
+test('zip: valid edge cases are accepted (stored entry, directory entries, unicode name)', async (_e, ctx) => {
+  const ws = await openWs(ctx);
+  const zip = await buildRawZip([
+    { name: 'docs/', data: new Uint8Array(0), method: 0 },
+    { name: 'docs/readme.md', data: bytes('stored, not deflated'), method: 0 },
+    { name: 'caf\u00e9/menu.txt', data: bytes('deflated entry '.repeat(50)) },
+  ]);
+  const r = await importZip(ws, zip);
+  eq(r.imported, 2, 'two files, directory entry skipped');
+  eq((await ws.readText('docs/readme.md')).text, 'stored, not deflated', 'stored entry');
+  eq((await ws.readText('caf\u00e9/menu.txt')).text.length, 'deflated entry '.length * 50, 'deflated entry');
+});
+
+test('zip: an archive whose manifest does not match its files is rejected', async (_e, ctx) => {
+  const src = await sampleProject(ctx);
+  const files = await readZip(await exportZip(src));
+  const manifest = files.find((f) => f.path === MANIFEST_NAME)!;
+  const content = files.filter((f) => f.path !== MANIFEST_NAME);
+  const raw = (list: { path: string; bytes: Uint8Array }[]) => buildRawZip(list.map((f) => ({ name: f.path, data: f.bytes })));
+  const ws = await seededWorkspace({ store: new MemoryStore(), wsId: 'ws-' + crypto.randomUUID() });
+  const before = stateOf(ws);
+  const tampered = content.map((f) => (f.path === 'src/a.js' ? { ...f, bytes: bytes('export const a = "evil";\n') } : f));
+  const problems: string[] = [];
+  const attempts: [string, { path: string; bytes: Uint8Array }[]][] = [
+    ['modified file', [...tampered, manifest]],
+    ['extra file', [...content, { path: 'injected.js', bytes: bytes('x') }, manifest]],
+    ['missing file', [...content.slice(1), manifest]],
+  ];
+  for (const [name, list] of attempts) {
+    try { await importZip(ws, await raw(list)); problems.push(`${name}: accepted`); } catch (e) { if (!(e instanceof VfsError && e.code === 'INVALID_ARCHIVE')) problems.push(`${name}: wrong error ${String(e)}`); }
+  }
+  eq(problems, [], 'manifest tamper detection');
+  eq(stateOf(ws), before, 'workspace untouched');
+});
+
+test('zip: a case collision with existing files fails the whole import atomically', async (_e, ctx) => {
+  const ws = await openWs(ctx);
+  await ws.writeFile('Readme.md', bytes('original'));
+  const before = stateOf(ws);
+  const zip = await writeZip([{ path: 'first.txt', bytes: bytes('1') }, { path: 'README.md', bytes: bytes('collides') }]);
+  await rejectsWith('CASE_COLLISION', importZip(ws, zip), 'collision');
+  eq(stateOf(ws), before, 'first.txt was not applied either');
+});
+
+test('zip: workspace caps apply to imports atomically', async (_e, ctx) => {
+  const ws = await openWs(ctx, { maxFiles: 2 });
+  const zip = await writeZip([{ path: 'a', bytes: bytes('1') }, { path: 'b', bytes: bytes('2') }, { path: 'c', bytes: bytes('3') }]);
+  await rejectsWith('LIMIT_EXCEEDED', importZip(ws, zip), 'file cap');
+  eq(ws.allPaths(), [], 'nothing imported');
 });
 
 // ---------- runner ----------

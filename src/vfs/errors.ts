@@ -5,6 +5,7 @@ export type VfsErrorCode =
   | 'LIMIT_EXCEEDED'
   | 'CASE_COLLISION'
   | 'NOT_TEXT'
+  | 'INVALID_ARCHIVE'
   | 'IO';
 
 /** Every VFS failure is a VfsError with a stable code, so callers never parse messages. */
