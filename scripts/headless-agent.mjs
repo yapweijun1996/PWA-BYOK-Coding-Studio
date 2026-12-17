@@ -893,6 +893,20 @@ async function runStaticPreview() {
       'styles/nested.css': Buffer.from(css).toString('base64'),
       'images/Pomélo.png': icon,
       'secrets/protected.png': icon,
+      'app/counter.html': Buffer.from(`<!doctype html><html><head><title>Counter</title></head><body>
+        <main><h1>Counter</h1><button id="inc" type="button">Add</button> <span id="count">0</span></main>
+        <script src="counter.js"></script>
+        <script>
+          try { void parent.document.body; } catch (error) { document.documentElement.dataset.parent = error.name; }
+          try { void localStorage.length; } catch (error) { document.documentElement.dataset.storage = error.name; }
+          fetch('${endpoint}/script').catch(() => { document.documentElement.dataset.fetch = 'blocked'; });
+        </script></body></html>`).toString('base64'),
+      'app/counter.js': Buffer.from(`document.getElementById('inc').addEventListener('click', () => {
+          const count = document.getElementById('count');
+          count.textContent = String(Number(count.textContent) + 1);
+          console.log('count ' + count.textContent);
+        });`).toString('base64'),
+      'app/broken.html': Buffer.from('<!doctype html><html><body><p id="ok">Loaded</p><script>throw new Error("boom")</script><script>console.log("after")</script></body></html>').toString('base64'),
     });
     await click(tab, '#refresh-files');
     await waitFor('nested entry listed', () => evaluate(tab,
@@ -929,6 +943,54 @@ async function runStaticPreview() {
     await waitFor('tablet preview media query', () => inspectPreview(tab,
       "innerWidth === 768 && getComputedStyle(document.querySelector('.entry')).color === 'rgb(78, 90, 123)'"));
     assert.deepEqual(hits, [], 'external requests never reached the independent observation server');
+
+    // M2: opt-in sandboxed scripts. Off by default; every claim is observed from inside the frame or from the Studio.
+    const chooseEntry = (path) => evaluate(tab, `{
+      const entry = document.querySelector('#preview-entry');
+      entry.value = ${JSON.stringify(path)};
+      entry.dispatchEvent(new Event('change'));
+    }`);
+    await waitFor('app pages listed', () => evaluate(tab,
+      "[...document.querySelector('#preview-entry').options].some(option => option.value === 'app/counter.html')"));
+    await chooseEntry('app/counter.html');
+    await previewRevision(tab, 3);
+    assert.equal(await evaluate(tab, "document.querySelector('#preview-scripts').checked"), false, 'scripts are off by default');
+    assert.equal(await inspectPreview(tab, "document.querySelector('#count').textContent"), '0');
+    assert.equal(await inspectPreview(tab, "document.querySelector('#inc').click(), document.querySelector('#count').textContent"), '0', 'inert page ignores clicks');
+    await evaluate(tab, "{ const box = document.querySelector('#preview-scripts'); box.checked = true; box.dispatchEvent(new Event('change')); }");
+    await waitFor('script gate decided', () => evaluate(tab,
+      "document.querySelector('#preview-mode-text').textContent.startsWith('Sandboxed scripts on') || document.querySelector('#preview-script-state').textContent.startsWith('Scripts blocked')"));
+    assert.equal(await evaluate(tab, "document.querySelector('#preview-scripts').checked"), true, await evaluate(tab, "document.querySelector('#preview-script-state').textContent"));
+    await previewRevision(tab, 3);
+    await waitFor('script page ready', () => inspectPreview(tab, "document.documentElement.dataset.parent === 'SecurityError'"));
+    assert.equal(await evaluate(tab, `(() => {
+      const frame = document.querySelector('#preview-stage iframe');
+      return frame.getAttribute('sandbox') === 'allow-scripts' && frame.contentDocument === null;
+    })()`), true, 'scripts run only in an opaque sandbox');
+    assert.equal(await inspectPreview(tab, "document.querySelector('#inc').click(), document.querySelector('#inc').click(), document.querySelector('#count').textContent"), '2', 'local script updates the counter');
+    assert.equal(await inspectPreview(tab, "document.documentElement.dataset.storage"), 'SecurityError');
+    await waitFor('fetch blocked inside the frame', () => inspectPreview(tab, "document.documentElement.dataset.fetch === 'blocked'"));
+    await waitFor('console shows ready and counter output at the saved revision', () => evaluate(tab, `(() => {
+      const lines = [...document.querySelectorAll('#preview-console li')].map(item => item.textContent);
+      return lines.includes('r3 · ready') && lines.includes('r3 · log: count 2');
+    })()`));
+    await chooseEntry('app/broken.html');
+    await previewRevision(tab, 3);
+    await waitFor('failing script reported with the Studio revision', () => evaluate(tab, `(() => {
+      const lines = [...document.querySelectorAll('#preview-console li')].map(item => item.textContent);
+      return lines.some(line => line.startsWith('r3 · error: Uncaught Error: boom')) && lines.includes('r3 · log: after');
+    })()`));
+    assert.equal(await evaluate(tab, "document.querySelector('#preview-summary').textContent.startsWith('Saved r3')"), true);
+    await evaluate(tab, "document.querySelector('#stop-preview').click()");
+    assert.equal(await evaluate(tab, "document.querySelector('#preview-stage').childElementCount + document.querySelectorAll('#preview-console li').length"), 0, 'Stop removes the frame and its console');
+    await evaluate(tab, "{ const box = document.querySelector('#preview-scripts'); box.checked = false; box.dispatchEvent(new Event('change')); }");
+    await chooseEntry('app/counter.html');
+    await previewRevision(tab, 3);
+    assert.equal(await evaluate(tab, "document.querySelector('#preview-stage iframe').getAttribute('sandbox')"), '', 'turning scripts off restores the inert frame');
+    await chooseEntry('pages/about.html');
+    await previewRevision(tab, 3);
+    assert.deepEqual(hits, [], 'sandboxed scripts never reached the independent observation server');
+    console.log('PASS opt-in sandboxed scripts: counter updates, parent and storage denied, fetch blocked, errors carry the saved revision, Stop and off restore the inert frame');
 
     await evaluate(tab, "document.querySelector('#reload-preview').click(); document.querySelector('#stop-preview').click()");
     await sleep(150);
@@ -990,7 +1052,7 @@ async function runStaticPreview() {
         workspace.dispatchEvent(new Event('change'));
       }`);
       await switchPanel(tab, 'preview');
-      await waitFor('nested HTML available offline', () => evaluate(tab, "document.querySelector('#preview-entry').options.length === 2"));
+      await waitFor('nested HTML available offline', () => evaluate(tab, "[...document.querySelector('#preview-entry').options].some(option => option.value === 'pages/about.html')"));
       await evaluate(tab, `{
         const entry = document.querySelector('#preview-entry');
         entry.value = 'pages/about.html';

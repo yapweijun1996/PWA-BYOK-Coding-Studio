@@ -20,6 +20,7 @@ export function previewAssets(workspace: Workspace, allowsPath: (path: string) =
   const images = new Map<string, string | undefined>();
   let totalBytes = 0;
   let stylesheetUnits = 0;
+  let scriptUnits = 0;
   let embeddedUnits = 0;
   let pixels = 0;
 
@@ -70,6 +71,21 @@ export function previewAssets(workspace: Workspace, allowsPath: (path: string) =
       }
       stylesheetUnits += source.length;
       return { path, source };
+    },
+    /** Local classic script text. Inline scripts are counted with `addScript` so both share one budget. */
+    async script(from: string, src: string, where: string) {
+      const path = allow(from, src, /\.(m?js)$/i, where);
+      if (!path) return;
+      const source = await text(path, 256_000);
+      return source === undefined ? undefined : this.addScript(source, where);
+    },
+    addScript(source: string, where: string) {
+      if (scriptUnits + source.length > 512_000) {
+        report(`${where}: script limit reached`);
+        return;
+      }
+      scriptUnits += source.length;
+      return source;
     },
     async image(from: string, href: string, where: string) {
       const path = allow(from, href, /\.(png|jpe?g|webp|gif)$/i, where);

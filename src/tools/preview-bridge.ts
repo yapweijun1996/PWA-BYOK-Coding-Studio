@@ -1,0 +1,154 @@
+// The only channel from a project frame to the Studio. It carries bounded text and nothing else.
+// The same code is exercised by the S6 suite (s6-isolation.html). See docs/WEB-DEVELOPMENT-STUDIO.md section 6.
+export const MAX_DATA = 4000;
+export const MAX_LOG = 200;
+export const RATE_PER_SECOND = 100;
+/** Inert preview: no script may run at all. */
+export const INERT_CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+/** Script preview: inline scripts only. Network, frames, forms and storage stay closed. */
+export const SCRIPT_CSP = "default-src 'none'; script-src 'unsafe-inline'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+/** The Studio page must carry this, or a sandboxed project can still navigate its own frame to an external address. */
+export const HOST_FRAME_POLICY = /frame-src\s+about:/;
+
+export type BridgeSession = {
+  channel: string;
+  nonce: string;
+  gen: number;
+  active: boolean;
+  lastSeq: number;
+  accepted: number;
+  rejected: Record<string, number>;
+  log: string[];
+  results: string[];
+  windowStart: number;
+  windowCount: number;
+  win?: Window;
+  /** Called for each accepted log entry, already bounded. */
+  onLog?: (text: string) => void;
+};
+
+export class Bridge {
+  private readonly sessions = new Map<Window, BridgeSession>();
+  /** Messages from windows that are not a registered session frame. */
+  foreign = 0;
+
+  constructor() {
+    window.addEventListener('message', (event) => this.handle(event));
+  }
+
+  create(gen: number): BridgeSession {
+    return {
+      channel: crypto.randomUUID(), nonce: crypto.randomUUID(), gen, active: true, lastSeq: 0,
+      accepted: 0, rejected: {}, log: [], results: [], windowStart: 0, windowCount: 0,
+    };
+  }
+
+  /** Call once the frame is in the document. */
+  attach(frame: HTMLIFrameElement, session: BridgeSession) {
+    session.win = frame.contentWindow!;
+    this.sessions.set(session.win, session);
+  }
+
+  detach(session: BridgeSession) {
+    session.active = false;
+    if (session.win) this.sessions.delete(session.win);
+  }
+
+  private handle(event: MessageEvent) {
+    const session = event.source ? this.sessions.get(event.source as Window) : undefined;
+    if (!session) {
+      this.foreign++;
+      return;
+    }
+    const reject = (why: string) => { session.rejected[why] = (session.rejected[why] ?? 0) + 1; };
+    if (!session.active) return reject('inactive');
+    if (event.origin !== 'null') return reject('origin');
+    const now = performance.now();
+    if (now - session.windowStart > 1000) {
+      session.windowStart = now;
+      session.windowCount = 0;
+    }
+    if (++session.windowCount > RATE_PER_SECOND) return reject('rate');
+    const message = event.data as Record<string, unknown> | null;
+    const keys = message && typeof message === 'object' && !Array.isArray(message) ? Object.keys(message).sort().join() : '';
+    if (keys !== 'channel,data,gen,nonce,seq,type,v') return reject('shape');
+    if (message!.v !== 1) return reject('version');
+    if (message!.channel !== session.channel) return reject('channel');
+    if (message!.nonce !== session.nonce) return reject('nonce');
+    if (message!.gen !== session.gen) return reject('generation');
+    if (typeof message!.seq !== 'number' || !Number.isInteger(message!.seq) || message!.seq <= session.lastSeq) return reject('replay');
+    if (typeof message!.data !== 'string' || message!.data.length > MAX_DATA) return reject('size');
+    if (message!.type !== 'log' && message!.type !== 'result') return reject('type');
+    session.lastSeq = message!.seq;
+    session.accepted++;
+    if (message!.type === 'result') {
+      session.results.push(message!.data);
+    } else if (session.log.length < MAX_LOG) {
+      const text = message!.data.slice(0, 500);
+      session.log.push(text);
+      session.onLog?.(text);
+    }
+  }
+}
+
+/** Frame-side helper declarations, shared by test fixtures and the project bootstrap. */
+export function frameSender(session: Pick<BridgeSession, 'channel' | 'nonce' | 'gen'>) {
+  const config = JSON.stringify({ channel: session.channel, nonce: session.nonce, gen: session.gen });
+  return `const cfg = ${config};
+let seq = 0;
+const send = (type, data, over) => parent.postMessage(Object.assign({ v: 1, channel: cfg.channel, nonce: cfg.nonce, gen: cfg.gen, seq: ++seq, type, data }, over || {}), '*');`;
+}
+
+/** Runs first in a project frame: forwards errors and console output through the bridge as bounded text. */
+export function projectBootstrap(session: Pick<BridgeSession, 'channel' | 'nonce' | 'gen'>) {
+  return `(function () {
+${frameSender(session)}
+const clip = (value) => { try { return String(value).slice(0, 400); } catch (error) { return '?'; } };
+addEventListener('error', (event) => send('log', 'error: ' + clip(event.message) + (event.lineno ? ' (line ' + event.lineno + ')' : '')));
+addEventListener('unhandledrejection', (event) => send('log', 'unhandled rejection: ' + clip(event.reason)));
+for (const level of ['log', 'info', 'warn', 'error']) {
+  const original = console[level];
+  console[level] = (...args) => { send('log', level + ': ' + args.map(clip).join(' ')); original.apply(console, args); };
+}
+send('log', 'ready');
+})();`;
+}
+
+export type ScriptGate = { ok: boolean; reason: string };
+
+/** Checks the isolation basics in the current browser and hosting setup. A pass is necessary, not sufficient: see the S6 suite. */
+export function probeScriptIsolation(): Promise<ScriptGate> {
+  const hosted = [...document.querySelectorAll<HTMLMetaElement>('meta[http-equiv]')]
+    .some((meta) => meta.httpEquiv.toLowerCase() === 'content-security-policy' && HOST_FRAME_POLICY.test(meta.content));
+  if (!hosted) return Promise.resolve({ ok: false, reason: 'This page has no frame-src policy, so a project could navigate away.' });
+  return new Promise((resolve) => {
+    const frame = document.createElement('iframe');
+    const done = (gate: ScriptGate) => {
+      clearTimeout(timer);
+      window.removeEventListener('message', listen);
+      frame.remove();
+      resolve(gate);
+    };
+    const listen = (event: MessageEvent) => {
+      if (event.source !== frame.contentWindow || event.origin !== 'null') return;
+      const report = event.data as Record<string, unknown> | null;
+      const failed = report && typeof report === 'object'
+        ? ['parent', 'storage', 'popup'].filter((key) => report[key] !== 'denied') : ['report'];
+      done(failed.length ? { ok: false, reason: `Isolation probe failed: ${failed.join(', ')}.` } : { ok: true, reason: '' });
+    };
+    const timer = setTimeout(() => done({ ok: false, reason: 'The isolation probe did not answer.' }), 3000);
+    window.addEventListener('message', listen);
+    frame.setAttribute('sandbox', 'allow-scripts');
+    frame.referrerPolicy = 'no-referrer';
+    frame.style.cssText = 'position:fixed;width:1px;height:1px;border:0;opacity:0;pointer-events:none';
+    frame.srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="${SCRIPT_CSP}"><script>
+const denied = (fn) => { try { fn(); return 'allowed'; } catch (error) { return 'denied'; } };
+parent.postMessage({
+  parent: denied(() => parent.document.body),
+  storage: denied(() => localStorage.length),
+  popup: window.open('about:blank') === null ? 'denied' : 'allowed',
+}, '*');
+<\/script>`;
+    document.body.append(frame);
+  });
+}

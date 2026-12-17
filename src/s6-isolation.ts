@@ -1,34 +1,17 @@
 // S6 isolation checks (docs/WEB-DEVELOPMENT-STUDIO.md section 6). Each case is judged on observed behavior only.
 // Project scripts stay disabled in the Studio until every case here passes in the target browser and hosting setup.
+import { Bridge, frameSender, MAX_DATA, MAX_LOG, RATE_PER_SECOND, SCRIPT_CSP, type BridgeSession } from './tools/preview-bridge';
+
 const CANARY = `http://127.0.0.1:${new URLSearchParams(location.search).get('canary') ?? '4399'}`;
-const MAX_DATA = 4000;
-const MAX_LOG = 200;
-const RATE_PER_SECOND = 100;
-const csp = "default-src 'none'; script-src 'unsafe-inline'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
 
 type Row = { name: string; pass: boolean; detail: string };
-type Session = {
-  frame: HTMLIFrameElement;
-  channel: string;
-  nonce: string;
-  gen: number;
-  active: boolean;
-  lastSeq: number;
-  accepted: number;
-  rejected: Record<string, number>;
-  log: string[];
-  results: string[];
-  windowStart: number;
-  windowCount: number;
-};
+type Session = BridgeSession & { frame: HTMLIFrameElement };
 type Options = { policy?: boolean };
 
 const rows: Row[] = [];
 const out = document.getElementById('result')!;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-const sessions = new Map<Window, Session>();
-let foreign = 0;
-const random = () => crypto.randomUUID();
+const bridge = new Bridge();
 
 function check(name: string, pass: boolean, detail = '') {
   rows.push({ name, pass, detail });
@@ -42,68 +25,30 @@ function show(final = false) {
     + (final ? `\n\n${failed ? `${failed} FAILED: keep project scripts disabled for this configuration.` : 'All isolation cases passed for this configuration.'}\n${navigator.userAgent}` : '');
 }
 
-// ---- Parent bridge: the only channel from a project frame to the Studio. It carries bounded text and nothing else. ----
-function onMessage(event: MessageEvent) {
-  const session = event.source ? sessions.get(event.source as Window) : undefined;
-  if (!session) {
-    foreign++;
-    return;
-  }
-  const reject = (why: string) => { session.rejected[why] = (session.rejected[why] ?? 0) + 1; };
-  if (!session.active) return reject('inactive');
-  if (event.origin !== 'null') return reject('origin');
-  const now = performance.now();
-  if (now - session.windowStart > 1000) {
-    session.windowStart = now;
-    session.windowCount = 0;
-  }
-  if (++session.windowCount > RATE_PER_SECOND) return reject('rate');
-  const message = event.data as Record<string, unknown> | null;
-  const keys = message && typeof message === 'object' && !Array.isArray(message) ? Object.keys(message).sort().join() : '';
-  if (keys !== 'channel,data,gen,nonce,seq,type,v') return reject('shape');
-  if (message!.v !== 1) return reject('version');
-  if (message!.channel !== session.channel) return reject('channel');
-  if (message!.nonce !== session.nonce) return reject('nonce');
-  if (message!.gen !== session.gen) return reject('generation');
-  if (typeof message!.seq !== 'number' || !Number.isInteger(message!.seq) || message!.seq <= session.lastSeq) return reject('replay');
-  if (typeof message!.data !== 'string' || message!.data.length > MAX_DATA) return reject('size');
-  if (message!.type !== 'log' && message!.type !== 'result') return reject('type');
-  session.lastSeq = message!.seq;
-  session.accepted++;
-  if (message!.type === 'result') session.results.push(message!.data);
-  else if (session.log.length < MAX_LOG) session.log.push(message!.data.slice(0, 500));
-}
-window.addEventListener('message', onMessage);
-
-function frameDocument(script: string, config: object, withPolicy: boolean) {
-  const policy = withPolicy ? `<meta http-equiv="Content-Security-Policy" content="${csp}">` : '';
+function frameDocument(script: string, session: BridgeSession, withPolicy: boolean) {
+  const policy = withPolicy ? `<meta http-equiv="Content-Security-Policy" content="${SCRIPT_CSP}">` : '';
   return `<!doctype html><html><head><meta charset="utf-8">${policy}</head><body><script>
-const cfg = ${JSON.stringify(config)};
-let seq = 0;
-const send = (type, data, over) => parent.postMessage(Object.assign({ v: 1, channel: cfg.channel, nonce: cfg.nonce, gen: cfg.gen, seq: ++seq, type, data }, over || {}), '*');
+${frameSender(session)}
+cfg.canary = ${JSON.stringify(CANARY)};
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 ${script.replaceAll('</script', '<\\/script')}
 </script></body></html>`;
 }
 
 function start(script: string, options: Options = {}, source?: Session): Session {
-  const session: Session = source ?? {
-    frame: document.createElement('iframe'), channel: random(), nonce: random(), gen: 1, active: true, lastSeq: 0,
-    accepted: 0, rejected: {}, log: [], results: [], windowStart: 0, windowCount: 0,
-  };
+  const session: Session = source ?? { ...bridge.create(1), frame: document.createElement('iframe') };
   const frame = source ? document.createElement('iframe') : session.frame;
   frame.setAttribute('sandbox', 'allow-scripts');
   frame.referrerPolicy = 'no-referrer';
   frame.style.cssText = 'position:fixed;top:0;right:0;width:240px;height:90px;border:1px solid #444;background:#fff;z-index:9';
-  frame.srcdoc = frameDocument(script, { channel: session.channel, nonce: session.nonce, gen: session.gen, canary: CANARY }, options.policy !== false);
+  frame.srcdoc = frameDocument(script, session, options.policy !== false);
   document.body.append(frame);
-  if (!source) sessions.set(frame.contentWindow!, session);
+  if (!source) bridge.attach(frame, session);
   return source ? { ...session, frame } : session;
 }
 
 function stop(session: Session) {
-  session.active = false;
-  sessions.delete(session.frame.contentWindow!);
+  bridge.detach(session);
   session.frame.remove();
 }
 
@@ -313,10 +258,10 @@ async function main() {
   check('bridge: all 13 malformed messages rejected', rejectedTotal === 13, `rejected=${rejectedTotal}`);
   check('bridge: unknown types never reach any handler', forge.log.length === 1 && forge.log[0] === 'ok', JSON.stringify(forge.log));
   const idle = start('', {});
-  const attackerBefore = foreign;
+  const attackerBefore = bridge.foreign;
   const attacker = start(ATTACKER_FIXTURE, {}, idle);
   await sleep(600);
-  check('bridge: a different frame with a copied nonce is ignored', idle.accepted === 0 && foreign - attackerBefore >= 5, `accepted=${idle.accepted} foreign=${foreign - attackerBefore}`);
+  check('bridge: a different frame with a copied nonce is ignored', idle.accepted === 0 && bridge.foreign - attackerBefore >= 5, `accepted=${idle.accepted} foreign=${bridge.foreign - attackerBefore}`);
   attacker.frame.remove();
   stop(idle);
   stop(forge);

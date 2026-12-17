@@ -352,6 +352,9 @@ input::placeholder { color: var(--muted); }
 .preview-controls { flex: none; display: grid; gap: .45rem; padding: .65rem .75rem; }
 .preview-controls > select { min-width: 0; width: 100%; }
 .preview-controls .actions select { min-height: 1.85rem; padding: .2rem .45rem; font-size: .8rem; }
+.preview-scripts { font-size: .78rem; display: flex; gap: .4rem; align-items: center; }
+#preview-script-state { color: var(--muted); font-size: .75rem; margin: 0; }
+#preview-console ul { margin: 0; padding: .35rem .75rem; list-style: none; max-height: 8rem; overflow: auto; font: .72rem/1.5 var(--mono); overflow-wrap: anywhere; }
 .preview-mode, #preview-status { color: var(--muted); font-size: .75rem; }
 #preview-status:not(:empty) { padding: 0 .75rem .5rem; }
 .preview-content { flex: 1 0 12rem; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }

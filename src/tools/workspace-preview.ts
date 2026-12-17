@@ -1,7 +1,8 @@
 import type { Workspace } from '../vfs/workspace';
+import { Bridge, probeScriptIsolation, projectBootstrap, type BridgeSession, type ScriptGate } from './preview-bridge';
 import { isHtmlPage } from './preview-path';
 
-type RenderedPage = { revision: number; entry: string; frame: HTMLIFrameElement };
+type RenderedPage = { revision: number; entry: string; frame: HTMLIFrameElement; session?: BridgeSession };
 
 export function workspacePreview({
   allowsPath, openSample, onClose,
@@ -21,6 +22,11 @@ export function workspacePreview({
   const status = document.querySelector<HTMLElement>('#preview-status')!;
   const summary = document.querySelector<HTMLElement>('#preview-summary')!;
   const empty = document.querySelector<HTMLElement>('#preview-empty')!;
+  const scriptToggle = document.querySelector<HTMLInputElement>('#preview-scripts')!;
+  const scriptState = document.querySelector<HTMLElement>('#preview-script-state')!;
+  const modeText = document.querySelector<HTMLElement>('#preview-mode-text')!;
+  const consolePanel = document.querySelector<HTMLDetailsElement>('#preview-console')!;
+  const consoleList = consolePanel.querySelector('ul')!;
   const issues = document.querySelector<HTMLDetailsElement>('#preview-issues')!;
   const issueTitle = issues.querySelector('summary')!;
   const issueList = issues.querySelector('ul')!;
@@ -33,6 +39,9 @@ export function workspacePreview({
   let editing = false;
   let samplePending = false;
   let entries: string[] = [];
+  const bridge = new Bridge();
+  let generation = 0;
+  let gate: Promise<ScriptGate> | undefined;
 
   function viewport() {
     if (!rendered) return;
@@ -42,7 +51,11 @@ export function workspacePreview({
   }
 
   function clearFrame() {
+    if (rendered?.session) bridge.detach(rendered.session);
     rendered = undefined;
+    consoleList.replaceChildren();
+    consolePanel.hidden = true;
+    consolePanel.open = false;
     stage.replaceChildren();
     summary.textContent = '';
     issues.hidden = true;
@@ -82,15 +95,29 @@ export function workspacePreview({
     try {
       const { buildStaticPreview } = await import('./static-preview');
       current.signal.throwIfAborted();
-      const result = await buildStaticPreview(target, path, allowsPath, current.signal);
+      const session = scriptToggle.checked ? bridge.create(++generation) : undefined;
+      const result = await buildStaticPreview(target, path, allowsPath, current.signal, session ? { bootstrap: projectBootstrap(session) } : undefined);
       if (current.signal.aborted || operation !== current) return;
+      if (rendered?.session) bridge.detach(rendered.session);
       const frame = document.createElement('iframe');
       frame.title = `Static preview of ${path}`;
-      frame.setAttribute('sandbox', '');
+      frame.setAttribute('sandbox', session ? 'allow-scripts' : '');
       frame.referrerPolicy = 'no-referrer';
       frame.srcdoc = result.markup;
+      consoleList.replaceChildren();
+      consolePanel.hidden = !session;
       stage.replaceChildren(frame);
-      rendered = { revision: result.revision, entry: path, frame };
+      rendered = { revision: result.revision, entry: path, frame, session };
+      if (session) {
+        // Every line carries the revision the Studio rendered, never one the project claims.
+        const revision = result.revision;
+        session.onLog = (text) => {
+          const item = document.createElement('li');
+          item.textContent = `r${revision} · ${text}`;
+          consoleList.append(item);
+        };
+        bridge.attach(frame, session);
+      }
       requestedRevision = result.revision;
       issueTitle.textContent = `Omissions and resource issues (${result.diagnostics.length})`;
       issueList.replaceChildren(...result.diagnostics.map((diagnostic) => {
@@ -134,6 +161,25 @@ export function workspacePreview({
   reload.onclick = loadSelected;
   entry.onchange = loadSelected;
   stop.onclick = stopPreview;
+  scriptToggle.onchange = async () => {
+    scriptState.textContent = '';
+    if (scriptToggle.checked) {
+      scriptToggle.disabled = true;
+      scriptState.textContent = 'Checking isolation…';
+      gate ??= probeScriptIsolation();
+      const result = await gate;
+      scriptToggle.disabled = false;
+      if (!result.ok) {
+        gate = undefined;
+        scriptToggle.checked = false;
+        scriptState.textContent = `Scripts blocked. ${result.reason}`;
+      } else {
+        scriptState.textContent = '';
+      }
+    }
+    modeText.textContent = scriptToggle.checked ? 'Sandboxed scripts on · No network or storage' : 'Static preview · Scripts off';
+    if (running && !panel.hidden) void render();
+  };
   document.querySelector<HTMLButtonElement>('#close-preview')!.onclick = () => {
     stopPreview();
     panel.hidden = true;

@@ -3,6 +3,7 @@ import { readWorkspace } from '../vfs/read-lock';
 import type { Workspace } from '../vfs/workspace';
 import { previewAssets } from './preview-assets';
 import { previewCss } from './preview-css';
+import { INERT_CSP, SCRIPT_CSP } from './preview-bridge';
 import { isHtmlPage } from './preview-path';
 
 type Node = DefaultTreeAdapterTypes.Node;
@@ -29,12 +30,16 @@ const layoutAttributes = new Map<string, Set<string>>([
   ['col', new Set(['span'])],
   ['colgroup', new Set(['span'])],
 ]);
-const csp = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
 const encode = (value: string) => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 const attribute = (node: Element, name: string) => node.attrs.find((attr) => !attr.namespace && attr.name === name)?.value;
 const cssMarkup = (text: string, media = '') => `<style${media ? ` media="${encode(media)}"` : ''}>${text.replace(/<\/style/gi, '\\3c /style')}</style>`;
 
-export function buildStaticPreview(workspace: Workspace, entry: string, allowsPath: (path: string) => boolean, signal: AbortSignal) {
+export type PreviewScripts = { bootstrap: string };
+const scriptTypes = new Set(['', 'text/javascript', 'application/javascript', 'module']);
+const scriptMarkup = (text: string) => text.replace(/<\/script/gi, '<\\/script');
+
+/** With `scripts`, local classic and inline module scripts run in the sandbox. Without it the page is inert. */
+export function buildStaticPreview(workspace: Workspace, entry: string, allowsPath: (path: string) => boolean, signal: AbortSignal, scripts?: PreviewScripts) {
   return readWorkspace(workspace, async () => {
     if (!isHtmlPage(entry) || !allowsPath(entry)) throw new Error('Choose an HTML file from this workspace.');
     const revision = workspace.revision;
@@ -46,7 +51,7 @@ export function buildStaticPreview(workspace: Workspace, entry: string, allowsPa
     const assets = previewAssets(workspace, allowsPath, report, signal);
     const source = await assets.entry(entry);
     if (source === undefined) throw new Error([...diagnostics][0] ?? 'Could not read the selected page.');
-    const document = parse(source, { sourceCodeLocationInfo: true, scriptingEnabled: false });
+    const document = parse(source, { sourceCodeLocationInfo: true, scriptingEnabled: Boolean(scripts) });
     let nodes = 0;
 
     async function children(element: Element, depth: number) {
@@ -76,7 +81,21 @@ export function buildStaticPreview(workspace: Workspace, entry: string, allowsPa
       if (!isElement(node)) return '';
       const tag = node.tagName;
       const from = `${entry}:${node.sourceCodeLocation?.startLine ?? 1}`;
+      if (tag === 'noscript' && scripts) return '';
       if (tag === 'head' || tag === 'noscript' || tag === 'picture') return children(node, depth);
+      if (tag === 'script' && scripts) {
+        const kind = (attribute(node, 'type') ?? '').trim().toLowerCase();
+        if (!scriptTypes.has(kind) || attribute(node, 'nomodule') !== undefined) {
+          report(`${from}: omitted <script> of unsupported type`);
+          return '';
+        }
+        const src = attribute(node, 'src');
+        const inline = node.childNodes.map((child) => 'value' in child ? child.value : '').join('');
+        const code = src === undefined ? assets.addScript(inline, from) : await assets.script(entry, src, from);
+        if (code === undefined) return '';
+        if (kind === 'module' && /(^|[;\n])\s*(import|export)\b/.test(code)) report(`${from}: module imports are not supported in the sandbox`);
+        return `<script${kind === 'module' ? ' type="module"' : ''}>${scriptMarkup(code)}</script>`;
+      }
       if (tag === 'title' || tag === 'meta') {
         if (tag === 'meta' && attribute(node, 'http-equiv') !== undefined) report(`${from}: omitted document directive`);
         return '';
@@ -122,7 +141,7 @@ export function buildStaticPreview(workspace: Workspace, entry: string, allowsPa
         const head = node.childNodes.find((child): child is Element => isElement(child) && child.tagName === 'head');
         const body = node.childNodes.find((child): child is Element => isElement(child) && child.tagName === 'body');
         if (!body) report('This document has no supported body.');
-        return `<html${attrs.join('')}><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="viewport" content="width=device-width, initial-scale=1">`
+        return `<html${attrs.join('')}><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${scripts ? SCRIPT_CSP : INERT_CSP}"><meta name="viewport" content="width=device-width, initial-scale=1">${scripts ? `<script>${scriptMarkup(scripts.bootstrap)}</script>` : ''}`
           + `${head ? await children(head, depth + 1) : ''}</head>${body ? await render(body, depth + 1) : '<body></body>'}</html>`;
       }
       const inner = voidTags.has(tag) ? '' : await children(node, depth);

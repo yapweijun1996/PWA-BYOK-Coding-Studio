@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#191c25">
+  <meta http-equiv="Content-Security-Policy" content="frame-src about:">
   <title>Coding Studio &middot; Workspace</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icons/icon-192.png">
@@ -128,7 +129,9 @@
           <button id="reload-preview" class="compact" type="button" disabled>Reload</button>
           <button id="stop-preview" class="compact" type="button" disabled>Stop</button>
         </div>
-        <p class="preview-mode">Static preview · Scripts off</p>
+        <p class="preview-mode"><span id="preview-mode-text">Static preview · Scripts off</span></p>
+        <label class="preview-scripts"><input id="preview-scripts" type="checkbox"> Run scripts in the sandbox</label>
+        <p id="preview-script-state" role="status"></p>
       </div>
       <p id="preview-status" role="status"></p>
       <div class="preview-content">
@@ -138,6 +141,10 @@
           <button id="open-preview-sample" class="compact" type="button">Open sample</button>
         </div>
       </div>
+      <details id="preview-console" hidden>
+        <summary>Console</summary>
+        <ul></ul>
+      </details>
       <details id="preview-issues" hidden>
         <summary>Omissions and resource issues</summary>
         <ul></ul>
