@@ -53,7 +53,9 @@ Current state: single crate `crates/studio-core` (grep only, not yet compiled), 
 | Tool calling with real providers | UNVERIFIED | run `s1.html` with a key |
 | PWA shell: manifest, icons, precache service worker | BUILT; install and offline UNVERIFIED | |
 | Rust WASM compile, Worker call, parity with JS | VERIFIED | `wasm.html` 8/8, `bench.html` parity true; 14 native tests |
-| OPFS/IndexedDB workspace, preview isolation, local Git, optional WebContainer | NOT STARTED | |
+| VFS on OPFS: content-addressed blobs, atomic manifest commit, CAS conflicts, limits, snapshots, crash recovery, tamper detection (`src/vfs`) | VERIFIED in real Chrome | `vfs-test.html`: 58/58 on memory store and real OPFS; mutation-tested (deliberately broken checks are caught) |
+| Tool dispatcher with one-time, argument- and revision-bound approvals; strict args; Rust regex search through the Worker (`src/tools`) | VERIFIED in real Chrome | same suite |
+| IndexedDB fallback, ZIP import/export, true two-tab Web Locks test, quota eviction, editor UI, preview isolation, local Git, optional WebContainer | NOT STARTED | |
 
 ### 5.1 Measured value of Rust WASM (headless Chrome, one machine, medians of 3; run-to-run noise about 40%, ordering stable)
 
@@ -90,6 +92,7 @@ Code-execution sandbox (WebContainer / QuickJS / none for P0); OPFS + IndexedDB 
 | S2 | Provider matrix with tool calls | pending |
 | S3 | LM Studio real local endpoint | text path PASS on a remote self-hosted server; local-network policy untested |
 | S4 | Rust WASM vs JS parity | diff + grep parity PASS; benchmarked (section 5.1); mobile and memory not tested |
-| S5 to S9 | Storage, preview isolation, WebContainer, Git, release hardening | not started |
+| S5 | Storage: OPFS/IDB, crash journal, quota, ZIP, multi-tab | OPFS + crash recovery + limits PASS; IDB fallback, ZIP, real multi-tab, eviction not done |
+| S6 to S9 | Preview isolation, WebContainer, Git, release hardening | not started |
 
 Phases: 0 feasibility, 1 local workspace and compute, 2 BYOK agent MVP, 3 quality, 4 experimental.
