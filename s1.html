@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>S1 - pi-agent-core in the browser</title>
+<style>body{font:14px system-ui;margin:16px;max-width:900px}pre{background:#111;color:#0f0;padding:8px;border-radius:6px;white-space:pre-wrap}input,select,button{font:inherit;padding:4px 6px;margin:2px}.bad{color:#c00}.ok{color:#0a0}</style>
+</head>
+<body>
+<h2>S1: pi-agent-core tool-call loop (browser)</h2>
+<p>
+  <select id="provider"><option>mock</option><option>openai</option><option>anthropic</option><option>google</option><option>openrouter</option></select>
+  <input id="key" type="password" placeholder="API key (memory only)">
+  <input id="model" type="text" placeholder="model id (blank = cheap default)" style="width:260px">
+  <button id="run">Run S1</button>
+</p>
+<div id="summary"></div>
+<pre id="result">not run</pre>
+<script type="module" src="/src/s1.js"></script>
+</body>
+</html>

@@ -1,0 +1,50 @@
+// Scripted OpenAI-compatible server for tests (NOT a real model). CORS open, streams SSE.
+// Behaviour: if the last message is a tool result -> answer with text that echoes that result.
+// Otherwise the user text picks a tool call: "read" -> read_file, "delete" -> delete_file, else plain text.
+import http from 'node:http';
+
+const port = Number(process.env.PORT || 1234);
+const chunk = (delta, finish) =>
+  `data: ${JSON.stringify({ id: 'mock', object: 'chat.completion.chunk', created: 1, model: 'mock-model', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
+
+function plan(messages) {
+  const last = messages[messages.length - 1] || {};
+  if (last.role === 'tool') {
+    const text = typeof last.content === 'string' ? last.content : JSON.stringify(last.content);
+    return { kind: 'text', text: `TOOL_RESULT_SEEN: ${text}` };
+  }
+  const user = [...messages].reverse().find((m) => m.role === 'user');
+  const u = (typeof user?.content === 'string' ? user.content : JSON.stringify(user?.content)).toLowerCase();
+  if (u.includes('delete')) return { kind: 'tool', name: 'delete_file', args: { path: 'src/a.js' } };
+  if (u.includes('read')) return { kind: 'tool', name: 'read_file', args: { path: 'src/a.js' } };
+  return { kind: 'text', text: 'pong' };
+}
+
+http.createServer((req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Headers', 'authorization,content-type');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+  if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
+  if (req.url.endsWith('/models')) {
+    res.setHeader('content-type', 'application/json');
+    return res.end(JSON.stringify({ data: [{ id: 'mock-model' }] }));
+  }
+  let body = '';
+  req.on('data', (c) => (body += c));
+  req.on('end', () => {
+    const p = plan(JSON.parse(body).messages || []);
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(chunk({ role: 'assistant', content: '' }, null));
+    if (p.kind === 'tool') {
+      res.write(chunk({ tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: p.name, arguments: '' } }] }, null));
+      const json = JSON.stringify(p.args);
+      res.write(chunk({ tool_calls: [{ index: 0, function: { arguments: json.slice(0, 8) } }] }, null));
+      res.write(chunk({ tool_calls: [{ index: 0, function: { arguments: json.slice(8) } }] }, null));
+      res.write(chunk({}, 'tool_calls'));
+    } else {
+      res.write(chunk({ content: p.text }, null));
+      res.write(chunk({}, 'stop'));
+    }
+    res.end('data: [DONE]\n\n');
+  });
+}).listen(port, '127.0.0.1', () => console.log(`mock LLM on ${port}`));
