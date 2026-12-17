@@ -41,7 +41,7 @@ packages/            pi-browser, workspace (VFS), policy, browser-tools, preview
 crates/              studio-core (pure logic), studio-wasm (wasm-bindgen facade), studio-contract (serde types)
 tests/               fixtures, e2e, security
 ```
-Current state: single crate `crates/studio-core` (grep only, not yet compiled), plus spike pages in the repo root.
+Current state: single crate `crates/studio-core` (grep + line diff, compiled to WASM and verified), TypeScript VFS and tools in `src/vfs` and `src/tools` (strict `tsc`), plus spike and test pages in the repo root (`index`, `s1`, `wasm`, `bench`, `vfs-test`, `multitab`).
 
 ## 5. Evidence status
 
@@ -98,3 +98,34 @@ Code-execution sandbox (WebContainer / QuickJS / none for P0); OPFS + IndexedDB 
 | S6 to S9 | Preview isolation, WebContainer, Git, release hardening | not started |
 
 Phases: 0 feasibility, 1 local workspace and compute, 2 BYOK agent MVP, 3 quality, 4 experimental.
+
+## 9. Browser-compatibility research (2026-12-17, web research; NOT yet tested in those browsers)
+
+Our verified evidence is headless Chrome only. Findings from public sources that change the plan:
+
+| Platform feature we depend on | Finding | Impact | Action |
+|---|---|---|---|
+| OPFS `createWritable()` (used by `OpfsStore.put` in `src/vfs/store.ts`) | Safari added it only in Safari 26 (MDN data, WebKit release notes). Before that, the only OPFS write path in Safari was `createSyncAccessHandle()` inside a Worker. | **Real risk:** on Safari below 26 every write would fail. | Add a capability probe plus a fallback (Worker with `createSyncAccessHandle`, or the IndexedDB store). Until then, declare Safari 26+ as the minimum, and test on a real iPhone. |
+| `DecompressionStream('deflate-raw')` (ZIP import/export) | Compression Streams are Baseline since 2023 (Firefox 113, Safari 16.4). The search could not confirm the `deflate-raw` format row for Safari and Firefox. | Possible ZIP failure on some browsers. | Feature-test `deflate-raw` at startup; if missing, disable ZIP with an explanation (or bundle a small inflate). |
+| Web Locks (single-writer lock) | Baseline widely available (Safari 15.4+). A 2022 WebKit report described different behaviour inside Workers; its current status is unconfirmed. | Low for main-thread use. Re-test if the workspace moves into a Worker. | Keep the lock in the main thread, or re-run `multitab.html` on Safari first. |
+| Storage durability on iOS | Safari caps script-writable storage after 7 days without use. Home-screen web apps count their own days of use and are reported as exempt, but there are bug reports of data loss. Whether `navigator.storage.persist()` is honoured on iOS is not confirmed. | Offline work could be lost. | Call `persist()` on open, show `storageEstimate`, make Export prominent, and never describe local storage as a backup (UI/UX doc section 6 already requires this wording). |
+
+Sources: MDN `FileSystemFileHandle.createWritable`, WebKit Safari 26 release notes, MDN Compression Streams, MDN/web-features Web Locks, WebKit bugs 209501 / 232302, web.dev storage-for-the-web.
+
+## 10. UI/UX design V1.0 traceability (KB item "Premium UI/UX Design V1.0", status: proposed, prototype not runtime-tested)
+
+The design document was written independently of the code. What the implemented core already provides for its screens and gates:
+
+| UI/UX requirement | Backing implementation | Gap |
+|---|---|---|
+| Review before change; approval bound to patch fingerprint and base revision (5.4, UX-06) | `ApprovalStore`: argsHash + workspace + revision + one-time + expiry; stale revision denied | Approval covers one call. A multi-file patch needs a batch approval (one hash over the whole op list), then one atomic `commit`. |
+| Stale base revision blocks apply, no overwrite (6) | `CONFLICT` via `baseRevision` / `expectHash`; `STALE_REVISION` | Conflict compare view (current/base/proposed) is UI work. |
+| Failed import leaves project unchanged; import preview with count/size/invalid paths (5.1) | `planImport` validates everything first; `importZip` is one atomic commit | Preview screen uses `planImport`'s result; it does not return per-entry rejections yet (it throws on the first problem). |
+| Storage near quota: warn, export, no default deletion (6) | `storageEstimate()` exists | No threshold logic or UI; no `persist()` call yet. |
+| Recovery: open last durable revision, never claim incomplete patch applied (6) | Manifest is the single commit point; orphan cleanup on open; `missingBlobs` reported | Recovery dialog UI; a persisted session/event journal does not exist yet. |
+| Snapshot / revert only by explicit action (5.4) | `snapshot`, `restore` (creates a new revision) | UI only. |
+| No key in exports, OPFS, logs (5.7) | Keys never enter the VFS; export manifest holds paths, sizes and hashes only | No automated scan test that an export contains no secret-like strings. |
+| Offline editing with durable recovery, quota simulation (UX-03) | OPFS + crash tests PASS | Quota simulation and PWA offline install are untested. |
+| Review modes Read-only / Review (5.3) | Dispatcher: read tools run, mutations return `approval_required` | A Read-only mode that hides mutation tools from the model is not implemented. |
+
+Not covered by any code yet: editor (mature editor choice pending), file tree, virtual terminal, preview isolation, session history, responsive shell. Per the design's own phase list, the next engineering step is the responsive shell + token system, followed by project/storage/editor.
