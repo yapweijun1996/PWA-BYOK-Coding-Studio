@@ -1,0 +1,27 @@
+{
+  "name": "pwa-byok-coding-studio",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yapweijun1996/PWA-BYOK-Coding-Studio.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/yapweijun1996/PWA-BYOK-Coding-Studio/issues"
+  },
+  "homepage": "https://github.com/yapweijun1996/PWA-BYOK-Coding-Studio#readme",
+  "dependencies": {
+    "@earendil-works/pi-ai": "^1.10.0"
+  },
+  "devDependencies": {
+    "vite": "^8.4.4"
+  }
+}
