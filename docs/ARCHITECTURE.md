@@ -1,95 +1,81 @@
 # Architecture: Browser-First + Serverless + Rust WASM + pi-ai
 
-Status: ADOPTED 2026-12-17 (decision by project owner). Items marked UNVERIFIED have not been tested yet.
+Status: ADOPTED 2026-12-17. Aligned with PRD V1.1 (`PWA-BYOK-Coding-Studio-PRD-V1.1.md`, governing ADR-001 in KB `pwa-byok-coding-studio`).
+If this file and the PRD disagree, the PRD wins. Items marked UNVERIFIED have not been tested.
 
 ## 1. Decision
 
 | Pillar | Meaning |
 |---|---|
-| Browser-first | All logic runs in the browser (PWA). The browser is the only runtime we own. |
-| Serverless | No backend we operate. Static hosting only. The user's API key goes straight from the browser to the model provider. |
-| Rust WASM | The deterministic "tool engine" (search, edit, diff, patch) is Rust compiled to WebAssembly, run in a Web Worker. |
-| pi-ai | `@earendil-works/pi-ai` is the single LLM layer (providers, streaming, tool calls, reasoning levels). `pi-agent-core` is the candidate agent loop. |
+| Browser-first | All logic runs in the browser (static HTTPS PWA). |
+| Serverless | No app-owned backend, proxy, database, account service or remote worker. Static hosting only. Provider APIs and the user's LM Studio are external services, not our backend. |
+| Rust WASM | Pure computation only: diff, hash, patch parse/validate, search, path normalization, import-safety helpers. Runs in a dedicated Web Worker. |
+| pi-ai | `@earendil-works/pi-ai` is the single LLM layer. `@earendil-works/pi-agent-core` is the evaluated agent loop (PRD AG-01). |
 
-Pi CLI is NOT used: it needs Node, a shell and a filesystem. We use the Pi libraries instead.
+Pi CLI is not used. Not promised: native shell, Docker, native builds, background jobs after the tab closes.
 
-## 2. Verified facts (evidence)
+## 2. Ownership rules (single source of truth)
 
-- pi-ai 1.10.0 bundles with Vite for the browser; provider SDKs load as lazy chunks. VERIFIED.
-- Real browser-direct streaming calls: OpenAI, OpenRouter, Google, Anthropic, a self-hosted OpenAI-compatible server. VERIFIED (all returned `pong`).
-- Live model lists + model info fetched from each provider in the browser. VERIFIED.
-- Provider quirks found:
-  - Self-hosted servers may allow only a few CORS request headers; the OpenAI SDK adds `x-stainless-*` headers, which must be stripped (`headers: { 'x-stainless-lang': null, ... }`).
-  - Self-hosted servers may have an Origin allow-list (e.g. `--allowed-origin`); the PWA's domain must be added.
-  - Keyless servers still need a placeholder `apiKey`.
-  - Bedrock and OAuth flows are Node-only; not supported.
-- PWA shell (manifest, icons, precaching service worker that never touches cross-origin traffic): built, served correctly. Installability and offline behaviour in a real browser: UNVERIFIED.
-- `pi-agent-core` depends only on pi-ai and pi-schema (npm metadata). Running it in the browser: UNVERIFIED.
-- Rust toolchain on the dev machine: NOT INSTALLED yet.
+- **TypeScript owns everything with authority:** UI, provider adapters, API keys, OPFS/IndexedDB, the tool dispatcher, permissions and approvals.
+- **Rust owns computation only:** `(bytes/text, args) -> result`. It never touches network, storage or keys, and it cannot grant or bypass any permission. Patch handling means parse, validate and detect conflicts; the TypeScript dispatcher decides whether to write (PRD WA-05).
+- **API keys are memory-only** (PRD BY-07, SC-03). They are never written to IndexedDB, OPFS, localStorage, service-worker caches, exports, or passed into WASM. An optional encrypted key store is out of scope until a separate threat review (PRD D10). A passphrase vault is NOT planned.
+- **The agent never holds authority.** Every tool call goes through `beforeToolCall` and the dispatcher, which checks workspace, path, operation and revision. Prompts, repo files and tool output are untrusted data (SC-07).
+- The Service Worker caches the app shell only. It never handles cross-origin traffic or credentials.
 
 ## 3. Runtime layout
 
 ```
-Main thread (UI)                      Web Worker "agent"                         Web Worker "tools"
- chat, file tree, editor  <--msg-->    pi-agent-core + pi-ai          <--msg-->   studio-core.wasm (Rust)
- key vault UI                          tool router                                 grep / glob / edit / diff / patch
- PWA shell (Service Worker)            streaming to UI                             (pure functions on strings/bytes)
-                                              |
-                                              v  fetch (user's key)
-                                       Provider APIs (OpenAI, Anthropic, Google, OpenRouter, self-hosted)
-
-Storage (JS side): OPFS = project files, IndexedDB = sessions + encrypted keys
+Main thread (trusted app origin)           Web Worker (Rust WASM)              Isolated preview context
+ UI: tree, editor, chat, diff, terminal     studio-wasm: diff / hash /          opaque sandbox or separate
+ pi-ai + pi-agent-core (agent loop)         patch validate / search /           origin; no keys, no app storage
+ tool dispatcher + policy + approvals       path normalize
+ in-memory key adapter  --fetch-->  Provider APIs (OpenAI, Anthropic, Gemini, OpenRouter, LM Studio)
+ workspace service --> OPFS (file blobs) + IndexedDB (manifest, sessions, event journal)
 ```
 
-Ownership rules (single source of truth):
-- JS owns I/O: OPFS, IndexedDB, network, UI. Rust owns computation only.
-- The Rust boundary is pure functions: `(text/bytes, args) -> result`. Rust never touches the network or storage. This keeps the WASM small, testable natively with `cargo test`, and easy to swap.
-- API keys: encrypted with WebCrypto (AES-GCM, key derived from a user passphrase) in IndexedDB. Rust never sees keys. (Do not reimplement crypto in Rust; the browser's native WebCrypto is faster and audited.)
+## 4. Target repository layout (PRD 5.3)
 
-## 4. What goes in Rust vs JS
+```
+apps/web/            React + TypeScript PWA (current vanilla-JS pages are throwaway spikes)
+packages/            pi-browser, workspace (VFS), policy, browser-tools, preview, contracts, ui
+crates/              studio-core (pure logic), studio-wasm (wasm-bindgen facade), studio-contract (serde types)
+tests/               fixtures, e2e, security
+```
+Current state: single crate `crates/studio-core` (grep only, not yet compiled), plus spike pages in the repo root.
 
-| Capability | Where | Why |
+## 5. Evidence status
+
+| Item | Status | Evidence |
 |---|---|---|
-| Regex content search (grep) | Rust (`regex`) | Fast over many files; predictable semantics |
-| Glob + ignore rules | Rust (`globset`) | Same engine for search and file listing |
-| Exact/fuzzy text edit (str-replace with clear failure reasons) | Rust | Core of agent reliability; unit-testable |
-| Unified diff + patch apply | Rust (`similar`) | Deterministic, testable |
-| LLM calls, streaming, tool-call loop | JS (pi-ai, pi-agent-core) | Already verified; do not rewrite |
-| Key encryption | JS (WebCrypto) | Native, audited |
-| Filesystem, sessions | JS (OPFS, IndexedDB) | Browser APIs |
-| Code execution sandbox | DECISION PENDING | See section 6 |
-| Syntax-aware code map (tree-sitter) | LATER, optional | C dependency makes `wasm32-unknown-unknown` builds harder |
+| pi-ai bundles for the browser (Vite) | VERIFIED | build passes, lazy provider chunks |
+| Text streaming direct from browser: OpenAI, OpenRouter, Google, Anthropic, self-hosted OpenAI-compatible | VERIFIED (text only) | owner screenshots, "pong" replies. Not tool calling, not a release gate. |
+| pi-agent-core in a real browser: tool-call loop + policy hook | VERIFIED against a scripted mock only | headless Chrome, 9/9 checks (`s1.html`, `scripts/mock-llm.mjs`) |
+| Tool calling with real providers | UNVERIFIED | run `s1.html` with a key |
+| PWA shell: manifest, icons, precache service worker | BUILT; install and offline UNVERIFIED | |
+| Rust WASM compile and call | BLOCKED | needs Microsoft C++ build tools (`scripts/install-cpp-build-tools.bat`) |
+| OPFS/IndexedDB workspace, preview isolation, local Git, optional WebContainer | NOT STARTED | |
 
-## 5. Repository layout (planned)
+Provider findings: self-hosted servers may allow only a few CORS headers, so the OpenAI SDK's `x-stainless-*` headers must be stripped; Origin allow-lists must include the PWA origin; keyless servers still need a placeholder `apiKey`; Bedrock and OAuth are Node-only (not supported).
 
-```
-index.html, src/            PWA UI + agent worker (existing P0 page will be replaced)
-crates/studio-core/         Rust crate (cdylib) -> wasm via wasm-bindgen
-  src/lib.rs                exported functions
-  tests/                    native cargo tests
-sw.template.js, vite.config.mjs   PWA build (existing)
-docs/ARCHITECTURE.md        this file
-```
+## 6. Constraints that shape the design
 
-## 6. Open decisions
+- Custom endpoints (e.g. LM Studio at a user-typed URL) conflict with a strict production CSP `connect-src`. Built-in providers can be pre-approved; custom origins may need a separate static deployment or stay unavailable (PRD 6).
+- Direct long-lived keys in a browser carry residual risk (XSS, extensions). Private pilot first; public release needs a provider-by-provider policy review (PRD D01).
+- Code sent to a cloud model leaves the device; the UI must disclose this and exclude sensitive files by default (SC-10).
 
-1. Code execution sandbox (agent needs to run code/tests). Options: QuickJS compiled to WASM (JS only, small, safe), WebContainer (Node + npm, needs cross-origin isolation and has licensing terms for commercial use), Pyodide (Python). Decide after the file-tool loop works.
-2. Whether `pi-agent-core` runs cleanly in a Worker, or we write a small tool loop on top of pi-ai directly.
-3. Git: `isomorphic-git` over OPFS vs a Rust implementation.
+## 7. Open decisions (PRD section 14)
 
-## 7. Risks
+Code-execution sandbox (WebContainer / QuickJS / none for P0); OPFS + IndexedDB commit protocol; local Git via isomorphic-git; Monaco on mobile; public vs private release.
 
-- API key lives in the browser: any XSS can steal it. Mitigation: strict CSP, no third-party scripts, encrypted at rest, clear UI warning.
-- Provider CORS can change; each provider needs a periodic real-call check.
-- WASM size and build complexity grow with Rust crates; keep the crate small and measure bundle size.
-- No real shell: the agent's capabilities are limited to the tools we provide.
+## 8. Feasibility gates (PRD 11.1) and delivery
 
-## 8. Roadmap
-
-| Phase | Deliverable | Done when |
+| Gate | Topic | Status |
 |---|---|---|
-| P0 | pi-ai in browser, 5 providers, PWA shell | DONE (except real-device PWA install check) |
-| P1 | Key vault (WebCrypto) + sessions (IndexedDB) + chat UI | Reload keeps keys (after unlock) and chat history |
-| P2 | Rust `studio-core` (grep, glob, edit, diff, patch) + OPFS project + agent tool loop in a Worker | Agent edits a file in OPFS using Rust tools, proven by test |
-| P3 | Execution sandbox + git | Agent runs code and commits in-browser |
-| P4 | Polish: offline, install, error UX, docs | Installed PWA works offline for non-LLM features |
+| S0 | Static hosting, offline shell, no backend traffic | partial (shell built, not verified) |
+| S1 | Pi browser bundle and agent-core loop | mock PASS; real providers pending |
+| S2 | Provider matrix with tool calls | pending |
+| S3 | LM Studio real local endpoint | text path PASS on a remote self-hosted server; local-network policy untested |
+| S4 | Rust WASM vs JS parity | blocked (toolchain) |
+| S5 to S9 | Storage, preview isolation, WebContainer, Git, release hardening | not started |
+
+Phases: 0 feasibility, 1 local workspace and compute, 2 BYOK agent MVP, 3 quality, 4 experimental.
