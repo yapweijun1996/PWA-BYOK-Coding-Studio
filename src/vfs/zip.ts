@@ -29,6 +29,8 @@ export const DEFAULT_IMPORT_LIMITS: ImportLimits = {
 };
 
 const bad = (msg: string) => new VfsError('INVALID_ARCHIVE', msg);
+const exceedsRatio = (raw: number, compressed: number, maxRatio: number) =>
+  raw > 1024 * 1024 && compressed > 0 && raw / compressed > maxRatio;
 
 // ---------- CRC-32 ----------
 const CRC_TABLE = (() => {
@@ -44,6 +46,27 @@ export function crc32(bytes: Uint8Array): number {
   let c = 0xffffffff;
   for (let i = 0; i < bytes.length; i++) c = (CRC_TABLE[(c ^ bytes[i]!) & 0xff] as number) ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
+}
+
+// ---------- capability ----------
+let deflateRawProbe: Promise<boolean> | null = null;
+/** Does this browser support the raw deflate format of the Compression Streams API? Cached after the first check. */
+export function supportsDeflateRaw(): Promise<boolean> {
+  deflateRawProbe ??= (async () => {
+    try {
+      if (typeof CompressionStream === 'undefined' || typeof DecompressionStream === 'undefined') return false;
+      const sample = new TextEncoder().encode('probe probe probe probe');
+      const packed = await readAll(new Blob([sample as BlobPart]).stream().pipeThrough(new CompressionStream('deflate-raw')) as ReadableStream<Uint8Array>, 1024, () => new Error('x'));
+      const back = await readAll(new Blob([packed as BlobPart]).stream().pipeThrough(new DecompressionStream('deflate-raw')) as ReadableStream<Uint8Array>, 1024, () => new Error('x'));
+      return back.byteLength === sample.byteLength;
+    } catch {
+      return false;
+    }
+  })();
+  return deflateRawProbe;
+}
+async function requireDeflateRaw(): Promise<void> {
+  if (!(await supportsDeflateRaw())) throw new VfsError('IO', 'ZIP needs the browser Compression Streams API with deflate-raw, which this browser does not provide');
 }
 
 // ---------- deflate helpers ----------
@@ -108,6 +131,7 @@ const SIG_CEN = 0x02014b50;
 const SIG_LOC = 0x04034b50;
 
 export async function readZip(bytes: Uint8Array, limits: ImportLimits = DEFAULT_IMPORT_LIMITS): Promise<{ path: string; bytes: Uint8Array }[]> {
+  await requireDeflateRaw();
   if (bytes.byteLength > limits.maxArchiveBytes) throw new VfsError('LIMIT_EXCEEDED', `archive is ${bytes.byteLength} bytes; limit is ${limits.maxArchiveBytes}`);
   if (bytes.byteLength < 22) throw bad('not a zip file');
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -182,7 +206,7 @@ export async function readZip(bytes: Uint8Array, limits: ImportLimits = DEFAULT_
     if (uncompSize > limits.maxFileBytes) throw new VfsError('LIMIT_EXCEEDED', `"${path}" is ${uncompSize} bytes; limit is ${limits.maxFileBytes}`);
     declaredTotal += uncompSize;
     if (declaredTotal > limits.maxTotalBytes) throw new VfsError('LIMIT_EXCEEDED', `archive expands to more than ${limits.maxTotalBytes} bytes`);
-    if (uncompSize > 1024 * 1024 && compSize > 0 && uncompSize / compSize > limits.maxRatio) {
+    if (exceedsRatio(uncompSize, compSize, limits.maxRatio)) {
       throw bad(`"${path}" has a compression ratio above ${limits.maxRatio}:1 (possible zip bomb)`);
     }
     if (method === 0 && compSize !== uncompSize) throw bad(`stored entry "${path}" has inconsistent sizes`);
@@ -212,6 +236,7 @@ export async function readZip(bytes: Uint8Array, limits: ImportLimits = DEFAULT_
 
 // ---------- writer ----------
 export async function writeZip(files: { path: string; bytes: Uint8Array }[]): Promise<Uint8Array> {
+  await requireDeflateRaw();
   const enc = new TextEncoder();
   const parts: Uint8Array[] = [];
   const central: Uint8Array[] = [];
@@ -220,7 +245,8 @@ export async function writeZip(files: { path: string; bytes: Uint8Array }[]): Pr
     const name = enc.encode(f.path);
     const crc = crc32(f.bytes);
     const deflated = f.bytes.byteLength > 0 ? await deflateRaw(f.bytes) : f.bytes;
-    const useDeflate = f.bytes.byteLength > 0 && deflated.byteLength < f.bytes.byteLength;
+    const useDeflate = deflated.byteLength < f.bytes.byteLength
+      && !exceedsRatio(f.bytes.byteLength, deflated.byteLength, DEFAULT_IMPORT_LIMITS.maxRatio);
     const data = useDeflate ? deflated : f.bytes;
     const method = useDeflate ? 8 : 0;
 
@@ -290,19 +316,47 @@ export async function exportZip(ws: Workspace, opts: { exclude?: string[] } = {}
       excluded.push(path);
       continue;
     }
+    if (collisionKey(path) === MANIFEST_NAME) throw bad(`"${path}" is reserved for the ZIP manifest`);
     const { bytes, hash } = await ws.readBytes(path); // verifies the stored hash
     files.push({ path, bytes });
     listed.push({ path, size: bytes.byteLength, sha256: hash });
   }
   const manifest: ExportManifest = { schema: 1, app: 'byok-coding-studio', workspaceId: ws.id, revision: ws.revision, exportedAt: new Date().toISOString(), files: listed, excluded };
   files.push({ path: MANIFEST_NAME, bytes: new TextEncoder().encode(JSON.stringify(manifest, null, 2)) });
-  return writeZip(files);
+  const limits = DEFAULT_IMPORT_LIMITS;
+  if (files.length > limits.maxEntries) throw new VfsError('LIMIT_EXCEEDED', `ZIP exceeds the ${limits.maxEntries}-entry restore limit`);
+  if (files.some((file) => file.bytes.byteLength > limits.maxFileBytes)) {
+    throw new VfsError('LIMIT_EXCEEDED', 'A ZIP entry exceeds the restore size limit');
+  }
+  if (files.reduce((total, file) => total + file.bytes.byteLength, 0) > limits.maxTotalBytes) {
+    throw new VfsError('LIMIT_EXCEEDED', 'ZIP content exceeds the total restore size limit');
+  }
+  const zip = await writeZip(files);
+  if (zip.byteLength > limits.maxArchiveBytes) throw new VfsError('LIMIT_EXCEEDED', 'ZIP exceeds the archive restore size limit');
+  return zip;
 }
 
 export interface ImportPlan {
   files: { path: string; bytes: Uint8Array }[];
   /** True when the archive carried a manifest and every file matched its recorded size and SHA-256. */
   verified: boolean;
+  /** Paths declared excluded by the archive. Null means no usable exclusion list was supplied. */
+  excluded: string[] | null;
+}
+
+function readExclusions(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length > DEFAULT_IMPORT_LIMITS.maxEntries) return null;
+  const paths = new Set<string>();
+  for (const path of value) {
+    if (typeof path !== 'string') return null;
+    try {
+      paths.add(normalizePath(path));
+    } catch (error) {
+      if (error instanceof VfsError) return null;
+      throw error;
+    }
+  }
+  return [...paths].sort();
 }
 
 /** Validate everything up front. Throws on the first problem; touches no workspace. */
@@ -310,7 +364,7 @@ export async function planImport(zip: Uint8Array, limits: ImportLimits = DEFAULT
   const entries = await readZip(zip, limits);
   const manifestEntry = entries.find((e) => e.path === MANIFEST_NAME);
   const files = entries.filter((e) => e.path !== MANIFEST_NAME);
-  if (!manifestEntry) return { files, verified: false };
+  if (!manifestEntry) return { files, verified: false, excluded: null };
 
   let m: ExportManifest;
   try {
@@ -318,15 +372,17 @@ export async function planImport(zip: Uint8Array, limits: ImportLimits = DEFAULT
   } catch {
     throw bad('manifest is not valid JSON');
   }
-  if (m.schema !== 1 || m.app !== 'byok-coding-studio' || !Array.isArray(m.files)) throw bad('manifest has an unknown format');
+  if (!m || m.schema !== 1 || m.app !== 'byok-coding-studio' || !Array.isArray(m.files)) throw bad('manifest has an unknown format');
   const byPath = new Map(files.map((f) => [f.path, f]));
   if (m.files.length !== files.length) throw bad('manifest verification failed: file list differs from the archive');
   for (const rec of m.files) {
+    if (!rec || typeof rec.path !== 'string') throw bad('manifest contains an invalid file record');
     const f = byPath.get(rec.path);
-    if (!f) throw bad(`manifest verification failed: "${rec.path}" is missing`);
+    if (!f) throw bad(`manifest verification failed: "${rec.path}" is missing or listed more than once`);
     if (f.bytes.byteLength !== rec.size || (await sha256Hex(f.bytes)) !== rec.sha256) throw bad(`manifest verification failed: "${rec.path}" was modified`);
+    byPath.delete(rec.path);
   }
-  return { files, verified: true };
+  return { files, verified: true, excluded: readExclusions(m.excluded) };
 }
 
 /**

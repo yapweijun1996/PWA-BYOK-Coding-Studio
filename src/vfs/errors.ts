@@ -1,4 +1,5 @@
 export type VfsErrorCode =
+  | 'ACCESS_DENIED'
   | 'INVALID_PATH'
   | 'NOT_FOUND'
   | 'CONFLICT'

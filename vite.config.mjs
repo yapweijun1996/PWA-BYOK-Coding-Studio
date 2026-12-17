@@ -34,5 +34,12 @@ function pwaServiceWorker() {
 export default defineConfig({
   base: './',
   plugins: [pwaServiceWorker()],
-  build: { rollupOptions: { input: { main: 'index.html', s1: 's1.html', wasm: 'wasm.html', bench: 'bench.html', vfsTest: 'vfs-test.html', multitab: 'multitab.html' } } },
+  build: {
+    rollupOptions: {
+      input: {
+        main: 'index.html', s1: 's1.html', agentWorkspace: 'agent-workspace.html',
+        wasm: 'wasm.html', bench: 'bench.html', vfsTest: 'vfs-test.html', multitab: 'multitab.html',
+      },
+    },
+  },
 });

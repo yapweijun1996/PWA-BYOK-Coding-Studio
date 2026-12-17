@@ -1,0 +1,85 @@
+import type { SearchEngine } from './dispatcher';
+
+interface DiffPreview {
+  added: number;
+  removed: number;
+  unified: string;
+  error?: string;
+}
+
+type Operations = {
+  grep: { input: Parameters<SearchEngine['grep']>[0]; output: Awaited<ReturnType<SearchEngine['grep']>> };
+  diff: { input: { old: string; new: string }; output: DiffPreview };
+};
+
+export class WasmTools implements SearchEngine {
+  private worker?: Worker;
+  private nextId = 0;
+  private fail?: (error: Error) => void;
+
+  grep(input: Operations['grep']['input'], signal?: AbortSignal) {
+    return this.call('grep', input, signal);
+  }
+
+  diff(oldText: string, newText: string, signal?: AbortSignal) {
+    return this.call('diff', { old: oldText, new: newText }, signal);
+  }
+
+  dispose() {
+    this.fail?.(new Error('WASM worker closed'));
+    this.worker?.terminate();
+    this.worker = undefined;
+  }
+
+  // The workspace processes tools sequentially. An interrupted request replaces the worker
+  // so expensive WASM work cannot delay the next request.
+  private async call<K extends keyof Operations>(
+    op: K, payload: Operations[K]['input'], signal?: AbortSignal,
+  ): Promise<Operations[K]['output']> {
+    signal?.throwIfAborted();
+    if (this.fail) throw new Error('WASM worker is busy');
+    const worker = this.worker ??= new Worker(new URL('../tools.worker.js', import.meta.url), { type: 'module' });
+    const id = ++this.nextId;
+    try {
+      return await new Promise<Operations[K]['output']>((resolve, reject) => {
+        const abort = () => finish(new Error('WASM request cancelled'), true);
+        const timeout = setTimeout(() => finish(new Error('WASM request timed out'), true), 15_000);
+        const clean = () => {
+          clearTimeout(timeout);
+          signal?.removeEventListener('abort', abort);
+          worker.onmessage = worker.onerror = worker.onmessageerror = null;
+          this.fail = undefined;
+        };
+        const finish = (error: Error, terminate: boolean) => {
+          clean();
+          if (terminate) this.dispose();
+          reject(error);
+        };
+        this.fail = (error) => finish(error, false);
+        worker.onmessage = ({ data }) => {
+          if (data.id !== id) return;
+          if (!data.ok) {
+            finish(new Error(data.error), true);
+            return;
+          }
+          clean();
+          resolve(data.result);
+        };
+        worker.onerror = (event) => {
+          event.preventDefault();
+          finish(new Error(event.message || 'WASM worker failed'), true);
+        };
+        worker.onmessageerror = () => finish(new Error('Invalid WASM worker message'), true);
+        signal?.addEventListener('abort', abort, { once: true });
+        try {
+          worker.postMessage({ id, op, payload });
+        } catch (error) {
+          finish(error instanceof Error ? error : new Error(String(error)), true);
+        }
+      });
+    } catch (error) {
+      signal?.throwIfAborted();
+      throw error;
+    }
+  }
+}

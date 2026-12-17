@@ -1,6 +1,6 @@
 // Scripted OpenAI-compatible server for tests (NOT a real model). CORS open, streams SSE.
 // Behaviour: if the last message is a tool result -> answer with text that echoes that result.
-// Otherwise the user text picks a tool call: "read" -> read_file, "delete" -> delete_file, else plain text.
+// Otherwise the user text picks a deterministic workspace tool call.
 import http from 'node:http';
 
 const port = Number(process.env.PORT || 1234);
@@ -15,6 +15,22 @@ function plan(messages) {
   }
   const user = [...messages].reverse().find((m) => m.role === 'user');
   const u = (typeof user?.content === 'string' ? user.content : JSON.stringify(user?.content)).toLowerCase();
+  if (u.includes('list the files')) return { kind: 'tool', name: 'read_dir', args: {} };
+  if (u.includes('search for the text')) return { kind: 'tool', name: 'search_text', args: { pattern: 'answer', literal: true } };
+  if (u.includes('create src/note.txt')) return { kind: 'tool', name: 'write_file', args: { path: 'src/note.txt', content: 'Reviewed.\n' } };
+  if (u.includes('edit src/a.js')) return { kind: 'tool', name: 'write_file', args: { path: 'src/a.js', content: 'export const answer = 43;\n' } };
+  if (u.includes('change the answer and update the note')) {
+    return {
+      kind: 'tool', name: 'propose_patch',
+      args: {
+        operations: [
+          { type: 'put', path: 'src/a.js', content: 'export const answer = 44;\n' },
+          { type: 'put', path: 'src/note.txt', content: 'Batch answer recorded.\n' },
+        ],
+      },
+    };
+  }
+  if (u.includes('move src/a.js')) return { kind: 'tool', name: 'move_file', args: { from: 'src/a.js', to: 'src/answer.js' } };
   if (u.includes('delete')) return { kind: 'tool', name: 'delete_file', args: { path: 'src/a.js' } };
   if (u.includes('read')) return { kind: 'tool', name: 'read_file', args: { path: 'src/a.js' } };
   return { kind: 'text', text: 'pong' };

@@ -115,3 +115,87 @@ export class OpfsStore implements Store {
     await this.parent.removeEntry(this.dirName, { recursive: true });
   }
 }
+
+/** True when this browser can do the atomic OPFS write we rely on (Safari before 26 cannot: no createWritable on the main thread). */
+export function opfsWritesSupported(): boolean {
+  return (
+    typeof navigator !== 'undefined' &&
+    !!navigator.storage?.getDirectory &&
+    typeof FileSystemFileHandle !== 'undefined' &&
+    'createWritable' in FileSystemFileHandle.prototype
+  );
+}
+
+/**
+ * IndexedDB store, the fallback where OPFS writes are unavailable. One database per workspace, one object store.
+ * A single-key put runs in one transaction, so it is atomic; the manifest commit protocol therefore works unchanged.
+ */
+export class IdbStore implements Store {
+  private constructor(
+    private readonly db: IDBDatabase,
+    private readonly dbName: string,
+  ) {}
+
+  static async open(workspaceDir: string): Promise<IdbStore> {
+    if (typeof indexedDB === 'undefined') throw new VfsError('IO', 'IndexedDB is not available in this browser');
+    const dbName = 'byok-vfs-' + workspaceDir;
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open(dbName, 1);
+      req.onupgradeneeded = () => req.result.createObjectStore('kv');
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(new VfsError('IO', 'cannot open IndexedDB: ' + String(req.error?.message ?? req.error)));
+      req.onblocked = () => reject(new VfsError('IO', 'IndexedDB open is blocked by another tab'));
+    });
+    return new IdbStore(db, dbName);
+  }
+
+  private run<T>(mode: IDBTransactionMode, fn: (os: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+    return new Promise((resolve, reject) => {
+      const tx = this.db.transaction('kv', mode);
+      const req = fn(tx.objectStore('kv'));
+      tx.oncomplete = () => resolve(req.result); // resolve only after the transaction committed
+      tx.onerror = () => reject(new VfsError('IO', 'IndexedDB error: ' + String(tx.error?.message ?? tx.error)));
+      tx.onabort = () => reject(new VfsError('IO', 'IndexedDB transaction aborted: ' + String(tx.error?.message ?? tx.error)));
+    });
+  }
+
+  async get(key: string) {
+    const v = await this.run<unknown>('readonly', (os) => os.get(key));
+    return v instanceof Uint8Array ? v.slice() : v instanceof ArrayBuffer ? new Uint8Array(v) : null;
+  }
+  async put(key: string, bytes: Uint8Array) {
+    await this.run('readwrite', (os) => os.put(bytes.slice(), key));
+  }
+  async delete(key: string) {
+    await this.run('readwrite', (os) => os.delete(key));
+  }
+  async list(prefix: string) {
+    const keys = await this.run<IDBValidKey[]>('readonly', (os) => os.getAllKeys(IDBKeyRange.bound(prefix, prefix + '\uffff')));
+    return keys.map(String);
+  }
+  /** Delete the whole workspace database (tests, project delete). */
+  async destroy() {
+    this.db.close();
+    await new Promise<void>((resolve, reject) => {
+      const req = indexedDB.deleteDatabase(this.dbName);
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(new VfsError('IO', 'cannot delete IndexedDB database'));
+      req.onblocked = () => resolve();
+    });
+  }
+}
+
+export type StoreKind = 'opfs' | 'idb';
+export interface OpenedStore {
+  store: Store & { destroy(): Promise<void> };
+  kind: StoreKind;
+  /** Why OPFS was not used, when kind is 'idb'. */
+  reason?: string;
+}
+
+/** Pick the best durable store this browser can really use. Never silently falls back to memory. */
+export async function openBestStore(workspaceDir: string, opts: { forceIdb?: boolean } = {}): Promise<OpenedStore> {
+  if (!opts.forceIdb && opfsWritesSupported()) return { store: await OpfsStore.open(workspaceDir), kind: 'opfs' };
+  const reason = opts.forceIdb ? 'forced' : 'this browser has no OPFS createWritable (Safari before 26)';
+  return { store: await IdbStore.open(workspaceDir), kind: 'idb', reason };
+}

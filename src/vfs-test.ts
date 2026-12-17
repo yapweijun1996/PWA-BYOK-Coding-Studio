@@ -1,12 +1,13 @@
 // Browser test suite for the VFS and the tool dispatcher. Runs against an in-memory store and real OPFS.
 // Results are written to #result as JSON and to document.title (read by scripts/headless-run.mjs).
 import { ApprovalStore } from './tools/approvals';
-import { ToolDispatcher, type SearchEngine } from './tools/dispatcher';
+import { PATCH_LIMITS, ToolDispatcher, type FileOperation } from './tools/dispatcher';
+import { WasmTools } from './tools/worker-client';
 import { VfsError, type VfsErrorCode } from './vfs/errors';
 import { normalizePath } from './vfs/path';
-import { MemoryStore, OpfsStore, type Store } from './vfs/store';
-import { storageEstimate, Workspace } from './vfs/workspace';
-import { DEFAULT_IMPORT_LIMITS, MANIFEST_NAME, deflateRaw, exportZip, importZip, readZip, writeZip } from './vfs/zip';
+import { IdbStore, MemoryStore, OpfsStore, openBestStore, opfsWritesSupported, type Store } from './vfs/store';
+import { quotaStatus, requestPersistence, storageEstimate, Workspace } from './vfs/workspace';
+import { DEFAULT_IMPORT_LIMITS, MANIFEST_NAME, deflateRaw, exportZip, importZip, planImport, readZip, supportsDeflateRaw, writeZip } from './vfs/zip';
 import { buildRawZip, type RawEntry } from './vfs/zip-test-util';
 
 const te = new TextEncoder();
@@ -30,27 +31,11 @@ async function rejectsWith(code: VfsErrorCode, p: Promise<unknown> | (() => unkn
 }
 
 // ---------- Rust WASM search engine, through the worker ----------
-const worker = new Worker(new URL('./tools.worker.js', import.meta.url), { type: 'module' });
-let nextId = 1;
-const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
-worker.onmessage = (e: MessageEvent) => {
-  const d = e.data as { id: number; ok: boolean; result?: unknown; error?: string };
-  const p = pending.get(d.id);
-  pending.delete(d.id);
-  if (p) d.ok ? p.resolve(d.result) : p.reject(new Error(d.error));
-};
-const rustSearch: SearchEngine = {
-  grep: (input) =>
-    new Promise((resolve, reject) => {
-      const id = nextId++;
-      pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
-      worker.postMessage({ id, op: 'grep', payload: input });
-    }),
-};
+const rustSearch = new WasmTools();
 
 // ---------- test plumbing ----------
 interface Env {
-  kind: 'memory' | 'opfs';
+  kind: 'memory' | 'opfs' | 'idb';
   make(): Promise<{ store: Store; cleanup: () => Promise<void> }>;
 }
 const envs: Env[] = [
@@ -59,6 +44,13 @@ const envs: Env[] = [
     kind: 'opfs',
     make: async () => {
       const s = await OpfsStore.open('vfs-test-' + crypto.randomUUID());
+      return { store: s, cleanup: () => s.destroy() };
+    },
+  },
+  {
+    kind: 'idb',
+    make: async () => {
+      const s = await IdbStore.open('test-' + crypto.randomUUID());
       return { store: s, cleanup: () => s.destroy() };
     },
   },
@@ -269,6 +261,44 @@ test('ws: storage estimate is reported', async () => {
 }, 'opfs');
 
 // ---------- dispatcher ----------
+test('tools: workspace scope applies to list, read, search and both move paths', async (_env, ctx) => {
+  const ws = await openWs(ctx);
+  await ws.commit([
+    { type: 'put', path: 'src/main.txt', bytes: bytes('scope marker') },
+    { type: 'put', path: 'private/sample.txt', bytes: bytes('scope marker') },
+  ]);
+  const approvals = new ApprovalStore();
+  const dispatcher = new ToolDispatcher(ws, approvals, rustSearch, (path) => !/^private(?:\/|$)/.test(path));
+  const list = await dispatcher.dispatch({ name: 'read_dir', args: {} });
+  assert(list.status === 'ok', 'list succeeded');
+  assert(!JSON.stringify(list.output).includes('private'), 'denied entries are omitted');
+  const read = await dispatcher.dispatch({ name: 'read_file', args: { path: 'private/sample.txt' } });
+  assert(read.status === 'error' && read.code === 'ACCESS_DENIED', 'direct read is denied');
+  const search = await dispatcher.dispatch({ name: 'search_text', args: { pattern: 'scope marker' } });
+  assert(search.status === 'ok' && !JSON.stringify(search.output).includes('private'), 'search omits denied files');
+  for (const args of [
+    { from: 'src/main.txt', to: 'private/main.txt' },
+    { from: 'private/sample.txt', to: 'src/sample.txt' },
+  ]) {
+    const move = await dispatcher.dispatch({ name: 'move_file', args });
+    assert(move.status === 'error' && move.code === 'ACCESS_DENIED', 'each move path is checked');
+  }
+  eq(approvals.pending().length, 0, 'denied paths never create an approval');
+});
+
+test('ws: aborted commit never publishes a revision', async (_env, ctx) => {
+  const ws = await openWs(ctx);
+  const original = ws.revision;
+  const controller = new AbortController();
+  const pending = ws.commit([{ type: 'put', path: 'sample.txt', bytes: bytes('cancelled') }], { signal: controller.signal });
+  controller.abort();
+  const rejected = await pending.then(() => false, (error) => error === controller.signal.reason);
+  assert(rejected, 'commit reported cancellation');
+  await ws.refresh();
+  eq(ws.revision, original, 'cancelled revision was not stored');
+  eq(ws.stat('sample.txt'), null, 'cancelled file was not stored');
+});
+
 async function setupDispatcher(ctx: { store: Store; wsId: string }, clock = { t: 1_000_000 }) {
   const ws = await openWs(ctx);
   await ws.commit([
@@ -381,6 +411,129 @@ test('tools: move and delete go through approval too', async (_e, ctx) => {
   eq(approvals.pending().length, 0, 'no approval request was created for the invalid call');
 });
 
+test('tools: patch approval binds the complete ordered edit, move and deletion', async (_e, ctx) => {
+  const { d, ws, approvals } = await setupDispatcher(ctx);
+  const before = stateOf(ws);
+  const baseRevision = ws.revision;
+  const content = 'export const answer = 44;\n';
+  const operations: FileOperation[] = [
+    { type: 'put', path: './src/a.js', content },
+    { type: 'move', from: 'notes.md', to: 'docs/notes.md' },
+    { type: 'delete', path: 'img.bin' },
+  ];
+  const call = { name: 'propose_patch', args: { operations } };
+  assert(d.isMutating(call.name), 'patch goes through the host mutation policy');
+  const proposal = await d.dispatch(call);
+  assert(proposal.status === 'approval_required', 'patch requires approval');
+  eq(proposal.operations[0], { type: 'put', path: 'src/a.js', content }, 'review uses normalized paths');
+  eq(approvals.pending().length, 1, 'one approval represents the entire patch');
+  eq(stateOf(ws), before, 'proposal does not write');
+  const host = { approvalId: proposal.request.id };
+  const pending = await d.dispatch(call, host);
+  assert(pending.status === 'denied' && pending.code === 'NOT_GRANTED', 'pending patch cannot write');
+  assert(approvals.grant(host.approvalId), 'the host grants the exact patch');
+
+  for (const altered of [operations.slice(0, 2), [...operations].reverse(), [
+    { type: 'put', path: 'src/a.js', content: 'different' }, ...operations.slice(1),
+  ]]) {
+    const result = await d.dispatch({ name: call.name, args: { operations: altered } }, host);
+    assert(result.status === 'denied' && result.code === 'ARGS_CHANGED', 'a different patch cannot use the grant');
+    eq(stateOf(ws), before, 'changed patch does not write');
+  }
+  assert((await d.dispatch(call, host)).status === 'ok', 'the approved patch commits');
+  const reopened = await openWs(ctx);
+  eq(reopened.revision, baseRevision + 1, 'one revision for the complete patch');
+  eq((await reopened.readText('src/a.js')).text, content, 'edited file persisted');
+  eq((await reopened.readText('docs/notes.md')).text, 'todo: refactor\nTODO: tests\n', 'moved bytes persisted');
+  eq(reopened.stat('notes.md'), null, 'original moved path removed');
+  eq(reopened.stat('img.bin'), null, 'deleted file removed');
+  const replay = await d.dispatch(call, host);
+  assert(replay.status === 'denied' && replay.code === 'USED', 'a patch grant is single-use');
+});
+
+test('tools: batch preflight rejects invalid, overlapping and out-of-scope operations', async (_e, ctx) => {
+  const { ws, approvals } = await setupDispatcher(ctx);
+  const d = new ToolDispatcher(ws, approvals, rustSearch, (path) => !path.startsWith('private/'));
+  const before = stateOf(ws);
+  const edit = { type: 'put', path: 'src/a.js', content: 'replacement' };
+  const cases: [unknown[], string][] = [
+    [[], 'INVALID_ARGS'],
+    [[edit, { type: 'delete', path: './SRC//a.js' }], 'INVALID_ARGS'],
+    [[edit, { type: 'put', path: 'src/a.js/child', content: '' }], 'INVALID_ARGS'],
+    [[{ type: 'move', from: 'src/a.js', to: 'notes.md' }, { type: 'delete', path: 'notes.md' }], 'INVALID_ARGS'],
+    [[edit, { type: 'put', path: 'new.txt', content: '', approvalId: 'forged' }], 'INVALID_ARGS'],
+    [[edit, { type: 'delete', path: '../outside' }], 'INVALID_PATH'],
+    [[edit, { type: 'move', from: 'notes.md', to: 'private/notes.md' }], 'ACCESS_DENIED'],
+    [[{ ...edit, content: 'é'.repeat(PATCH_LIMITS.fileBytes / 2 + 1) }], 'LIMIT_EXCEEDED'],
+    [Array.from({ length: 5 }, (_, i) => ({ ...edit, path: `large-${i}`, content: 'x'.repeat(PATCH_LIMITS.fileBytes) })), 'LIMIT_EXCEEDED'],
+    [Array.from({ length: PATCH_LIMITS.operations + 1 }, (_, i) => ({ ...edit, path: `file-${i}` })), 'INVALID_ARGS'],
+  ];
+  for (const [operations, code] of cases) {
+    const result = await d.dispatch({ name: 'propose_patch', args: { operations } });
+    assert(result.status === 'error' && result.code === code, `patch rejected with ${code}`);
+  }
+  eq(approvals.pending().length, 0, 'invalid patch does not create an approval');
+  eq(stateOf(ws), before, 'invalid patch does not write');
+});
+
+test('tools: approved patch failure leaves every file at the old revision', async (_e, ctx) => {
+  const ws = await openWs(ctx, { maxFiles: 2 });
+  await ws.writeFile('existing.txt', bytes('original'));
+  const approvals = new ApprovalStore();
+  const d = new ToolDispatcher(ws, approvals, rustSearch);
+  const before = stateOf(ws);
+  const call = {
+    name: 'propose_patch',
+    args: { operations: [
+      { type: 'put', path: 'existing.txt', content: 'changed' },
+      { type: 'put', path: 'new.txt', content: 'new' },
+      { type: 'put', path: 'over-limit.txt', content: 'exceeds the total file count' },
+    ] },
+  };
+  const proposal = await d.dispatch(call);
+  assert(proposal.status === 'approval_required', 'patch is proposed');
+  const host = { approvalId: proposal.request.id };
+  approvals.grant(host.approvalId);
+  const result = await d.dispatch(call, host);
+  assert(result.status === 'error' && result.code === 'LIMIT_EXCEEDED', 'workspace cap rejects the whole patch');
+  const reopened = await openWs(ctx);
+  eq(stateOf(reopened), before, 'no partial manifest or revision can be reopened');
+  eq((await reopened.readText('existing.txt')).text, 'original', 'earlier operation did not replace bytes');
+  const replay = await d.dispatch(call, host);
+  assert(replay.status === 'denied' && replay.code === 'USED', 'failed commit spends the grant');
+});
+
+// ---------- compatibility fallbacks ----------
+test('compat: capability probes report this browser honestly', async () => {
+  eq(typeof opfsWritesSupported(), 'boolean', 'opfs probe is boolean');
+  eq(await supportsDeflateRaw(), true, 'Chrome supports deflate-raw');
+}, 'memory');
+
+test('compat: openBestStore uses OPFS here, and IndexedDB when forced (the Safari < 26 path)', async () => {
+  const name = 'best-' + crypto.randomUUID();
+  const best = await openBestStore(name);
+  eq(best.kind, opfsWritesSupported() ? 'opfs' : 'idb', 'auto choice follows the probe');
+  await best.store.destroy();
+  const forced = await openBestStore(name, { forceIdb: true });
+  eq(forced.kind, 'idb', 'forced fallback');
+  assert(typeof forced.reason === 'string' && forced.reason.length > 0, 'reason reported, not silent');
+  const ws = await Workspace.open(forced.store, { workspaceId: 'w' });
+  await ws.writeFile('a.txt', bytes('through IndexedDB'));
+  const again = await Workspace.open(forced.store, { workspaceId: 'w' });
+  eq((await again.readText('a.txt')).text, 'through IndexedDB', 'persisted through the fallback');
+  await forced.store.destroy();
+}, 'memory');
+
+test('compat: persistence request and quota levels', async () => {
+  const p = await requestPersistence();
+  assert(p === 'granted' || p === 'denied' || p === 'unsupported', 'persist result is one of three honest states');
+  eq(quotaStatus(null).level, 'unknown', 'no estimate');
+  eq(quotaStatus({ usage: 10, quota: 100 }).level, 'ok', 'ok');
+  eq(quotaStatus({ usage: 80, quota: 100 }).level, 'warn', 'warn at 80%');
+  eq(quotaStatus({ usage: 96, quota: 100 }).level, 'critical', 'critical at 95%');
+  eq(quotaStatus({ usage: 5 }).level, 'unknown', 'missing quota');
+}, 'memory');
+
 // ---------- zip import / export ----------
 const stateOf = (ws: Workspace) => JSON.stringify({ rev: ws.revision, files: ws.allPaths().map((p) => [p, (ws.stat(p) as { hash: string }).hash]) });
 
@@ -431,6 +584,9 @@ test('zip: export exclusions are honoured and recorded', async (env, ctx) => {
   assert(names.includes(MANIFEST_NAME) && names.includes('src/a.js'), 'manifest and normal files present');
   const manifest = JSON.parse(td.decode((await readZip(zip)).find((e) => e.path === MANIFEST_NAME)!.bytes)) as { excluded: string[] };
   eq(manifest.excluded.sort(), ['.env', 'secrets/key.txt'], 'exclusions recorded');
+  const plan = await planImport(zip);
+  eq(plan.excluded, ['.env', 'secrets/key.txt'], 'declared exclusions are available before restore');
+  eq(plan.files.map((f) => f.path).sort(), names.filter((name) => name !== MANIFEST_NAME).sort(), 'preview paths come from archive entries');
   const other = await env.make();
   try {
     const dst = await Workspace.open(other.store, { workspaceId: 'ws-' + crypto.randomUUID() });
@@ -522,17 +678,54 @@ test('zip: an archive whose manifest does not match its files is rejected', asyn
   const ws = await seededWorkspace({ store: new MemoryStore(), wsId: 'ws-' + crypto.randomUUID() });
   const before = stateOf(ws);
   const tampered = content.map((f) => (f.path === 'src/a.js' ? { ...f, bytes: bytes('export const a = "evil";\n') } : f));
+  const duplicate = JSON.parse(new TextDecoder().decode(manifest.bytes));
+  duplicate.files[1] = duplicate.files[0];
   const problems: string[] = [];
   const attempts: [string, { path: string; bytes: Uint8Array }[]][] = [
     ['modified file', [...tampered, manifest]],
     ['extra file', [...content, { path: 'injected.js', bytes: bytes('x') }, manifest]],
     ['missing file', [...content.slice(1), manifest]],
+    ['duplicate manifest record', [...content, { ...manifest, bytes: bytes(JSON.stringify(duplicate)) }]],
   ];
   for (const [name, list] of attempts) {
     try { await importZip(ws, await raw(list)); problems.push(`${name}: accepted`); } catch (e) { if (!(e instanceof VfsError && e.code === 'INVALID_ARCHIVE')) problems.push(`${name}: wrong error ${String(e)}`); }
   }
   eq(problems, [], 'manifest tamper detection');
   eq(stateOf(ws), before, 'workspace untouched');
+});
+
+test('zip: ordinary filenames are preserved as manifest keys', async (_e, ctx) => {
+  const ws = await openWs(ctx);
+  const repetitive = new Uint8Array(1024 * 1024 + 1);
+  await ws.commit([
+    { type: 'put', path: 'constructor', bytes: bytes('ordinary file') },
+    { type: 'put', path: 'repeated.bin', bytes: repetitive },
+  ]);
+  const archive = await exportZip(ws);
+  const other = await Workspace.open(new MemoryStore(), { workspaceId: crypto.randomUUID() });
+  const imported = await importZip(other, archive);
+  assert(imported.verified, 'archive manifest verifies');
+  eq(other.allPaths(), ['constructor', 'repeated.bin'], 'filename and highly compressible file survive restore');
+  eq((await other.readText('constructor')).text, 'ordinary file', 'bytes survive restore');
+});
+
+test('zip: restore preview distinguishes unavailable and empty exclusion metadata', async (_e, ctx) => {
+  const plain = await planImport(await writeZip([{ path: 'plain.txt', bytes: bytes('plain') }]));
+  eq([plain.verified, plain.excluded], [false, null], 'plain ZIP has no exclusion metadata');
+  eq(plain.files.map(({ path, bytes }) => [path, bytes.byteLength]), [['plain.txt', 5]], 'plain ZIP exposes file sizes');
+
+  const src = await seededWorkspace(ctx);
+  const empty = await planImport(await exportZip(src));
+  eq([empty.verified, empty.excluded], [true, []], 'workspace explicitly declares an empty exclusion list');
+  const files = await readZip(await exportZip(src));
+  const entries = files.map((file) => {
+    if (file.path !== MANIFEST_NAME) return file;
+    const manifest = JSON.parse(td.decode(file.bytes));
+    manifest.excluded = [7];
+    return { ...file, bytes: bytes(JSON.stringify(manifest)) };
+  });
+  const malformed = await planImport(await writeZip(entries));
+  eq([malformed.verified, malformed.excluded], [true, null], 'invalid optional metadata is unavailable without affecting file verification');
 });
 
 test('zip: a case collision with existing files fails the whole import atomically', async (_e, ctx) => {

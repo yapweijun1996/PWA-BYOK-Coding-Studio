@@ -12,5 +12,5 @@
     "noUncheckedIndexedAccess": true,
     "types": []
   },
-  "include": ["src/vfs/**/*.ts", "src/tools/**/*.ts", "src/vfs-test.ts", "src/multitab.ts"]
+  "include": ["src/vfs/**/*.ts", "src/tools/**/*.ts", "src/agent-workspace.ts", "src/workspace-files.ts", "src/vfs-test.ts", "src/multitab.ts"]
 }

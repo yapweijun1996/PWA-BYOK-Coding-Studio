@@ -1,20 +1,17 @@
 // S1 feasibility spike: does pi-agent-core run in a browser and complete a tool-call loop?
 import { Agent } from '@earendil-works/pi-agent-core';
-import { createModels, createProvider } from '@earendil-works/pi-ai';
-import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
+import { createModels } from '@earendil-works/pi-ai';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { anthropicProvider } from '@earendil-works/pi-ai/providers/anthropic';
 import { googleProvider } from '@earendil-works/pi-ai/providers/google';
 import { openrouterProvider } from '@earendil-works/pi-ai/providers/openrouter';
 import { obj, str } from '@earendil-works/pi-schema';
+import { mockModel } from './tools/mock-model';
 
 const DEFAULT_MODEL = {
   openai: 'gpt-6-luna', anthropic: 'claude-haiku-5-5', google: 'gemini-3.1-flash-lite', openrouter: 'openai/gpt-6-luna',
 };
 const FACTORY = { openai: openaiProvider, anthropic: anthropicProvider, google: googleProvider, openrouter: openrouterProvider };
-const STRIP = Object.fromEntries(
-  ['retry-count', 'lang', 'package-version', 'os', 'arch', 'runtime', 'runtime-version', 'timeout', 'helper-method'].map((h) => ['x-stainless-' + h, null]),
-);
 
 function makeVfs() {
   const files = new Map([['src/a.js', 'export function secretFunctionName() { return 42; }\n']]);
@@ -45,20 +42,11 @@ function makeTools(vfs) {
 }
 
 async function buildModel(provider, key, modelId) {
-  const models = createModels();
   if (provider === 'mock') {
     const base = new URLSearchParams(location.search).get('base') || 'http://127.0.0.1:1234/v1';
-    const m = {
-      id: 'mock-model', name: 'mock', api: 'openai-completions', provider: 'mock', baseUrl: base,
-      reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: 8000, maxTokens: 1000, compat: { supportsDeveloperRole: false, supportsReasoningEffort: false },
-    };
-    models.setProvider(createProvider({
-      id: 'mock', name: 'mock', baseUrl: base,
-      auth: { apiKey: { name: 'mock', resolve: async () => ({ auth: {} }) } }, models: [m], api: openAICompletionsApi(),
-    }));
-    return { models, model: models.getModel('mock', 'mock-model'), opts: { apiKey: 'x', headers: STRIP } };
+    return mockModel(base);
   }
+  const models = createModels();
   models.setProvider(FACTORY[provider]());
   const id = modelId || DEFAULT_MODEL[provider];
   const model = models.getModel(provider, id) || { ...models.getModels(provider)[0], id, name: id };
@@ -111,6 +99,7 @@ async function main() {
   const out = document.getElementById('result');
   const sum = document.getElementById('summary');
   out.textContent = 'running...';
+  document.title = 'S1 running';
   try {
     const r = await runAll();
     out.textContent = JSON.stringify(r, null, 2);

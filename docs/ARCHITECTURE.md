@@ -41,7 +41,7 @@ packages/            pi-browser, workspace (VFS), policy, browser-tools, preview
 crates/              studio-core (pure logic), studio-wasm (wasm-bindgen facade), studio-contract (serde types)
 tests/               fixtures, e2e, security
 ```
-Current state: single crate `crates/studio-core` (grep + line diff, compiled to WASM and verified), TypeScript VFS and tools in `src/vfs` and `src/tools` (strict `tsc`), plus spike and test pages in the repo root (`index`, `s1`, `wasm`, `bench`, `vfs-test`, `multitab`).
+The repository has one Rust crate for grep and line diff, a TypeScript VFS and dispatcher, and standalone browser pages for feasibility checks, tests, and the OPFS agent demo.
 
 ## 5. Evidence status
 
@@ -50,16 +50,40 @@ Current state: single crate `crates/studio-core` (grep + line diff, compiled to 
 | pi-ai bundles for the browser (Vite) | VERIFIED | build passes, lazy provider chunks |
 | Text streaming direct from browser: OpenAI, OpenRouter, Google, Anthropic, self-hosted OpenAI-compatible | VERIFIED (text only) | owner screenshots, "pong" replies. Not tool calling, not a release gate. |
 | pi-agent-core in a real browser: tool-call loop + policy hook | VERIFIED against a scripted mock only | headless Chrome, 9/9 checks (`s1.html`, `scripts/mock-llm.mjs`) |
-| Tool calling with real providers | UNVERIFIED | run `s1.html` with a key |
-| PWA shell: manifest, icons, precache service worker | BUILT; install and offline UNVERIFIED | |
+| Single-file agent review and OPFS commit | VERIFIED against a scripted mock only | `scripts/headless-agent.mjs` exercises the review UI, stop/reject, create/edit/delete/move, persisted content, duplicate approval clicks, and stale approval after another tab commits |
+| Multi-file patch review and OPFS commit | VERIFIED against a scripted mock only | `scripts/headless-agent.mjs` checks the grouped diff, reject/stop, stale approval from a second tab, and both files reopening at one new revision. VFS tests check operation order and content binding, invalid paths, replay, and atomic failure at the workspace file limit. |
+| OpenAI tool calling in Chrome | VERIFIED for S1 | Production build, `gpt-4.1-mini`, 8/8 S1 checks. OpenAI received the synthetic read result and attempted a delete. The local hook blocked the delete and the fixture file remained present. |
+| OpenAI patch review and OPFS commit | VERIFIED in headless Chrome | Production build, `gpt-4.1-mini`. The model proposed changes to two fixture files. The files remained at revision 1 while the diff awaited approval. Approval published revision 2, and a reopened tab read both files from OPFS. |
+| Tool calling and OPFS changes with other providers | UNVERIFIED | The workspace demo offers the local mock and OpenAI. |
+| PWA shell: manifest, icons, precache service worker | VERIFIED in headless Chrome | Production manifest and icons verified. The service worker controls the page and serves the shell on normal offline navigation and reload. The reloaded key field is empty. Standalone installation remains pending. |
 | Rust WASM compile, Worker call, parity with JS | VERIFIED | `wasm.html` 8/8, `bench.html` parity true; 14 native tests |
-| VFS on OPFS: content-addressed blobs, atomic manifest commit, CAS conflicts, limits, snapshots, crash recovery, tamper detection (`src/vfs`) | VERIFIED in real Chrome | `vfs-test.html`: 58/58 on memory store and real OPFS; mutation-tested (deliberately broken checks are caught) |
+| VFS on OPFS: content-addressed blobs, atomic manifest commit, CAS conflicts, limits, snapshots, crash recovery, tamper detection (`src/vfs`) | VERIFIED in real Chrome | `vfs-test.html` passed 88 checks across memory and OPFS, including tool path scope, cancelled commits, patch approval, and ZIP round trips |
 | Tool dispatcher with one-time, argument- and revision-bound approvals; strict args; Rust regex search through the Worker (`src/tools`) | VERIFIED in real Chrome | same suite |
 | ZIP import/export (`src/vfs/zip.ts`): atomic, zip-slip / symlink / encrypted / ZIP64 / CRC / zip-bomb / lying-header rejection, SHA-256 manifest verify, export exclusions | VERIFIED in real Chrome | `vfs-test.html` 25 hostile-archive cases, workspace untouched on every failure; mutation-tested |
+| Read-only file viewer and ZIP recovery from the workspace page | VERIFIED in headless Chrome | Production build filters the file picker by name and the verified ZIP preview by path. Tests cover full export and restore with filters active, truncated archive rejection, and reopening the isolated restore. |
 | Two real tabs writing one OPFS workspace (`multitab.html`, `scripts/headless-multi.mjs`) | VERIFIED in real Chrome | 2 x 100 concurrent commits: 200/200 kept with Web Locks; with locks disabled 52 commits lost (negative control) |
 | IndexedDB fallback, quota eviction, editor UI, preview isolation, local Git, optional WebContainer | NOT STARTED | |
 
-### 5.1 Measured value of Rust WASM (headless Chrome, one machine, medians of 3; run-to-run noise about 40%, ordering stable)
+### 5.1 Run the agent review demo
+
+Start the loopback mock and Vite in separate terminals.
+
+```powershell
+node scripts/mock-llm.mjs
+npx vite --host 127.0.0.1 --port 4178 --strictPort
+```
+
+Open `http://127.0.0.1:4178/agent-workspace.html` and choose a demo task. **Change the answer and update the note** opens a grouped review for `src/a.js` and `src/note.txt`. The page uses separate OPFS demo workspaces for the local mock and OpenAI on the current browser origin. It requires Web Locks. Files and revisions persist across visits. Pending approvals belong to the current run.
+
+The `propose_patch` tool accepts up to 16 independent put, delete, or move operations. The dispatcher normalizes paths, checks scope, and rejects duplicates, case collisions within the patch, and ancestor/descendant overlaps. One approval binds the tool and ordered operations to their workspace and base revision. The review shows the per-file changes and accepts or rejects the entire group. Input is limited to UTF-8 text, up to 256,000 bytes per file side and 1,024,000 bytes across the preview. A pending review never holds the workspace lock. The dispatcher rechecks the approval and revision, then calls `Workspace.commit` once. Commit validates the full operation list and publishes one manifest under Web Locks.
+
+For OpenAI, choose **OpenAI (gpt-4.1-mini)** and enter a key in the password field. OpenAI receives the chosen task and tool output from its demo workspace. The key stays in tab memory and clears when changing providers or reopening the page.
+
+The **Workspace files** panel previews local text and exports the selected workspace. **Restore ZIP** verifies the archive and displays its files, byte sizes, and declared exclusions before offering to restore it to a new, local workspace. Restored workspaces can be reopened in the file viewer. See the [OPFS inspection and backup guide](OPFS-GUIDE.md) for the workflow and Console examples.
+
+Run `node scripts/headless-agent.mjs` to test the mock in an isolated Chrome profile. Use `node scripts/headless-agent.mjs --openai http://127.0.0.1:4185/agent-workspace.html` to test the OpenAI flow against a trusted Vite preview server on port 4185. The opt-in OpenAI test reads `OPENAI_API_KEY` from the ignored local `.env` file and inserts it into the password field. It verifies the two changes against fresh fixture files before approving. Selective per-file or per-hunk acceptance is pending.
+
+### 5.2 Measured value of Rust WASM (headless Chrome, one machine, medians of 3; run-to-run noise about 40%, ordering stable)
 
 | Operation | JS | Rust WASM (in a Worker) | Decision |
 |---|---|---|---|
@@ -90,10 +114,10 @@ Code-execution sandbox (WebContainer / QuickJS / none for P0); OPFS + IndexedDB 
 | Gate | Topic | Status |
 |---|---|---|
 | S0 | Static hosting, offline shell, no backend traffic | partial (shell built, not verified) |
-| S1 | Pi browser bundle and agent-core loop | mock PASS; real providers pending |
+| S1 | Pi browser bundle and agent-core loop | mock and OpenAI PASS; remaining providers pending |
 | S2 | Provider matrix with tool calls | pending |
 | S3 | LM Studio real local endpoint | text path PASS on a remote self-hosted server; local-network policy untested |
-| S4 | Rust WASM vs JS parity | diff + grep parity PASS; benchmarked (section 5.1); mobile and memory not tested |
+| S4 | Rust WASM vs JS parity | diff + grep parity PASS; benchmarked (section 5.2); mobile and memory not tested |
 | S5 | Storage: OPFS/IDB, crash journal, quota, ZIP, multi-tab | OPFS, crash recovery, limits, ZIP, real two-tab locking PASS; IDB fallback and eviction not done |
 | S6 to S9 | Preview isolation, WebContainer, Git, release hardening | not started |
 
@@ -118,7 +142,7 @@ The design document was written independently of the code. What the implemented 
 
 | UI/UX requirement | Backing implementation | Gap |
 |---|---|---|
-| Review before change; approval bound to patch fingerprint and base revision (5.4, UX-06) | `ApprovalStore`: argsHash + workspace + revision + one-time + expiry; stale revision denied | Approval covers one call. A multi-file patch needs a batch approval (one hash over the whole op list), then one atomic `commit`. |
+| Review before change; approval bound to patch fingerprint and base revision (5.4, UX-06) | `ApprovalStore` binds the ordered patch to its workspace and revision with a single-use grant and expiry. The dispatcher submits it in one atomic commit. | Selective acceptance of files or hunks and persisted review state are pending. |
 | Stale base revision blocks apply, no overwrite (6) | `CONFLICT` via `baseRevision` / `expectHash`; `STALE_REVISION` | Conflict compare view (current/base/proposed) is UI work. |
 | Failed import leaves project unchanged; import preview with count/size/invalid paths (5.1) | `planImport` validates everything first; `importZip` is one atomic commit | Preview screen uses `planImport`'s result; it does not return per-entry rejections yet (it throws on the first problem). |
 | Storage near quota: warn, export, no default deletion (6) | `storageEstimate()` exists | No threshold logic or UI; no `persist()` call yet. |

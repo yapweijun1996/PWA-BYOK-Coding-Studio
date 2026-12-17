@@ -52,6 +52,8 @@ export interface DirEntry {
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 const blobKey = (hash: string) => `blob/${hash.slice(0, 2)}/${hash}`;
+const copyFiles = (files?: Record<string, FileEntry>): Record<string, FileEntry> =>
+  Object.assign(Object.create(null) as Record<string, FileEntry>, files);
 const snapKey = (rev: number) => `snap/${String(rev).padStart(10, '0')}`;
 
 /**
@@ -90,7 +92,7 @@ export class Workspace {
     const run = async () => {
       let manifest = await Workspace.loadManifest(store);
       if (!manifest) {
-        manifest = { schema: 1, workspaceId: opts.workspaceId, revision: 0, files: {} };
+        manifest = { schema: 1, workspaceId: opts.workspaceId, revision: 0, files: copyFiles() };
         await store.put('manifest', enc.encode(JSON.stringify(manifest)));
       }
       const blobs = new Set(await store.list('blob/'));
@@ -117,7 +119,8 @@ export class Workspace {
     if (!raw) return null;
     try {
       const m = JSON.parse(dec.decode(raw)) as Manifest;
-      if (m.schema !== 1 || typeof m.revision !== 'number' || typeof m.files !== 'object') throw new Error('bad shape');
+      if (m.schema !== 1 || typeof m.revision !== 'number' || !m.files || typeof m.files !== 'object' || Array.isArray(m.files)) throw new Error('bad shape');
+      m.files = copyFiles(m.files);
       return m;
     } catch (e) {
       // Never overwrite a manifest we cannot parse: that would destroy the user's project.
@@ -222,13 +225,14 @@ export class Workspace {
    * Apply a batch of operations atomically. Either every operation lands in one new revision or none does.
    * baseRevision: if given and not the current revision, fails with CONFLICT (stale editor or stale agent).
    */
-  commit(ops: Op[], opts: { baseRevision?: number } = {}): Promise<CommitResult> {
+  commit(ops: Op[], opts: { baseRevision?: number; signal?: AbortSignal } = {}): Promise<CommitResult> {
     return this.exclusive(async () => {
+      opts.signal?.throwIfAborted();
       await this.refresh(); // another tab may have advanced the manifest while we waited for the lock
       if (opts.baseRevision !== undefined && opts.baseRevision !== this.manifest.revision) {
         throw new VfsError('CONFLICT', `workspace is at revision ${this.manifest.revision}, caller expected ${opts.baseRevision}`);
       }
-      const files: Record<string, FileEntry> = { ...this.manifest.files };
+      const files = copyFiles(this.manifest.files);
       const changes = new Map<string, Change>();
       const newBlobs = new Map<string, Uint8Array>();
       const now = Date.now();
@@ -284,6 +288,7 @@ export class Workspace {
         this.blobs.add(blobKey(hash));
       }
       // Step 2: the commit point. Atomic replace of the manifest.
+      opts.signal?.throwIfAborted();
       const next: Manifest = { ...this.manifest, revision: this.manifest.revision + 1, files };
       await this.store.put('manifest', enc.encode(JSON.stringify(next)));
       this.manifest = next;
@@ -333,13 +338,14 @@ export class Workspace {
       if (!raw) throw new VfsError('NOT_FOUND', `no snapshot at revision ${snapshotRevision}`);
       const snap = JSON.parse(dec.decode(raw)) as SnapshotRecord;
       const changes: Change[] = [];
-      const paths = new Set([...Object.keys(this.manifest.files), ...Object.keys(snap.files)]);
+      const files = copyFiles(snap.files);
+      const paths = new Set([...Object.keys(this.manifest.files), ...Object.keys(files)]);
       for (const p of paths) {
         const before = this.manifest.files[p]?.hash ?? null;
-        const after = snap.files[p]?.hash ?? null;
+        const after = files[p]?.hash ?? null;
         if (before !== after) changes.push({ path: p, before, after });
       }
-      const next: Manifest = { ...this.manifest, revision: this.manifest.revision + 1, files: { ...snap.files } };
+      const next: Manifest = { ...this.manifest, revision: this.manifest.revision + 1, files };
       await this.store.put('manifest', enc.encode(JSON.stringify(next)));
       this.manifest = next;
       return { revision: next.revision, changes };
@@ -372,4 +378,19 @@ export async function storageEstimate(): Promise<{ usage?: number; quota?: numbe
   if (e.usage !== undefined) out.usage = e.usage;
   if (e.quota !== undefined) out.quota = e.quota;
   return out;
+}
+
+/** Ask the browser not to evict this origin's storage. Not a guarantee; iOS behaviour is unconfirmed, so report the result honestly. */
+export async function requestPersistence(): Promise<'granted' | 'denied' | 'unsupported'> {
+  if (typeof navigator === 'undefined' || !navigator.storage?.persist) return 'unsupported';
+  if (navigator.storage.persisted && (await navigator.storage.persisted())) return 'granted';
+  return (await navigator.storage.persist()) ? 'granted' : 'denied';
+}
+
+export type QuotaLevel = 'ok' | 'warn' | 'critical' | 'unknown';
+/** Turn a storage estimate into a UI-ready level (UI/UX design section 6: warn before data loss, never delete by default). */
+export function quotaStatus(est: { usage?: number; quota?: number } | null, warnAt = 0.8, criticalAt = 0.95): { level: QuotaLevel; fraction: number | null } {
+  if (!est || !est.quota || est.usage === undefined) return { level: 'unknown', fraction: null };
+  const fraction = est.usage / est.quota;
+  return { level: fraction >= criticalAt ? 'critical' : fraction >= warnAt ? 'warn' : 'ok', fraction };
 }
