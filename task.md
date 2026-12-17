@@ -47,7 +47,7 @@ Phase 0 about 42%, Phase 1 about 40%. All evidence below is headless Chrome only
 The [design and acceptance examples](docs/WEB-DEVELOPMENT-STUDIO.md#7-delivery-and-acceptance) describe a proposed sequence. These milestones do not change the verified phase estimates. Start with M1 and the S6 isolation tests before enabling project scripts.
 
 - [x] **M1 · P0** Render saved and ZIP-restored HTML, local CSS and raster images. Chrome verifies offline reopen, viewport widths, Stop, revision readback, draft isolation and external request denial.
-- [ ] **M2 · P0** Test S6 isolation and teardown per browser and hosting configuration. Enable local JavaScript and bounded diagnostics only where the checks pass. Keep the inert fallback elsewhere.
+- [ ] **M2 · P0** PARTIAL. S6 isolation suite passes 36/36 in headless Chrome 159 on Windows (`npm run test:s6`, `s6-isolation.html`). Covers parent and storage access, network and navigation canary, bridge forgery, flood, Stop, and a hung script. It needs a parent CSP `frame-src about:`; without it self-navigation, meta refresh and link clicks reached the canary. Still TODO: apply that CSP to the Studio page, enable scripts behind the gate, counter and failing-script revision cases, Firefox. Keep the inert fallback elsewhere.
 - [ ] **M3 · P0 discovery** Evaluate TypeScript, React and Vue fixtures. Record render results, unsupported features, latency, memory and offline behavior.
 - [ ] **M4 · P1** Map a selected element to source. Test shared styles, ambiguous matches, scoped AI review, rejection and stale approval with the Pomelo example.
 - [ ] **M5 · P1** Evaluate authorized repository import and remote Git operations. Verify separate commit and push actions and recovery from a failed push.
