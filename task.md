@@ -12,7 +12,7 @@ Phase 0 about 42%, Phase 1 about 40%. All evidence below is headless Chrome only
 - [x] OpenAI in the production build on Chrome: live model list, streamed text, S1 read and blocked delete (8/8) with `gpt-4.1-mini`
 - [x] OpenAI in the production workspace demo on Chrome: two-file diff, explicit approval, one OPFS revision, and both files read back after reopening
 - [x] Rust WASM in a Web Worker: grep + line diff, JS parity, benchmarks (hash stays in JS) — `wasm.html`, `bench.html`
-- [x] PWA shell verified in headless Chrome: standalone manifest, icons, active service worker, offline navigation and normal reload
+- [x] PWA workspace shell verified in headless Chrome: standalone manifest targets the studio, the service worker controls the workspace, and an offline reload reopens the saved OPFS revision.
 - [x] VFS on OPFS: content-addressed blobs, atomic manifest commit, CAS conflicts, limits, snapshots, crash recovery, tamper detection — `vfs-test.html`
 - [x] Tool dispatcher: strict args, one-time approvals bound to args + workspace + revision + expiry
 - [x] Single-file agent review and OPFS commit with a mock in Chrome — `agent-workspace.html`, `scripts/headless-agent.mjs`
@@ -20,15 +20,27 @@ Phase 0 about 42%, Phase 1 about 40%. All evidence below is headless Chrome only
 - [x] ZIP import/export: atomic, 25 hostile-archive cases rejected, SHA-256 manifest
 - [x] Production workspace file viewer and ZIP download, verification, file and exclusion preview, and isolated restore in Chrome — `agent-workspace.html`, `docs/OPFS-GUIDE.md`
 - [x] File-name filtering and archive path filtering in Chrome, with full export and restore under active filters
+- [x] ZIP preview sorts by path or byte size in either direction while preserving the verified restore plan
+- [x] Workspace text files unlock for local editing and save with revision and hash checks. Chrome verifies durable saves, cancelled drafts, edit conflicts, and UTF-8 BOM and newline preservation.
+- [x] Ctrl+S and Command+S save from the focused, unlocked editor through the shared save action. Chrome verifies writes and stale-draft handling with keyboard input.
+- [x] File editor line numbers follow scrolling. Live WASM draft diff updates against the opened revision without writing the file.
+- [x] Go to an exact line in the file viewer or editor. Draft and agent diffs color added and removed lines while retaining their markers.
+- [x] Full-window desktop workspace with Explorer, Editor, and Agent. Compact layouts switch panels and open Editor for review. The status bar shows the selected workspace revision and network state.
+- [x] Expandable folder tree in the workspace. Chrome verifies nested navigation, temporary expansion when filtering, and retained folder state after refreshing the file list.
+- [x] Agent side panel composer streams a run from a typed request. Chrome verifies keyboard submission, network retry, offline OpenAI gating, and the existing review and approval flow.
+- [x] Local saves work offline. A stale save retains the draft, with a copy action and a keyboard-copy fallback tested in Chrome.
+- [x] Syntax highlighting in viewing and editing for common web files. Chrome verifies live highlighting and escaped source text.
+- [x] Ask and Plan expose read-only tools. Code requires approval to write. The Chrome mock deliberately attempts a write in both read-only modes.
+- [x] Named OPFS checkpoints and one automatic undo point. Chrome verifies restore as a new revision, cross-tab refusal of stale confirmation, and persistence across reload.
 - [x] Two real tabs on one workspace: 200/200 commits with Web Locks (52 lost without) — `multitab.html`
-- [x] VFS test suite 88/88 across memory and real OPFS, including scoped tool paths, cancelled commits, atomic patch approval, ZIP round trips, and restore preview metadata
+- [x] VFS test suite 132/132 across memory, OPFS, and IndexedDB, including read-only dispatch, durable undo, atomic patch approval, ZIP round trips, and restore preview metadata
 - [x] Browser-compatibility research and UI/UX traceability written to `docs/ARCHITECTURE.md` sections 9-10
 
 ## Next (recommended order)
 - [ ] Safari compatibility: probe `createWritable`, fall back (Worker `createSyncAccessHandle` or IndexedDB store); startup test for `deflate-raw`; call `persist()`; quota thresholds
 - [ ] Verify the remaining providers in S1 and the OPFS agent workspace
 - [ ] Verify standalone PWA installation and launch on desktop and mobile
-- [ ] First UI: responsive shell + design tokens (UI/UX V1.0), then file tree and editor
+- [ ] Complete editor integration (UI/UX V1.0)
 
 ## Web Development Studio proposal
 
@@ -44,7 +56,7 @@ The [design and acceptance examples](docs/WEB-DEVELOPMENT-STUDIO.md#7-delivery-a
 - [ ] **M8 · Separate decision** Review remote development and authorized site inspection boundaries before adding integrations.
 
 ## Later
-- [ ] Local Git, code-execution sandbox decision, Read-only agent mode
+- [ ] Local Git, code-execution sandbox decision
 - [ ] Export secret-scan test, recovery dialog and session journal
 - [ ] Split crates per PRD, rebuild app in React + TypeScript
 - [ ] Test on real Safari/iPhone and Firefox

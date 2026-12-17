@@ -1,10 +1,18 @@
 # Inspect and back up an OPFS workspace
 
-Open `agent-workspace.html` from the browser profile and address you normally use. Choose **OpenAI** or **Local mock**, then wait for **Ready**. To inspect the OpenAI workspace, use `byok-agent-demo-openai` in the Console example below. For Local mock, use `byok-agent-demo`. File inspection and ZIP operations run locally.
+Open `agent-workspace.html` from the browser profile and address you normally use. In **Settings**, choose **OpenAI** or **Local mock**, then wait for **Ready**. On narrow screens, use **Files**, **Editor**, and **Agent** to switch panels. The status bar shows the revision of the workspace open in Explorer and the browser's connection state.
 
-## A. Read a file
+Type a request in the **Agent** composer and select **Send**, or press **Ctrl+Enter** (**Command+Enter** on macOS). **Ask** answers questions and **Plan** drafts implementation and verification steps. Both modes can read files from the selected provider's demo workspace. Select **Code** to propose changes. Save or cancel any open edit first, then review the diff and approve it in the editor to apply the proposal. **Example requests** fills the composer with a scripted Local mock task. In OpenAI mode, enter your key in **Settings**. **Stop** cancels the run. A provider failure retains the request for **Retry**.
 
-In **Workspace files**, select **Current demo workspace**, then choose a file under **Read-only file**. Use **Filter by file name** to narrow the picker by the last part of each path. The match ignores case. Clear the field to show every file. The viewer shows the latest available revision and file size. UTF-8 files up to 256,000 bytes get a text preview.
+File inspection, editing, and ZIP operations run locally. When the browser reports that it is offline, the OpenAI composer retains typed requests until the connection returns. A production build precaches the workspace on an online visit, so the studio can reopen offline after its service worker takes control. To inspect the OpenAI workspace, use `byok-agent-demo-openai` in the Console example below. For Local mock, use `byok-agent-demo`.
+
+## A. Read or edit a file
+
+Choose a workspace in **Explorer**. The first eligible file opens automatically and its parent folders expand. Select a folder name to expand or collapse it. Use **Filter files** to find files by name, ignoring case. Matching files appear in their expanded folders. Clear the filter to restore the previous folder layout. **Refresh** retains the workspace's expanded folders in the current tab.
+
+UTF-8 files up to 256,000 bytes open in read-only mode with line numbers that follow vertical scrolling. The editor highlights JavaScript, TypeScript, HTML, XML, SVG, CSS, JSON, Markdown, and YAML by extension for files with up to 64,000 UTF-16 code units. Other files use plain text. Enter a line number and select **Go to line** to move the caret there in either view or edit mode.
+
+Click **Unlock to edit** to change the selected text file. **Preview Diff** compares the draft with the revision opened in the editor. It updates as you type and leaves the workspace revision unchanged. Draft and agent diffs color added lines green and removed lines red, with the `+` and `-` markers visible. Click **Save**, or press **Ctrl+S** (**Command+S** on macOS) while the unlocked editor has focus, to write a new local revision and lock the editor again. If a save fails, **Copy draft** keeps the text available for recovery. **Cancel** discards the draft and reloads the latest saved file.
 
 In Chrome DevTools Console, the following reads the OPFS manifest and follows the hash for `src/a.js` to its stored bytes.
 
@@ -50,11 +58,17 @@ Run `location.origin` in each tab. OPFS is scoped to the origin and browser prof
 
 ## D. Export, verify and restore a ZIP
 
-1. Choose the source in **Workspace files** and select **Export ZIP**. The download name includes the workspace ID and revision. The app excludes protected paths such as `.env` and `secrets/`.
-2. In **Restore ZIP**, choose that download and click **Verify ZIP**. Review the paths, byte sizes, total uncompressed size, and exclusions declared in the workspace manifest. Use **Filter by path** to find an included or excluded path. The match ignores case. Click **Path** or **Bytes** to sort the file rows. Path starts ascending and Bytes starts largest first. Click the active header again to reverse the order. An app export shows **Workspace manifest and SHA-256 verified**. Plain ZIP files can pass structural and CRC checks and display **Workspace manifest absent**.
-3. Click **Restore as new workspace**. The Files panel selects the new local workspace. Its first revision contains the archive's file contents. Use **Read-only file** to check the restored content, then select **Current demo workspace** to return to the original.
+1. Choose the source in **Explorer** and select **Export ZIP** at the bottom of that panel. The download name includes the workspace ID and revision. The app excludes protected paths such as `.env` and `secrets/`.
+2. Open **Restore ZIP**, choose that download, and click **Verify ZIP**. Review the paths, byte sizes, total uncompressed size, and exclusions declared in the workspace manifest. Use **Filter by path** to find an included or excluded path. The match ignores case. Click **Path** or **Bytes** to sort the file rows. Path starts ascending and Bytes starts largest first. Click the active header again to reverse the order. An app export shows **Workspace manifest and SHA-256 verified**. Plain ZIP files can pass structural and CRC checks and display **Workspace manifest absent**.
+3. Click **Restore as new workspace**. The dialog closes and Files selects the new local workspace. Its first revision contains the archive's file contents. Open a file from the list to check the restored content, then select **Current demo workspace** to return to the original.
 4. To reopen the restored copy later, use the same origin and browser profile and choose its ID under **Workspace**.
 
 Verification checks the file bytes against SHA-256 values listed in the archive. A successful check establishes internal consistency. Treat the ZIP origin and file contents according to their source. Choosing a different ZIP clears the preview and disables **Restore as new workspace** until verification succeeds. Export includes the eligible workspace files, and restore imports the full verified archive, regardless of the on-screen filters. A successful restore is local and leaves the source workspace and its revision intact.
 
 Keep a ZIP download outside browser storage for backup. ZIP restore supports archives up to 64 MiB within the workspace file and expansion limits. Restore starts a new history for the exported files.
+
+## E. Save a checkpoint or undo a change
+
+Open **Checkpoints** in Explorer for the workspace you are viewing. Enter a name and click **Save checkpoint** to keep a copy of the current saved revision. Checkpoints stay in local workspace storage across reloads. A ZIP contains the exported file revision.
+
+Editor saves and approved Code changes keep one automatic undo point. Select **Undo last change**, or select a saved checkpoint and click **Restore checkpoint**. Confirm with **Restore as new revision**. Restoration keeps the state immediately before it available through **Undo last change**. If another tab saves after confirmation begins, the operation stops and shows the newer revision. Review it before starting a new restore.
