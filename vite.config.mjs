@@ -34,5 +34,5 @@ function pwaServiceWorker() {
 export default defineConfig({
   base: './',
   plugins: [pwaServiceWorker()],
-  build: { rollupOptions: { input: { main: 'index.html', s1: 's1.html' } } },
+  build: { rollupOptions: { input: { main: 'index.html', s1: 's1.html', wasm: 'wasm.html' } } },
 });

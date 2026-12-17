@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn finds_matches_with_line_and_column() {
-        let r = run(json!({"pattern": "fn \w+", "files": [{"path": "a.rs", "text": "x\n  fn main() {}\n"}]}));
+        let r = run(json!({"pattern": "fn \\w+", "files": [{"path": "a.rs", "text": "x\n  fn main() {}\n"}]}));
         assert_eq!(r["matches"][0]["line"], 2);
         assert_eq!(r["matches"][0]["column"], 3);
         assert_eq!(r["files_matched"], 1);
