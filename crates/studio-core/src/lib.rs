@@ -2,9 +2,20 @@
 //! The JS side owns all I/O and passes file contents in; this crate only computes.
 //! The boundary is JSON-in / JSON-out so errors never panic across the WASM edge.
 
+mod diff;
+
 use regex::RegexBuilder;
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
+
+// Hashing is intentionally NOT here: crypto.subtle.digest measured 5-10x faster than WASM SHA-256.
+
+/// Line diff. Output JSON: {"added","removed","unchanged","unified","error"?}.
+/// `context` = lines of context around each hunk in the unified text.
+#[wasm_bindgen]
+pub fn diff_lines(old: &str, new: &str, context: usize) -> String {
+    diff::diff_lines_json(old, new, context)
+}
 
 const MAX_LINE_CHARS: usize = 500;
 const REGEX_SIZE_LIMIT: usize = 1 << 20; // 1 MiB compiled program, guards against pathological patterns

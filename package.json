@@ -24,6 +24,7 @@
     "@earendil-works/pi-schema": "^1.10.0"
   },
   "devDependencies": {
+    "diff": "^9.0.0",
     "vite": "^8.4.4",
     "wasm-pack": "^0.15.2"
   }

@@ -52,8 +52,22 @@ Current state: single crate `crates/studio-core` (grep only, not yet compiled), 
 | pi-agent-core in a real browser: tool-call loop + policy hook | VERIFIED against a scripted mock only | headless Chrome, 9/9 checks (`s1.html`, `scripts/mock-llm.mjs`) |
 | Tool calling with real providers | UNVERIFIED | run `s1.html` with a key |
 | PWA shell: manifest, icons, precache service worker | BUILT; install and offline UNVERIFIED | |
-| Rust WASM compile and call | BLOCKED | needs Microsoft C++ build tools (`scripts/install-cpp-build-tools.bat`) |
+| Rust WASM compile, Worker call, parity with JS | VERIFIED | `wasm.html` 8/8, `bench.html` parity true; 14 native tests |
 | OPFS/IndexedDB workspace, preview isolation, local Git, optional WebContainer | NOT STARTED | |
+
+### 5.1 Measured value of Rust WASM (headless Chrome, one machine, medians of 3; run-to-run noise about 40%, ordering stable)
+
+| Operation | JS | Rust WASM (in a Worker) | Decision |
+|---|---|---|---|
+| SHA-256, 2000 x 1 KB | `crypto.subtle` 23 ms | 218 ms round trip | JS (`crypto.subtle`). Rust hash code removed. |
+| SHA-256, 50 x 1 MB | `crypto.subtle` 87 ms | 559 ms | JS |
+| SHA-256, 1 x 32 MB | `crypto.subtle` 47 ms | 417 ms | JS |
+| Regex grep, 8 MB / 200k lines (JSON boundary) | 23 ms | 220 ms | JS for plain grep; WASM only if an index stays inside WASM |
+| Line diff, 1k lines | jsdiff 0.4-2 ms | 1.5-3 ms | JS |
+| Line diff, 20k lines | jsdiff 14-21 ms | 15-26 ms | about equal; JS is simpler |
+| Line diff, 100k lines (4 MB) | jsdiff 188-274 ms | 75-111 ms | WASM about 2.5x faster, and off the UI thread |
+
+Rule (PRD 5.1: "prefer JS when smaller or faster"): benchmark every candidate against a JS baseline before keeping it in Rust. Today only large-file diff clearly justifies WASM. A fair caveat: jsdiff could also run in a Worker, which would remove the off-thread advantage, so the remaining WASM gain is raw speed on large inputs. Other candidates (patch validation, indexed search kept inside WASM, path normalization) are not yet measured.
 
 Provider findings: self-hosted servers may allow only a few CORS headers, so the OpenAI SDK's `x-stainless-*` headers must be stripped; Origin allow-lists must include the PWA origin; keyless servers still need a placeholder `apiKey`; Bedrock and OAuth are Node-only (not supported).
 
@@ -75,7 +89,7 @@ Code-execution sandbox (WebContainer / QuickJS / none for P0); OPFS + IndexedDB 
 | S1 | Pi browser bundle and agent-core loop | mock PASS; real providers pending |
 | S2 | Provider matrix with tool calls | pending |
 | S3 | LM Studio real local endpoint | text path PASS on a remote self-hosted server; local-network policy untested |
-| S4 | Rust WASM vs JS parity | blocked (toolchain) |
+| S4 | Rust WASM vs JS parity | diff + grep parity PASS; benchmarked (section 5.1); mobile and memory not tested |
 | S5 to S9 | Storage, preview isolation, WebContainer, Git, release hardening | not started |
 
 Phases: 0 feasibility, 1 local workspace and compute, 2 BYOK agent MVP, 3 quality, 4 experimental.
