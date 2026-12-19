@@ -37,6 +37,11 @@ export interface EventData {
   'compaction/start': { reason: 'pressure' | 'overflow'; firstSeq: number; lastSeq: number };
   /** `applied` needs a summary. `cancelled` changes nothing (also written by repair for a start that never ended). */
   'compaction/end': { outcome: 'applied'; summary: string } | { outcome: 'cancelled' };
+  /**
+   * Written with `ignorable: true`: why the next request is a retry. Between turns, after the failed turn's `turn/end`.
+   * The failed attempt itself is the preceding `assistant/attempt`.
+   */
+  'llm/retry': { attempt: number; code: string; status?: number; delayMs: number };
 }
 
 export type EventType = keyof EventData;

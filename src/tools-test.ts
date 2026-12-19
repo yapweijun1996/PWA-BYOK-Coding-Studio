@@ -7,10 +7,15 @@ import { ToolDispatcher } from './tools/dispatcher';
 import { BOUNDS, headAndTail, sliceWindow } from './tools/result-bound';
 import { SpillStore } from './tools/spill-store';
 import { WasmTools } from './tools/worker-client';
+import { classifyFailure, retryAfterMs } from './llm/failure';
+import type { AssistantMessage } from '@earendil-works/pi-ai';
 import type { Workspace } from './vfs/workspace';
 
+// Key order is not part of JSON equality: the Rust engine writes object keys sorted.
+const canonical = (value: unknown) => JSON.stringify(value, (_key, v) => v && typeof v === 'object' && !Array.isArray(v)
+  ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => x < y ? -1 : x > y ? 1 : 0)) : v);
 function eq<T>(a: T, b: T, msg: string) {
-  if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${msg}: expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`);
+  if (canonical(a) !== canonical(b)) throw new Error(`${msg}: expected ${canonical(b)}, got ${canonical(a)}`);
 }
 function ok(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error('assertion failed: ' + msg);
@@ -213,6 +218,49 @@ test('worker: overlapping calls queue instead of failing', async () => {
   try {
     const r = await Promise.all([w.diff('a\n', 'b\n'), w.diff('x\n', 'y\nz\n'), w.diff('same', 'same')]);
     eq(r.map((d) => [d.added, d.removed]), [[1, 1], [2, 1], [0, 0]], 'all three answered in order');
+  } finally {
+    w.dispose();
+  }
+});
+
+// ---------- failure mapper and retry decision ----------
+const answer = (over: Record<string, unknown>) => ({
+  role: 'assistant', content: [{ type: 'text', text: 'hi' }], api: 'x', provider: 'openai', model: 'm', usage, stopReason: 'stop', timestamp: 1, ...over,
+}) as unknown as AssistantMessage;
+const failed = (errorMessage: string, status?: number, headers: Record<string, string> = {}) =>
+  classifyFailure(answer({ stopReason: 'error', errorMessage, content: [] }), status ? { response: { status, headers } } : {});
+
+test('failure: provider answers map to codes, never routed on text alone', async () => {
+  eq(failed('429 Rate limit reached', 429)?.code, 'RATE_LIMITED', '429');
+  eq(failed('429 You exceeded your current quota, check billing: insufficient_quota', 429)?.code, 'QUOTA', 'quota is not a throttle');
+  eq(failed('503 Service temporarily unavailable', 503)?.code, 'SERVER_ERROR', '503');
+  eq(failed('401 Incorrect API key', 401)?.code, 'AUTH', '401');
+  eq(failed('400 Bad request', 400)?.code, 'BAD_REQUEST', '400');
+  eq(failed("400 This model's maximum context length is 8000 tokens", 400)?.code, 'CONTEXT_WINDOW_EXCEEDED', 'overflow wins over 400');
+  eq(failed('Failed to fetch')?.code, 'NETWORK', 'no response at all');
+  eq(failed('something odd')?.code, 'UNKNOWN', 'unknown');
+  eq(classifyFailure(answer({}))?.code, undefined, 'a normal answer is not a failure');
+  eq(classifyFailure(answer({ content: [{ type: 'text', text: '  ' }] }))?.code, 'EMPTY_RESPONSE', 'blank answer');
+  eq(classifyFailure(answer({ content: [{ type: 'toolCall', id: 'c', name: 'read_file', arguments: {} }], stopReason: 'toolUse' }))?.code, undefined, 'a tool call is an answer');
+  eq(classifyFailure(answer({ stopReason: 'aborted', content: [] }), { idleTimeout: true })?.code, 'TIMEOUT', 'watchdog abort');
+  eq(classifyFailure(answer({ stopReason: 'aborted', content: [] }), { idleTimeout: true, userStopped: true })?.code, 'ABORTED', 'Stop wins');
+});
+
+test('failure: retry-after is read from seconds, milliseconds and dates', async () => {
+  eq(retryAfterMs({ 'retry-after': '7' }), 7000, 'seconds');
+  eq(retryAfterMs({ 'Retry-After-Ms': '250' }), 250, 'milliseconds, any case');
+  eq(retryAfterMs({ 'retry-after': 'Thu, 01 Jan 1970 00:00:10 GMT' }, 4000), 6000, 'http date');
+  eq(retryAfterMs({}), undefined, 'absent');
+  eq(failed('429 slow down', 429, { 'retry-after': '3' })?.retryAfterMs, 3000, 'carried on the failure');
+});
+
+test('retry decision (WASM): backoff, provider wait, caps', async () => {
+  const w = new WasmTools();
+  try {
+    eq(await w.retryDecision({ code: 'SERVER_ERROR', attempt: 2 }), { ok: true, retry: true, delayMs: 4000, reason: 'RETRY' }, 'third retry');
+    eq(await w.retryDecision({ code: 'SERVER_ERROR', attempt: 3 }), { ok: true, retry: false, delayMs: 0, reason: 'RETRIES_EXHAUSTED' }, 'exhausted');
+    eq(await w.retryDecision({ code: 'RATE_LIMITED', attempt: 0, retryAfterMs: 5000 }), { ok: true, retry: true, delayMs: 5000, reason: 'RETRY' }, 'provider wait');
+    eq((await w.retryDecision({ code: 'AUTH', attempt: 0 })) as { retry: boolean }, { ok: true, retry: false, delayMs: 0, reason: 'NOT_RETRYABLE' } as never, 'auth');
   } finally {
     w.dispose();
   }

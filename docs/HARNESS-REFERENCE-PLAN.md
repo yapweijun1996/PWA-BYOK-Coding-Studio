@@ -271,6 +271,15 @@ Each phase is one reviewable change set with its own tests. A phase starts only 
 - **Risk:** summary quality depends on the user's model. Pruning first reduces how often a summary is needed.
 
 ### Phase D: LLM failure and retry policy
+**Status: built 2026-12-19.** Deviations from the plan below, all deliberate:
+- **E6 is only the retry decision** (`retry_decision`). Turn and step transitions and stop reasons stay with pi-agent-core and the session logger; moving them into the engine is open decision 7 and nothing in this phase needed it.
+- **"Confirm pi-ai does not retry"** was done by reading the source: provider retry defaults to zero attempts, pi-agent-core has no retry loop. The host still passes `maxRetries: 0`.
+- **Mapper**: pi-ai's overflow and retryable-error pattern functions are reused instead of copying their regular expressions.
+- **Retry events**: one ignorable `llm/retry` event per retry; the failed answer is the preceding `assistant/attempt`. Each failed attempt closes its own turn (`turn/end error`), so a run with retries shows several turns.
+- **Custom provider profile is not built.** It depends on open decision 4 (a relaxed CSP `connect-src`).
+- The 60 s idle watchdog and the per-code retry caps are starting values, not tuned against real providers.
+- Real providers may not expose `retry-after` to browser scripts (CORS); then only the backoff is used. The mock exposes it.
+- The OpenAI path was not exercised end to end.
 - **Engine (E6):** turn and step transitions, stop reasons, the retry decision for a given failure code and attempt count.
 - **Host:** one mapper from pi-ai errors to failure codes; timers for backoff, `retry-after` and the idle watchdog; custom provider profile.
 - **Accept:** mock returns 429 with `retry-after`, 500, a stalled stream and an empty response; each maps to the expected code, retries the expected number of times, logs each attempt, and Stop cancels a pending retry at once.

@@ -2,6 +2,7 @@
 // Add --openai to use OPENAI_API_KEY from .env with a trusted loopback Vite server.
 // Add --offline to verify service-worker reload against a production build.
 // Add --preview to run just the local site preview flow.
+// Add --llm to run just the failure and retry flow (short idle watchdog and backoff; needs the mock's fail* triggers).
 // Add --context to run just the context management flow (small advertised model window, needs the mock's summary and overflow triggers).
 // Add --tools to run just the tool pipeline flow (parallel reads, ordering around writes, big file reads).
 // Add --session to run just the session event log flow (needs the mock's slow and count triggers).
@@ -22,8 +23,10 @@ const previewOnly = args.includes('--preview');
 const sessionOnly = args.includes('--session');
 const toolsOnly = args.includes('--tools');
 const contextOnly = args.includes('--context');
+const llmOnly = args.includes('--llm');
 const url = new URL(args.find((arg) => !arg.startsWith('--')) ?? 'http://127.0.0.1:4178/agent-workspace.html');
 if (contextOnly) url.search = '?mockWindow=2000&mockMaxTokens=300';
+if (llmOnly) url.search = '?mockIdleMs=800&mockRetryMs=50';
 let key;
 if (useOpenAI) {
   if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.pathname !== '/agent-workspace.html'
@@ -883,6 +886,80 @@ async function sendText(tab, text, mode = 'ask') {
   }`);
 }
 
+async function runLlm() {
+  const tab = await open();
+  const tag = Date.now();
+  const sessionLog = async () => (await readLog(tab)).events;
+  /** Runs one prompt and returns the events it added. */
+  const run = async (text) => {
+    const before = (await sessionLog()).length;
+    await sendText(tab, `${text} ${tag}`);
+    const done = await finished(tab);
+    return { done, events: (await sessionLog()).slice(before) };
+  };
+  const of = (events, type) => events.filter((event) => event.type === type);
+  const retries = (events) => of(events, 'llm/retry').map((event) => [event.data.code, event.data.delayMs, event.data.status]);
+
+  // 1. Rate limit with retry-after: the provider's wait is used, twice, then the answer arrives.
+  let r = await run('fail429 twice');
+  assert.match(r.done.result, /pong/);
+  assert.deepEqual(retries(r.events), [['RATE_LIMITED', 1000, 429], ['RATE_LIMITED', 1000, 429]]);
+  assert.equal(of(r.events, 'assistant/attempt').length, 2, 'each failed attempt is logged');
+  assert.equal(of(r.events, 'assistant/message').length, 1);
+  assert.ok(r.events.every((event) => event.type !== 'llm/retry' || event.ignorable === true), 'retry events are ignorable');
+  console.log('PASS 429 with retry-after retries after the provider wait and logs each attempt');
+
+  // 2. A server error backs off from the base delay.
+  r = await run('fail500 once');
+  assert.match(r.done.result, /pong/);
+  assert.deepEqual(retries(r.events), [['SERVER_ERROR', 50, 500]]);
+  console.log('PASS a 500 retries once after the base delay');
+
+  // 3. A stalled stream ends as TIMEOUT through the idle watchdog and is retried.
+  r = await run('stall once');
+  assert.match(r.done.result, /pong/);
+  assert.deepEqual(retries(r.events).map(([code]) => code), ['TIMEOUT']);
+  console.log('PASS a stalled stream is cut by the idle watchdog and retried');
+
+  // 4. An empty answer is an attempt, never history, and is retried once.
+  r = await run('empty once');
+  assert.match(r.done.result, /pong/);
+  assert.deepEqual(retries(r.events).map(([code]) => code), ['EMPTY_RESPONSE']);
+  assert.equal(of(r.events, 'assistant/attempt').length, 1);
+  assert.equal(of(r.events, 'assistant/message').length, 1, 'only the real answer is history');
+  console.log('PASS an empty answer is logged as an attempt and retried once');
+
+  // 5. A permanent failure is not retried.
+  r = await run('fail401 now');
+  assert.equal(r.done.status, 'Agent failed');
+  assert.deepEqual(retries(r.events), []);
+  assert.equal(of(r.events, 'assistant/attempt').length, 1);
+  console.log('PASS an authentication failure is not retried');
+
+  // 6. A persistent server failure stops after the cap: three retries, four attempts.
+  r = await run('fail503 always');
+  assert.equal(r.done.status, 'Agent failed');
+  assert.deepEqual(retries(r.events), [['SERVER_ERROR', 50, 503], ['SERVER_ERROR', 100, 503], ['SERVER_ERROR', 200, 503]]);
+  assert.equal(of(r.events, 'assistant/attempt').length, 4);
+  console.log('PASS retries stop at the cap with exponential backoff');
+
+  // 7. Stop cancels a pending retry at once.
+  const before = (await sessionLog()).length;
+  await sendText(tab, `fail503 slow ${tag}`);
+  await waitFor('retry wait', async () => /^Retrying in 20 s/.test((await state(tab)).status));
+  const stoppedAt = Date.now();
+  await click(tab, '#stop');
+  const stopped = await finished(tab);
+  assert.ok(Date.now() - stoppedAt < 3000, 'Stop did not wait for the 20 s delay');
+  assert.equal(stopped.status, 'Stopped');
+  await sleep(1500);
+  const tail = (await sessionLog()).slice(before);
+  assert.equal(of(tail, 'assistant/attempt').length, 1, 'no further request was made');
+  assert.equal(of(tail, 'llm/retry').length, 1);
+  assert.equal(of(tail, 'turn/end').length, 1, 'the failed turn is closed and no new turn started');
+  console.log('PASS Stop cancels a pending retry immediately');
+}
+
 async function runContext() {
   const tab = await open();
   const sessionLog = async () => (await readLog(tab)).events;
@@ -1592,6 +1669,7 @@ try {
   else if (sessionOnly) await runSession();
   else if (toolsOnly) await runTools();
   else if (contextOnly) await runContext();
+  else if (llmOnly) await runLlm();
   else await runMock();
 } finally {
   socket?.close();

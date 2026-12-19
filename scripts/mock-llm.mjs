@@ -7,6 +7,10 @@ const port = Number(process.env.PORT || 1234);
 const chunk = (delta, finish) =>
   `data: ${JSON.stringify({ id: 'mock', object: 'chat.completion.chunk', created: 1, model: 'mock-model', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
 
+// Attempts per scenario and user text, so a trigger can fail its first requests and then answer.
+const counts = new Map();
+const tries = (tag, user) => { const key = tag + '|' + user; counts.set(key, (counts.get(key) ?? 0) + 1); return counts.get(key); };
+const failWith = (status, message, type, headers = {}) => ({ kind: 'http', status, headers, body: { error: { message, type } } });
 const textOf = (content) => (typeof content === 'string' ? content : JSON.stringify(content));
 
 function plan(messages) {
@@ -23,6 +27,13 @@ function plan(messages) {
   }
   const user = [...messages].reverse().find((m) => m.role === 'user');
   const u = (typeof user?.content === 'string' ? user.content : JSON.stringify(user?.content)).toLowerCase();
+  if (u.includes('fail429 twice')) return tries('429', u) <= 2 ? failWith(429, 'Rate limit reached for requests', 'rate_limit_error', { 'retry-after': '1' }) : { kind: 'text', text: 'pong' };
+  if (u.includes('fail500 once')) return tries('500', u) <= 1 ? failWith(500, 'The server had an error while processing your request', 'server_error') : { kind: 'text', text: 'pong' };
+  if (u.includes('fail503 slow')) return failWith(503, 'Service temporarily unavailable', 'server_error', { 'retry-after': '20' });
+  if (u.includes('fail503 always')) return failWith(503, 'Service temporarily unavailable', 'server_error');
+  if (u.includes('fail401 now')) return failWith(401, 'Incorrect API key provided', 'invalid_request_error');
+  if (u.includes('stall once')) return tries('stall', u) <= 1 ? { kind: 'slow', text: 'partial ' } : { kind: 'text', text: 'pong' };
+  if (u.includes('empty once')) return tries('empty', u) <= 1 ? { kind: 'empty' } : { kind: 'text', text: 'pong' };
   const compacted = messages.some((m) => textOf(m.content).includes('[Summary of earlier conversation]'));
   if (u.includes('overflow always') || (u.includes('overflow please') && !compacted)) return { kind: 'overflow' };
   if (u.includes('long answer')) return { kind: 'text', text: 'word '.repeat(500) };
@@ -60,6 +71,8 @@ http.createServer((req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Headers', 'authorization,content-type');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+  // Browsers hide other response headers from scripts unless the server exposes them (a real provider may not).
+  res.setHeader('Access-Control-Expose-Headers', 'retry-after, retry-after-ms');
   if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
   if (req.url.endsWith('/models')) {
     res.setHeader('content-type', 'application/json');
@@ -69,6 +82,16 @@ http.createServer((req, res) => {
   req.on('data', (c) => (body += c));
   req.on('end', () => {
     const p = plan(JSON.parse(body).messages || []);
+    if (p.kind === 'http') {
+      res.writeHead(p.status, { 'content-type': 'application/json', ...p.headers });
+      return res.end(JSON.stringify(p.body));
+    }
+    if (p.kind === 'empty') {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(chunk({ role: 'assistant', content: '' }, null));
+      res.write(chunk({}, 'stop'));
+      return res.end('data: [DONE]\n\n');
+    }
     if (p.kind === 'overflow') {
       res.writeHead(400, { 'content-type': 'application/json' });
       return res.end(JSON.stringify({ error: { message: "This model's maximum context length is 8000 tokens.", type: 'invalid_request_error', code: 'context_length_exceeded' } }));

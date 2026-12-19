@@ -4,6 +4,7 @@
 
 mod context;
 mod diff;
+mod retry;
 mod session;
 
 use regex::RegexBuilder;
@@ -41,6 +42,12 @@ pub fn session_repair(events_json: &str, now_ms: f64) -> String {
 #[wasm_bindgen]
 pub fn session_plan(events_json: &str, params_json: &str) -> String {
     context::plan_json(events_json, params_json)
+}
+
+/// Decide whether to retry a failed model request: {"ok":true,"retry":bool,"delayMs":n,"reason":"..."}.
+#[wasm_bindgen]
+pub fn retry_decision(params_json: &str) -> String {
+    retry::retry_decision_json(params_json)
 }
 
 const MAX_LINE_CHARS: usize = 500;

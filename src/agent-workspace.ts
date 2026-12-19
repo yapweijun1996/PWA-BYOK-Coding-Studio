@@ -12,7 +12,8 @@ import { renderUnifiedDiff } from './tools/diff-view';
 import { ToolDispatcher } from './tools/dispatcher';
 import { mockModel } from './tools/mock-model';
 import { SpillStore } from './tools/spill-store';
-import { estimateTokens, isContextOverflow, manageContext, modelSummarizer, type ModelLimits } from './session/context';
+import { estimateTokens, manageContext, modelSummarizer, type ModelLimits } from './session/context';
+import { classifyFailure, type LlmFailure, type ResponseInfo } from './llm/failure';
 import { WasmTools } from './tools/worker-client';
 import { VfsError } from './vfs/errors';
 import { OpfsStore } from './vfs/store';
@@ -200,6 +201,23 @@ function mockLimits(): { contextWindow?: number; maxTokens?: number } {
 
 function formatTokens(n: number): string {
   return n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n);
+}
+
+/** Idle watchdog and backoff base. Defaults are starting values to tune; the mock page can shorten them for tests. */
+function retryPolicy(mock: boolean): { idleMs: number; baseDelayMs: number } {
+  const query = new URLSearchParams(location.search);
+  const number = (name: string) => { const n = Number(query.get(name)); return mock && Number.isFinite(n) && n > 0 ? n : undefined; };
+  return { idleMs: number('mockIdleMs') ?? 60_000, baseDelayMs: number('mockRetryMs') ?? 1000 };
+}
+
+/** A sleep that Stop can cut short. */
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(signal.reason);
+    const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve(); }, ms);
+    const onAbort = () => { clearTimeout(timer); reject(signal.reason); };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 function limitsOf(model: { contextWindow: number; maxTokens: number }): ModelLimits {
@@ -443,6 +461,7 @@ function main() {
     const opened = session;
     let turnReason: TurnEndReason = 'error';
     let logger: PiEventLogger | undefined;
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
     let changeApplied = false;
     let keepDraft = false;
     let firstMessage = 0;
@@ -458,6 +477,9 @@ function main() {
       logger = new PiEventLogger(recorder, { mode: mode as AgentMode, provider: provider.value, model: model.id });
       const log = logger;
       const limits = limitsOf(model);
+      const policy = retryPolicy(!openAI);
+      let lastResponse: ResponseInfo | undefined;
+      let timedOut = false;
       const summarize = modelSummarizer(models, model, opts, limits.maxTokens);
       const runAbort = new AbortController();
       let stopped = false;
@@ -490,7 +512,14 @@ function main() {
             decided: (id, outcome) => log.approvalDecided(id, outcome),
           }, new SpillStore(opened.info.id)),
         },
-        streamFn: (activeModel, context, options) => models.streamSimple(activeModel, context, { ...options, ...opts }),
+        // One call is one attempt: hidden library retries are off, and the answer's status and headers are kept for the failure mapper.
+        streamFn: (activeModel, context, options) => {
+          lastResponse = undefined;
+          return models.streamSimple(activeModel, context, {
+            ...options, ...opts, maxRetries: 0,
+            onResponse: (response) => { lastResponse = { status: response.status, headers: response.headers }; },
+          });
+        },
         toolExecution: 'parallel', // each tool says whether it may overlap (see workspaceTools)
         beforeToolCall: async ({ toolCall }) => {
           if (dispatcher.isMutating(toolCall.name)) {
@@ -502,6 +531,16 @@ function main() {
       });
 
       current = agent;
+      // Idle watchdog: while a model request is open, silence for policy.idleMs ends it as TIMEOUT instead of hanging the run.
+      const disarm = () => { clearTimeout(idleTimer); idleTimer = undefined; };
+      const arm = () => {
+        disarm();
+        idleTimer = setTimeout(() => { timedOut = true; agent.abort(); }, policy.idleMs);
+      };
+      agent.subscribe((event) => {
+        if (event.type === 'turn_start' || event.type === 'message_update' || (event.type === 'message_start' && event.message.role === 'assistant')) arm();
+        else if (event.type === 'agent_end' || event.type === 'tool_execution_start' || (event.type === 'message_end' && event.message.role === 'assistant')) disarm();
+      });
       let failureCode: string | undefined;
       agent.subscribe(log.handle);
       agent.subscribe((event) => {
@@ -531,30 +570,69 @@ function main() {
         : [userMessage]);
       await workspace.refresh();
       await files.setActiveWorkspace(workspace);
-      let providerError = agent.state.errorMessage;
-      let contextNote = '';
-      // Overflow: the provider refused the request. Compact once, then retry once; a second refusal is final.
-      if (providerError && !stopped && isContextOverflow(providerError)) {
-        setStatus('Compacting context…');
-        await log.endTurn('error');
-        const recovered = await manageContext({
-          db: sessionDb, recorder, engine: worker, sessionId: opened.info.id, limits, reason: 'overflow',
-          summarize, signal: runAbort.signal,
-        });
-        if (recovered.compactions > 0 || recovered.pruned > 0) {
+      // Failures: one mapper turns the last answer into a code; the engine decides whether and when to retry.
+      const notes: string[] = [];
+      let failure: LlmFailure | undefined;
+      let retries = 0;
+      let recoveredOverflow = false;
+      for (;;) {
+        const last = agent.state.messages.at(-1);
+        failure = last?.role === 'assistant'
+          ? classifyFailure(last, { contextWindow: limits.window, response: lastResponse, idleTimeout: timedOut, userStopped: stopped })
+          : undefined;
+        if (!failure || failure.code === 'ABORTED' || stopped) break;
+        if (failure.code === 'CONTEXT_WINDOW_EXCEEDED') {
+          // The provider refused the request as too large: compact once, then retry once; a second refusal is final.
+          if (recoveredOverflow) break;
+          recoveredOverflow = true;
+          setStatus('Compacting context…');
+          await log.endTurn('error');
+          const recovered = await manageContext({
+            db: sessionDb, recorder, engine: worker, sessionId: opened.info.id, limits, reason: 'overflow',
+            summarize, signal: runAbort.signal,
+          });
+          if (recovered.compactions === 0 && recovered.pruned === 0) {
+            notes.push(`The conversation is too large for this model. ${recovered.problem ?? ''}`.trim());
+            break;
+          }
           agent.state.messages = recovered.derived.messages as AgentMessage[];
           firstMessage = agent.state.messages.length;
-          setStatus('Running…');
-          await agent.continue();
-          providerError = agent.state.errorMessage;
-          contextNote = 'Context was compacted and the request retried.';
+          notes.push('Context was compacted and the request retried.');
         } else {
-          contextNote = `The conversation is too large for this model. ${recovered.problem ?? ''}`.trim();
+          const decision = await worker.retryDecision({
+            code: failure.code, attempt: retries, retryAfterMs: failure.retryAfterMs, baseDelayMs: policy.baseDelayMs,
+          });
+          if (!decision.ok || !decision.retry) {
+            if (decision.ok && decision.reason === 'RETRY_AFTER_TOO_LONG') {
+              notes.push(`The provider asked to wait ${Math.round((failure.retryAfterMs ?? 0) / 1000)} s, which is too long to wait here.`);
+            }
+            break;
+          }
+          retries++;
+          await log.endTurn('error');
+          await recorder.record({
+            type: 'llm/retry', ignorable: true,
+            data: { attempt: retries, code: failure.code, ...(failure.status ? { status: failure.status } : {}), delayMs: decision.delayMs },
+          });
+          setStatus(`Retrying in ${Math.ceil(decision.delayMs / 1000)} s (attempt ${retries + 1})…`);
+          try {
+            await pause(decision.delayMs, runAbort.signal);
+          } catch {
+            break; // Stop cancels the wait at once
+          }
+          agent.state.messages = agent.state.messages.slice(0, -1); // the failed answer is an attempt, not history
         }
+        timedOut = false;
+        lastResponse = undefined;
+        setStatus('Running…');
+        await agent.continue();
       }
+      const providerError = failure && failure.code !== 'ABORTED'
+        ? (openAI && agent.state.errorMessage ? requestError(agent.state.errorMessage) : (agent.state.errorMessage ?? failure.message))
+        : undefined;
       const lines = responseLines(agent.state.messages.slice(firstMessage));
-      if (contextNote) lines.unshift(contextNote);
-      if (providerError) lines.push(openAI ? requestError(providerError) : providerError);
+      lines.unshift(...notes);
+      if (providerError) lines.push(providerError);
       renderResponse(lines.join('\n'));
       turnReason = stopped ? 'aborted' : providerError ? 'error' : 'completed';
       keepDraft = !changeApplied && (stopped || Boolean(providerError) || failureCode === 'STALE_REVISION' || failureCode === 'CONFLICT');
@@ -571,6 +649,7 @@ function main() {
       const message = error instanceof Error ? error.message : String(error);
       renderResponse(message);
     } finally {
+      clearTimeout(idleTimer);
       worker.dispose();
       try {
         await logger?.endTurn(turnReason);

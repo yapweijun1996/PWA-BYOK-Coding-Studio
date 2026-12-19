@@ -65,7 +65,10 @@ export class PiEventLogger {
       case 'user':
         return this.recorder.record({ type: 'user/message', data: { message } });
       case 'assistant': {
-        const attempt = message.stopReason === 'error' || message.stopReason === 'aborted';
+        // Failed, aborted and empty answers are attempts: they stay visible in the log but never enter the model's history.
+        const parts = Array.isArray(message.content) ? message.content as { type?: string; text?: string }[] : [];
+        const empty = message.stopReason === 'stop' && !parts.some((p) => (p.type === 'text' && !!p.text?.trim()) || p.type === 'toolCall');
+        const attempt = message.stopReason === 'error' || message.stopReason === 'aborted' || empty;
         return this.recorder.record({ type: attempt ? 'assistant/attempt' : 'assistant/message', data: { message } });
       }
       case 'toolResult':

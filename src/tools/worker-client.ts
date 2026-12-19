@@ -8,12 +8,26 @@ interface DiffPreview {
   error?: string;
 }
 
+export interface RetryParams {
+  code: string;
+  /** Retries already made for this request. */
+  attempt: number;
+  retryAfterMs?: number;
+  maxRetries?: number;
+  baseDelayMs?: number;
+  maxDelayMs?: number;
+}
+export type RetryDecision =
+  | { ok: true; retry: boolean; delayMs: number; reason: 'RETRY' | 'NOT_RETRYABLE' | 'RETRIES_EXHAUSTED' | 'RETRY_AFTER_TOO_LONG' }
+  | { ok: false; code: string; message: string };
+
 type Operations = {
   grep: { input: Parameters<SearchEngine['grep']>[0]; output: Awaited<ReturnType<SearchEngine['grep']>> };
   diff: { input: { old: string; new: string }; output: DiffPreview };
   session_validate: { input: LogEvent[]; output: ValidateResult };
   session_derive: { input: LogEvent[]; output: DeriveResult };
   session_repair: { input: { events: LogEvent[]; now: number }; output: RepairResult };
+  retry_decision: { input: RetryParams; output: RetryDecision };
   session_plan: { input: { events: LogEvent[]; params: ContextParams }; output: ContextPlan };
 };
 
@@ -41,6 +55,10 @@ export class WasmTools implements SearchEngine {
 
   sessionRepair(events: LogEvent[], now: number, signal?: AbortSignal) {
     return this.call('session_repair', { events, now }, signal);
+  }
+
+  retryDecision(params: RetryParams, signal?: AbortSignal) {
+    return this.call('retry_decision', params, signal);
   }
 
   sessionPlan(events: LogEvent[], params: ContextParams, signal?: AbortSignal) {

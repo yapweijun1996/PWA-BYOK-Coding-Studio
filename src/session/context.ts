@@ -40,10 +40,6 @@ export interface ManageResult {
 /** Cheap estimate for text the engine has not seen yet (a pending user message). Matches the engine's four characters per token. */
 export const estimateTokens = (text: string) => Math.ceil(text.length / 4) + 4;
 
-const OVERFLOW = /context[_ ]length|context window|maximum context|too many tokens|prompt is too long|input is too long/i;
-/** One place that recognises a provider's "request too large" answer (Phase D replaces this with the failure-code mapper). */
-export const isContextOverflow = (message: string | undefined) => !!message && OVERFLOW.test(message);
-
 // Pruning is cheap and repeats until nothing is left to prune. One summary per call: summarising a summary again
 // loses detail, and if one summary is not enough the next request compacts again with newer evidence.
 const MAX_ROUNDS = 3;
