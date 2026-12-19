@@ -232,6 +232,13 @@ Each phase is one reviewable change set with its own tests. A phase starts only 
 - **Risk:** IndexedDB eviction on iOS. Sessions are convenience, not backup; say so in the UI.
 
 ### Phase B: Tool pipeline hardening
+**Status: built 2026-12-19.** Deviations from the plan below, all deliberate:
+- **No new Rust.** Size bounding, head-and-tail and window slicing are small string operations; moving 100 KB of text across the Worker boundary costs more than doing them in TypeScript (the finding in `ARCHITECTURE.md` section 5.2), so they live in `src/tools/result-bound.ts`. Argument validation stays in the dispatcher's strict `parseArgs` and the pi schemas, the single source of truth; a second validator in the engine would duplicate it. Parallel or exclusive classification is a field on each tool (`executionMode`).
+- **E3 patch parse is not built.** It depends on open decision 3 (whole-file `put` or hunk patches), which changes token cost and the review UI. The existing `propose_patch` stays.
+- **No "frozen per-step tool set" code.** The tool set and mode are fixed per run and the mode picker is disabled during a run, so the property holds by construction; `tools-test` checks the execution modes and `headless-agent --tools` the ordering.
+- **Locator.** `read_file` uses `nextOffset` into the file itself (no spill needed for a workspace file); only other oversized results are spilled and read with `read_spill`.
+- **Spill GC** is `SpillStore.purge(sessionId)`; nothing calls it yet because no UI deletes a session.
+- The approvals code is unchanged; its existing tests pass.
 - **Engine (E2, E3):** argument validation, parallel or exclusive classification, unified error codes, result size bound and preview, patch parse and validate.
 - **Host:** fixed stage order in one function; argument freeze; frozen per-step tool set; `SpillStore` on OPFS; running tools; approvals unchanged.
 - **Touches:** `crates/studio-core`; `src/tools/dispatcher.ts`, `src/tools/agent-adapter.ts`, `src/tools/approvals.ts` (audit events only).

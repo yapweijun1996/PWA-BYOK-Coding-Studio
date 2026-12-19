@@ -20,6 +20,7 @@ export class WasmTools implements SearchEngine {
   private worker?: Worker;
   private nextId = 0;
   private fail?: (error: Error) => void;
+  private queue: Promise<unknown> = Promise.resolve();
 
   grep(input: Operations['grep']['input'], signal?: AbortSignal) {
     return this.call('grep', input, signal);
@@ -47,13 +48,20 @@ export class WasmTools implements SearchEngine {
     this.worker = undefined;
   }
 
-  // The workspace processes tools sequentially. An interrupted request replaces the worker
-  // so expensive WASM work cannot delay the next request.
-  private async call<K extends keyof Operations>(
+  // Reads may run concurrently in the agent, but the worker handles one request at a time: calls wait their turn.
+  // A request that is cancelled replaces the worker so expensive WASM work cannot delay the next request.
+  private call<K extends keyof Operations>(
+    op: K, payload: Operations[K]['input'], signal?: AbortSignal,
+  ): Promise<Operations[K]['output']> {
+    const turn = this.queue.then(() => this.run(op, payload, signal), () => this.run(op, payload, signal));
+    this.queue = turn.catch(() => undefined);
+    return turn;
+  }
+
+  private async run<K extends keyof Operations>(
     op: K, payload: Operations[K]['input'], signal?: AbortSignal,
   ): Promise<Operations[K]['output']> {
     signal?.throwIfAborted();
-    if (this.fail) throw new Error('WASM worker is busy');
     const worker = this.worker ??= new Worker(new URL('../tools.worker.js', import.meta.url), { type: 'module' });
     const id = ++this.nextId;
     try {

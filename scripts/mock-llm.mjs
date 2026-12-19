@@ -17,6 +17,12 @@ function plan(messages) {
   const u = (typeof user?.content === 'string' ? user.content : JSON.stringify(user?.content)).toLowerCase();
   if (u.includes('count messages')) return { kind: 'text', text: `MESSAGE_COUNT:${messages.length}` };
   if (u.includes('slow reply')) return { kind: 'slow', text: 'partial ' };
+  const big = 'abcdefghij'.repeat(8000); // 80000 chars, above the read chunk
+  if (u.includes('parallel reads')) return { kind: 'tools', calls: [['read_file', { path: 'src/a.js' }], ['read_dir', {}], ['search_text', { pattern: 'answer', literal: true }]] };
+  if (u.includes('reads around a write')) return { kind: 'tools', calls: [['read_file', { path: 'src/a.js' }], ['write_file', { path: 'src/order.txt', content: 'ordered\n' }], ['read_file', { path: 'src/order.txt' }]] };
+  if (u.includes('create big file')) return { kind: 'tool', name: 'write_file', args: { path: 'src/big.txt', content: big } };
+  if (u.includes('read big file window')) return { kind: 'tool', name: 'read_file', args: { path: 'src/big.txt', offset: 70000, max_chars: 20000 } };
+  if (u.includes('read big file')) return { kind: 'tool', name: 'read_file', args: { path: 'src/big.txt' } };
   if (u.includes('list the files')) return { kind: 'tool', name: 'read_dir', args: {} };
   if (u.includes('search for the text')) return { kind: 'tool', name: 'search_text', args: { pattern: 'answer', literal: true } };
   if (u.includes('create src/note.txt')) return { kind: 'tool', name: 'write_file', args: { path: 'src/note.txt', content: 'Reviewed.\n' } };
@@ -60,11 +66,15 @@ http.createServer((req, res) => {
       res.on('close', () => clearTimeout(timer));
       return;
     }
-    if (p.kind === 'tool') {
-      res.write(chunk({ tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: p.name, arguments: '' } }] }, null));
-      const json = JSON.stringify(p.args);
-      res.write(chunk({ tool_calls: [{ index: 0, function: { arguments: json.slice(0, 8) } }] }, null));
-      res.write(chunk({ tool_calls: [{ index: 0, function: { arguments: json.slice(8) } }] }, null));
+    if (p.kind === 'tool' || p.kind === 'tools') {
+      const calls = p.kind === 'tool' ? [[p.name, p.args]] : p.calls;
+      // One tool call keeps the id call_1 (older tests rely on it); several get call_1, call_2, ...
+      calls.forEach(([name, args], index) => {
+        res.write(chunk({ tool_calls: [{ index, id: `call_${index + 1}`, type: 'function', function: { name, arguments: '' } }] }, null));
+        const json = JSON.stringify(args);
+        res.write(chunk({ tool_calls: [{ index, function: { arguments: json.slice(0, 8) } }] }, null));
+        res.write(chunk({ tool_calls: [{ index, function: { arguments: json.slice(8) } }] }, null));
+      });
       res.write(chunk({}, 'tool_calls'));
     } else {
       res.write(chunk({ content: p.text }, null));

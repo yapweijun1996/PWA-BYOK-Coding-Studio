@@ -2,6 +2,7 @@ import { VfsError } from '../vfs/errors';
 import { collisionKey, normalizePath } from '../vfs/path';
 import type { Op, Workspace } from '../vfs/workspace';
 import { ApprovalStore, hashArgs, type ApprovalRequest } from './approvals';
+import { BOUNDS, headAndTail, sliceWindow } from './result-bound';
 
 export interface GrepMatch {
   path: string;
@@ -36,7 +37,7 @@ export type ToolResult =
   | { status: 'error'; code: string; message: string };
 
 export const LIMITS = {
-  readChars: 256_000,
+  readChars: BOUNDS.readChunk,
   dirEntries: 1000,
   searchMatches: 200,
   searchFileBytes: 1_000_000,
@@ -101,7 +102,7 @@ export class ToolDispatcher {
         case 'read_dir':
           return this.readDir(parseArgs(call.args, { path: 'string?' }));
         case 'read_file':
-          return await this.readFile(parseArgs(call.args, { path: 'string', max_chars: 'number?' }));
+          return await this.readFile(parseArgs(call.args, { path: 'string', max_chars: 'number?', offset: 'number?' }));
         case 'search_text':
           return await this.searchText(parseArgs(call.args, { pattern: 'string', literal: 'boolean?', ignore_case: 'boolean?', path: 'string?', max_matches: 'number?' }), host.signal);
         case 'write_file':
@@ -143,11 +144,25 @@ export class ToolDispatcher {
     return { status: 'ok', output: { entries: entries.slice(0, LIMITS.dirEntries), truncated: entries.length > LIMITS.dirEntries, revision: this.ws.revision } };
   }
 
+  /**
+   * A read returns at most one chunk. Without offset or max_chars a larger file gives its head and tail plus the
+   * offset to continue from; with them the exact window is returned, so any part of a file can be read.
+   */
   private async readFile(a: Args): Promise<ToolResult> {
-    const max = Math.min(Math.max(1, Math.floor((a.max_chars as number | undefined) ?? LIMITS.readChars)), LIMITS.readChars);
     const path = this.checkedPath(a.path as string);
     const { text, hash, revision } = await this.ws.readText(path);
-    return { status: 'ok', output: { path, content: text.slice(0, max), truncated: text.length > max, hash, revision } };
+    const windowed = a.offset !== undefined || a.max_chars !== undefined;
+    if (!windowed && text.length > LIMITS.readChars) {
+      const { head, tail, omitted } = headAndTail(text, BOUNDS.readHead, LIMITS.readChars - BOUNDS.readHead);
+      return { status: 'ok', output: { path, content: head, tail, truncated: true, totalChars: text.length, nextOffset: head.length, omitted, hash, revision } };
+    }
+    const max = Math.min(Math.max(1, Math.floor((a.max_chars as number | undefined) ?? LIMITS.readChars)), LIMITS.readChars);
+    const offset = Math.max(0, Math.floor((a.offset as number | undefined) ?? 0));
+    const { content, start, end } = sliceWindow(text, offset, max);
+    return {
+      status: 'ok',
+      output: { path, content, offset: start, truncated: end < text.length, totalChars: text.length, ...(end < text.length ? { nextOffset: end } : {}), hash, revision },
+    };
   }
 
   private async searchText(a: Args, signal?: AbortSignal): Promise<ToolResult> {

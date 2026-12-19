@@ -2,6 +2,7 @@
 // Add --openai to use OPENAI_API_KEY from .env with a trusted loopback Vite server.
 // Add --offline to verify service-worker reload against a production build.
 // Add --preview to run just the local site preview flow.
+// Add --tools to run just the tool pipeline flow (parallel reads, ordering around writes, big file reads).
 // Add --session to run just the session event log flow (needs the mock's slow and count triggers).
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -18,6 +19,7 @@ const useOpenAI = args.includes('--openai');
 const testOfflineReload = args.includes('--offline');
 const previewOnly = args.includes('--preview');
 const sessionOnly = args.includes('--session');
+const toolsOnly = args.includes('--tools');
 const url = new URL(args.find((arg) => !arg.startsWith('--')) ?? 'http://127.0.0.1:4178/agent-workspace.html');
 let key;
 if (useOpenAI) {
@@ -878,6 +880,55 @@ async function sendText(tab, text, mode = 'ask') {
   }`);
 }
 
+async function runTools() {
+  const tab = await open();
+  // 1. Three reads in one step all finish and each call gets its own result, in call order.
+  await sendText(tab, 'Do parallel reads now.');
+  assert.match((await finished(tab)).result, /TOOL_RESULT_SEEN/);
+  let log = await readLog(tab);
+  let results = log.events.filter((event) => event.type === 'tool/result').map((event) => event.data.message.toolCallId);
+  assert.deepEqual(results, ['call_1', 'call_2', 'call_3']);
+  assert.ok(log.events.filter((event) => event.type === 'tool/result').every((event) => !event.data.message.isError));
+  console.log('PASS three reads in one step each return a result');
+
+  // 2. A write between two reads keeps source order: the second read sees the file the write created.
+  await sendText(tab, 'Do reads around a write now.', 'code');
+  await reviewed(tab);
+  await click(tab, '#approve');
+  assert.match((await finished(tab)).result, /TOOL_RESULT_SEEN/);
+  log = await readLog(tab);
+  const turnStart = log.events.map((event) => event.type).lastIndexOf('turn/start');
+  const turn = log.events.slice(turnStart).filter((event) => event.type === 'tool/result');
+  assert.deepEqual(turn.map((event) => event.data.message.toolCallId), ['call_1', 'call_2', 'call_3']);
+  assert.ok(turn.every((event) => !event.data.message.isError), 'no result failed: ' + JSON.stringify(turn.map((event) => event.data.message.content)));
+  assert.match(JSON.stringify(turn[2].data.message.content), /ordered/);
+  console.log('PASS a write between two reads keeps source order');
+
+  // 3. A big file comes back as head, tail and a continuation offset; a window reads the middle exactly.
+  await sendText(tab, 'Please create big file now.', 'code');
+  await reviewed(tab);
+  await click(tab, '#approve');
+  await finished(tab);
+  await sendText(tab, 'Please read big file now.');
+  await finished(tab);
+  log = await readLog(tab);
+  const lastResult = (type) => log.events.filter((event) => event.type === type).at(-1);
+  const preview = JSON.parse(lastResult('tool/result').data.message.content[0].text);
+  assert.equal(preview.truncated, true);
+  assert.equal(preview.totalChars, 80000);
+  assert.ok(preview.content.length + preview.tail.length <= 32000);
+  assert.equal(preview.nextOffset, preview.content.length);
+  await sendText(tab, 'Please read big file window now.');
+  await finished(tab);
+  log = await readLog(tab);
+  const windowed = JSON.parse(lastResult('tool/result').data.message.content[0].text);
+  assert.equal(windowed.offset, 70000);
+  assert.equal(windowed.content.length, 10000, 'window stops at the end of the file');
+  assert.equal(windowed.nextOffset, undefined);
+  assert.equal(windowed.content, 'abcdefghij'.repeat(1000));
+  console.log('PASS a big file returns head, tail and an offset, and a window reads the rest');
+}
+
 async function runSession() {
   const tab = await open();
   // 1. A finished turn survives a reload and its context reaches the next request.
@@ -1457,6 +1508,7 @@ try {
   if (useOpenAI) await runOpenAI();
   else if (previewOnly) await runStaticPreview();
   else if (sessionOnly) await runSession();
+  else if (toolsOnly) await runTools();
   else await runMock();
 } finally {
   socket?.close();

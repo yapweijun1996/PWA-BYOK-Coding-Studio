@@ -11,6 +11,7 @@ import { ApprovalStore } from './tools/approvals';
 import { renderUnifiedDiff } from './tools/diff-view';
 import { ToolDispatcher } from './tools/dispatcher';
 import { mockModel } from './tools/mock-model';
+import { SpillStore } from './tools/spill-store';
 import { WasmTools } from './tools/worker-client';
 import { VfsError } from './vfs/errors';
 import { OpfsStore } from './vfs/store';
@@ -439,10 +440,10 @@ function main() {
           tools: workspaceTools(dispatcher, workspace, worker, review, {
             asked: (approval) => log.approvalAsked(approval),
             decided: (id, outcome) => log.approvalDecided(id, outcome),
-          }),
+          }, new SpillStore(opened.info.id)),
         },
         streamFn: (activeModel, context, options) => models.streamSimple(activeModel, context, { ...options, ...opts }),
-        toolExecution: 'sequential',
+        toolExecution: 'parallel', // each tool says whether it may overlap (see workspaceTools)
         beforeToolCall: async ({ toolCall }) => {
           if (dispatcher.isMutating(toolCall.name)) {
             if (!dispatcher.canWrite) return { block: true, reason: 'This agent mode can only read files' };
