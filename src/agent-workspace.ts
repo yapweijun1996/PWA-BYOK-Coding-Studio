@@ -139,7 +139,7 @@ function showPanel(name: keyof typeof panelHeadings, focus = false) {
 
 function setStatus(text: string) {
   status.textContent = text;
-  status.dataset.state = text === 'Ready' ? 'ready' : '';
+  status.dataset.state = text === 'Ready' ? 'ready' : /fail|unavailable|rejected|^Enter your|^Remove the|^Start a new/i.test(text) ? 'error' : '';
 }
 
 function responseLines(messages: AgentMessage[]) {

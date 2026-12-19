@@ -157,7 +157,6 @@
     <aside id="agent-pane" class="pane agent-pane" aria-labelledby="agent-heading">
       <div class="pane-heading">
         <h2 id="agent-heading" tabindex="-1">AI Agent</h2>
-        <p id="status" role="status">Opening workspace&hellip;</p>
       </div>
       <p id="agent-access" class="agent-access" role="status">Ask · Read access to the provider’s demo workspace</p>
       <section class="output-panel" aria-labelledby="result-heading" tabindex="0">
@@ -171,16 +170,18 @@
       </section>
       <section id="ask-panel" class="ask-panel" role="group" aria-label="The agent is waiting for you" hidden></section>
       <form id="run-form" aria-label="Agent composer">
+        <p id="status" class="composer-status" role="status" aria-live="polite">Opening workspace&hellip;</p>
         <p id="agent-hint" class="composer-hint">Local mock uses scripted examples. Choose OpenAI in Settings for coding requests.</p>
         <label class="sr-only" for="agent-prompt">Request</label>
         <textarea id="agent-prompt" placeholder="Ask the agent…" rows="3" aria-describedby="agent-access agent-hint" required disabled></textarea>
         <div class="actions run-actions">
-          <label class="sr-only" for="agent-mode">Agent mode</label>
+          <label class="mode-label" for="agent-mode">Mode</label>
           <select id="agent-mode" aria-describedby="agent-access" disabled>
             <option value="ask">Ask</option>
             <option value="plan">Plan</option>
             <option value="code">Code</option>
           </select>
+          <span id="send-shortcut" class="shortcut" aria-hidden="true">Ctrl/⌘ + Enter to send</span>
           <button id="run" class="primary" aria-keyshortcuts="Control+Enter Meta+Enter" title="Send (Ctrl+Enter or Command+Enter)" disabled>Send</button>
           <button id="stop" type="button" disabled>Stop</button>
         </div>

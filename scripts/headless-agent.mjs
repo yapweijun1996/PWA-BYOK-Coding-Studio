@@ -966,6 +966,9 @@ async function runProviders() {
     await sendText(tab, 'List the files.', 'ask');
     const done = await finished(tab);
     assert.equal(done.status, 'Agent failed');
+    // The failure shows right above the prompt, in red, and is announced politely to screen readers.
+    assert.equal(await evaluate(tab, "document.querySelector('#run-form #status').dataset.state"), 'error');
+    assert.equal(await evaluate(tab, "document.querySelector('#status').getAttribute('aria-live')"), 'polite');
     assert.match(done.result, new RegExp(`${c.label} request failed \\(HTTP 401\\)`));
     const calls = await evaluate(tab, 'window.__calls');
     assert.ok(calls.length >= 1, 'the request went out');
@@ -1141,6 +1144,9 @@ async function runProviders() {
   await evaluate(tab, "document.querySelector('#settings-dialog').close()");
   await switchPanel(tab, 'agent').catch(() => undefined);
   const sizes = await evaluate(tab, `Object.fromEntries(['#run', '#stop', '#agent-mode', '#model-chip', '.composer-examples summary'].map((s) => [s, Math.round(document.querySelector(s).getBoundingClientRect().height)]))`);
+  assert.equal(await evaluate(tab, "document.querySelector('label[for=agent-mode]').offsetParent !== null && document.querySelector('label[for=agent-mode]').textContent"), 'Mode', 'the mode has a visible label');
+  assert.match(await evaluate(tab, "document.querySelector('#send-shortcut').textContent"), /Enter to send/);
+  assert.equal(await evaluate(tab, "document.querySelector('#status').getBoundingClientRect().bottom <= document.querySelector('#agent-prompt').getBoundingClientRect().top"), true, 'the status sits directly above the prompt');
   for (const [selector, height] of Object.entries(sizes)) assert.ok(height >= 44, `${selector} is ${height}px tall, under 44px`);
   await click(tab, '#open-settings');
   await evaluate(tab, 'window.__calls.length = 0');
