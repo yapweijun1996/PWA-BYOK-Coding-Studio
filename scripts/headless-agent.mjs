@@ -72,7 +72,8 @@ async function send(method, params, sessionId) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       pending.delete(messageId);
-      reject(new Error('Chrome did not respond to ' + method));
+      const detail = typeof params?.expression === 'string' ? ` (${params.expression.trim().slice(0, 140).replace(/\s+/g, ' ')})` : '';
+      reject(new Error('Chrome did not respond to ' + method + detail));
     }, 10_000);
     pending.set(messageId, (reply) => {
       clearTimeout(timer);
