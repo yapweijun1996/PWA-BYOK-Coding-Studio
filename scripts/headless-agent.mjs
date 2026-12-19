@@ -952,7 +952,15 @@ async function runProviders() {
     assert.equal(await evaluate(tab, "document.querySelector('#provider-model').value"), c.model, 'the default model is selected');
     assert.equal(await evaluate(tab, "!document.querySelector('#provider-routing-field').hidden"), c.value === 'openrouter', 'only OpenRouter offers provider routing');
     assert.equal(await evaluate(tab, "document.querySelector('#provider-key').value"), '', 'a provider with no key starts empty');
+    // Without a key the line above the prompt says so, names the model, and Send explains itself.
+    assert.equal(await evaluate(tab, "document.querySelector('#agent-hint').dataset.state"), 'needs-key');
+    assert.match(await evaluate(tab, "document.querySelector('#agent-hint .hint-note').textContent"), new RegExp(`Add your ${c.label} API key`));
+    assert.match(await evaluate(tab, "document.querySelector('#model-chip').textContent"), new RegExp(`^${c.label} · ${c.model.replace(/[.]/g, '\\.')}`));
+    assert.match(await evaluate(tab, "document.querySelector('#run').title"), /API key in Settings first/);
     await fill('#provider-key', 'sk-fake-' + c.value);
+    assert.equal(await evaluate(tab, "document.querySelector('#agent-hint').dataset.state"), '', 'typing the key clears the warning');
+    assert.equal(await evaluate(tab, "document.querySelector('#agent-hint .hint-note').textContent"), '');
+    assert.match(await evaluate(tab, "document.querySelector('#run').title"), /Ctrl\+Enter/);
     await switchPanel(tab, 'agent').catch(() => undefined);
     await evaluate(tab, 'window.__calls.length = 0');
     await sendText(tab, 'List the files.', 'ask');
@@ -1086,6 +1094,7 @@ async function runProviders() {
   await comboChoose(tab, 'provider-routing', 'deepinfra');
   await comboChoose(tab, 'provider-routing', 'together');
   assert.deepEqual((await comboChips(tab, 'provider-routing')).sort(), ['deepinfra', 'together']);
+  assert.match(await evaluate(tab, "document.querySelector('#model-chip').textContent"), /OpenRouter · openai\/gpt-4\.1-mini · only deepinfra, together/, 'the line above the prompt shows the provider restriction');
   await evaluate(tab, 'window.__calls.length = 0');
   await sendText(tab, 'List the files.', 'ask');
   await finished(tab);
@@ -1123,7 +1132,17 @@ async function runProviders() {
   await typeModel('acme/brand-new-model');
   assert.equal(await evaluate(tab, "document.querySelector('#provider-model').value"), 'acme/brand-new-model', 'leaving the box keeps the typed name');
   assert.match(await evaluate(tab, "document.querySelector('#models-status').textContent"), /Custom model.*128k context/);
-  assert.match(await evaluate(tab, "document.querySelector('#agent-hint').textContent"), /OpenRouter · acme\/brand-new-model/);
+  assert.match(await evaluate(tab, "document.querySelector('#model-chip').textContent"), /OpenRouter · acme\/brand-new-model · (only relace · )?custom model/, 'and flags a custom model');
+  // The model line opens Settings at the right field; the composer controls are big enough to tap.
+  await evaluate(tab, "document.querySelector('#settings-dialog').close()");
+  await evaluate(tab, "document.querySelector('#model-chip').click()");
+  assert.equal(await evaluate(tab, "document.querySelector('#settings-dialog').open"), true, 'the model line opens Settings');
+  assert.equal(await evaluate(tab, "document.activeElement.id"), 'provider-model', 'focused on the model, since the key is there');
+  await evaluate(tab, "document.querySelector('#settings-dialog').close()");
+  await switchPanel(tab, 'agent').catch(() => undefined);
+  const sizes = await evaluate(tab, `Object.fromEntries(['#run', '#stop', '#agent-mode', '#model-chip', '.composer-examples summary'].map((s) => [s, Math.round(document.querySelector(s).getBoundingClientRect().height)]))`);
+  for (const [selector, height] of Object.entries(sizes)) assert.ok(height >= 44, `${selector} is ${height}px tall, under 44px`);
+  await click(tab, '#open-settings');
   await evaluate(tab, 'window.__calls.length = 0');
   await sendText(tab, 'List the files.', 'ask');
   await finished(tab);

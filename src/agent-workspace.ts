@@ -298,10 +298,32 @@ function main() {
     const online = navigator.onLine;
     connection.dataset.state = online ? 'online' : 'offline';
     connection.textContent = online ? 'Online' : 'Offline · Local editing available';
-    hint.textContent = !spec
-      ? 'Local mock uses scripted examples. Choose a provider in Settings for coding requests.'
-      : online ? `${spec.label} · ${currentModelId(spec)}` : `${spec.label} requires a connection. Your request stays in the composer.`;
+    renderHint(spec, online);
     updateControls();
+  };
+  // The line above the prompt says which model the next request goes to, with anything that changes where it goes, and what is
+  // missing. The model part is a button that opens Settings, so nothing has to be hunted for there.
+  const renderHint = (spec: ReturnType<typeof providerSpec>, online: boolean) => {
+    const needsKey = Boolean(spec) && !keyInput.value.trim();
+    hint.dataset.state = spec && online && needsKey ? 'needs-key' : '';
+    run.title = spec && needsKey ? `Add your ${spec.label} API key in Settings first` : 'Send (Ctrl+Enter or Command+Enter)';
+    if (!spec) { hint.textContent = 'Local mock uses scripted examples. Choose a provider in Settings for coding requests.'; return; }
+    if (!online) { hint.textContent = `${spec.label} requires a connection. Your request stays in the composer.`; return; }
+    const model = currentModelId(spec);
+    const only = spec.id === 'openrouter' ? routeBox.values : [];
+    const parts = [`${spec.label} · ${model}`];
+    if (only.length) parts.push(`only ${only.join(', ')}`);
+    if (!isKnownModel(spec.id, model)) parts.push('custom model');
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.id = 'model-chip';
+    chip.textContent = parts.join(' · ');
+    chip.title = 'Change the provider, key or model in Settings';
+    chip.onclick = () => { settings.showModal(); (needsKey ? keyInput : modelBox.input).focus(); };
+    const note = document.createElement('span');
+    note.className = 'hint-note';
+    if (needsKey) { note.dataset.state = 'needs-key'; note.textContent = `Add your ${spec.label} API key to send.`; }
+    hint.replaceChildren(chip, note);
   };
   const showRevision = (workspace?: Workspace) => {
     revision.dataset.state = workspace ? 'ready' : 'error';
@@ -363,6 +385,7 @@ function main() {
       routingStatus.textContent = error instanceof Error ? error.message : 'Could not list providers.';
     }
     remember();
+    updateConnection();
   };
   let modelIds: readonly string[] = [];
   const remember = () => {
@@ -506,8 +529,8 @@ function main() {
     updateConnection();
     void refreshRouting(routeBox.values);
   };
-  routeBox.onChange = () => remember();
-  keyInput.oninput = () => { remember(); showSaved(); updateControls(); };
+  routeBox.onChange = () => { remember(); updateConnection(); };
+  keyInput.oninput = () => { remember(); showSaved(); updateConnection(); };
   loadModelsButton.onclick = async () => {
     const spec = providerSpec(provider.value);
     const key = keyInput.value.trim();

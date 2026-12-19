@@ -396,6 +396,15 @@ input::placeholder { color: var(--muted); }
 .run-actions { justify-content: end; }
 .run-actions select { margin-inline-end: auto; }
 .composer-examples summary { cursor: pointer; }
+/* Touch targets: at least 44 CSS px tall, as the PWA mobile standard asks. */
+#run, #stop, #agent-mode, #model-chip { min-height: 44px; }
+.run-actions button { min-width: 44px; }
+.composer-examples summary { display: list-item; min-height: 44px; line-height: 44px; }
+.composer-hint { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem .5rem; margin: 0; }
+#model-chip { display: inline-flex; align-items: center; padding: 0 .65rem; border: 1px solid var(--border); border-radius: 999px; background: var(--panel-muted); color: var(--text); font-size: .75rem; font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+#model-chip:hover { border-color: var(--accent); }
+.composer-hint[data-state="needs-key"] #model-chip { border-color: var(--warning); }
+.composer-hint .hint-note[data-state="needs-key"] { color: var(--warning); }
 .composer-examples select { width: 100%; margin-top: .45rem; }
 .output-panel { flex: 1 0 4.5rem; min-height: 0; overflow: auto; padding: .65rem .85rem; }
 .output-panel:focus-visible { outline-offset: -2px; }
