@@ -953,10 +953,21 @@ async function runProviders() {
   assert.equal(await evaluate(tab, "document.querySelector('#provider-fields').hidden"), true, 'the mock has no key field');
   await pick('anthropic');
   assert.equal(await evaluate(tab, "document.querySelector('#provider-key').value"), 'sk-fake-anthropic');
-  assert.equal(await evaluate(tab, `(async () => {
-    const dump = JSON.stringify({ ...localStorage }) + JSON.stringify(await indexedDB.databases());
-    return dump.includes('sk-fake-');
-  })()`), false, 'keys are not persisted');
+  const stored = await evaluate(tab, `(async () => {
+    // Reads every record of every IndexedDB database, plus local and session storage and the OPFS manifest names.
+    let dump = JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage });
+    for (const { name } of await indexedDB.databases()) {
+      const db = await new Promise((resolve, reject) => { const r = indexedDB.open(name); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+      for (const store of db.objectStoreNames) {
+        const rows = await new Promise((resolve, reject) => { const r = db.transaction(store).objectStore(store).getAll(); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+        dump += JSON.stringify(rows);
+      }
+      db.close();
+    }
+    return { size: dump.length, leaked: dump.includes('sk-fake-') };
+  })()`);
+  assert.ok(stored.size > 1000, 'the scan really read the stored session data');
+  assert.equal(stored.leaked, false, 'keys are not persisted');
   await sendText(tab, 'Echo sk-fake-openai please', 'ask');
   assert.equal((await finished(tab)).status, 'Remove the API key from your request', 'another provider key typed into a request is blocked too');
   console.log('PASS keys of several providers are kept in memory, switch with the provider and are never persisted');
