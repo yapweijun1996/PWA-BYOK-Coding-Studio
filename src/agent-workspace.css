@@ -464,9 +464,9 @@ dialog::backdrop { background: #050810b8; }
 .checkpoints-body p { margin: 0; }
 .checkpoints-body input { flex: 1; min-width: 6rem; }
 .checkpoint-confirm .actions { justify-content: end; }
-.settings-fields, #openai-fields { display: grid; gap: .45rem; }
-#openai-fields { margin-top: .45rem; }
-#openai-scope { margin: 0; color: var(--muted); font-size: .78rem; }
+.settings-fields, #provider-fields { display: grid; gap: .45rem; }
+#provider-fields { margin-top: .45rem; }
+#provider-scope { margin: 0; color: var(--muted); font-size: .78rem; }
 .dialog-footer { border-top: 1px solid var(--border); display: flex; justify-content: end; }
 #archive-entries { max-height: 18rem; overflow: auto; }
 #archive-entries table { width: 100%; border-collapse: collapse; text-align: left; }

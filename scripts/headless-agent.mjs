@@ -2,6 +2,7 @@
 // Add --openai to use OPENAI_API_KEY from .env with a trusted loopback Vite server.
 // Add --offline to verify service-worker reload against a production build.
 // Add --preview to run just the local site preview flow.
+// Add --providers to run just the provider selection flow (fake keys; requests are answered in the page, nothing leaves the machine).
 // Add --features to run just the agent features flow (todo list, questions, plan review; needs the mock's todo, question and plan triggers).
 // Add --llm to run just the failure and retry flow (short idle watchdog and backoff; needs the mock's fail* triggers).
 // Add --context to run just the context management flow (small advertised model window, needs the mock's summary and overflow triggers).
@@ -26,6 +27,7 @@ const toolsOnly = args.includes('--tools');
 const contextOnly = args.includes('--context');
 const llmOnly = args.includes('--llm');
 const featuresOnly = args.includes('--features');
+const providersOnly = args.includes('--providers');
 const url = new URL(args.find((arg) => !arg.startsWith('--')) ?? 'http://127.0.0.1:4178/agent-workspace.html');
 if (contextOnly) url.search = '?mockWindow=2000&mockMaxTokens=300';
 if (llmOnly) url.search = '?mockIdleMs=800&mockRetryMs=50';
@@ -169,7 +171,7 @@ async function selectOpenAI(tab) {
   }`);
   await waitFor('OpenAI workspace', () => evaluate(tab,
     "document.querySelector('#provider').value === 'openai' && document.querySelector('#status').textContent === 'Ready'"));
-  assert.equal(await evaluate(tab, "document.querySelector('#openai-key').value === ''"), true);
+  assert.equal(await evaluate(tab, "document.querySelector('#provider-key').value === ''"), true);
 }
 
 async function openAIStorage(tab) {
@@ -191,7 +193,7 @@ async function openAIStorage(tab) {
 async function runOpenAI() {
   const tab = await open();
   await selectOpenAI(tab);
-  await evaluate(tab, "document.querySelector('#openai-key').focus()");
+  await evaluate(tab, "document.querySelector('#provider-key').focus()");
   await send('Input.insertText', { text: key }, tab);
   await click(tab, '#settings-dialog button');
   const original = { revision: 1, answer: 'export const answer = 42;\n', note: null };
@@ -229,7 +231,7 @@ async function runOpenAI() {
   assert.equal(/^export const answer = 44;?$/.test(persisted.answer?.trim() ?? ''), true);
   assert.equal(persisted.note?.trim() === 'Batch answer recorded.', true);
   assert.equal(await evaluate(tab, `(() => {
-    const key = document.querySelector('#openai-key').value;
+    const key = document.querySelector('#provider-key').value;
     return Boolean(key) && [localStorage, sessionStorage].every(store =>
       Object.keys(store).every(name => !name.includes(key) && !store.getItem(name).includes(key)));
   })()`), true, 'key appears in neither web storage area');
@@ -607,7 +609,7 @@ async function runComposer() {
   assert.equal(await fits(), true);
   assert.equal(await evaluate(tab, `(() => {
     const dialog = document.querySelector('#settings-dialog');
-    return !dialog.open && dialog.contains(document.querySelector('#openai-key'));
+    return !dialog.open && dialog.contains(document.querySelector('#provider-key'));
   })()`), true);
 
   await setFilter(tab, '#agent-prompt', '   ');
@@ -886,6 +888,76 @@ async function sendText(tab, text, mode = 'ask') {
     prompt.dispatchEvent(new Event('input'));
     document.querySelector('#run').click();
   }`);
+}
+
+async function runProviders() {
+  const tab = await open();
+  const pick = async (value) => {
+    await evaluate(tab, `{ const p = document.querySelector('#provider'); p.value = ${JSON.stringify(value)}; p.dispatchEvent(new Event('change')); }`);
+    await waitFor('workspace ready', () => evaluate(tab, "document.querySelector('#status').textContent === 'Ready'"));
+  };
+  const fill = (selector, text) => evaluate(tab, `{ const el = document.querySelector(${JSON.stringify(selector)}); el.value = ${JSON.stringify(text)}; el.dispatchEvent(new Event('input')); }`);
+  const visible = (selector) => evaluate(tab, `!document.querySelector(${JSON.stringify(selector)}).closest('[hidden]') && !document.querySelector(${JSON.stringify(selector)}).hidden`);
+  // The page answers every provider request itself with a 401, and records where the request was going.
+  await evaluate(tab, `{
+    window.__calls = [];
+    const real = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const request = new Request(input, init);
+      if (new URL(request.url).origin === location.origin || request.url.startsWith('http://127.0.0.1')) return real(input, init);
+      const headers = {};
+      request.headers.forEach((value, name) => { headers[name.toLowerCase()] = name === 'authorization' || name === 'x-api-key' ? 'present' : value; });
+      window.__calls.push({ url: request.url, headers, body: (await request.clone().text()).slice(0, 400) });
+      return new Response(JSON.stringify({ error: { message: 'bad key', type: 'authentication_error' } }), { status: 401, headers: { 'content-type': 'application/json' } });
+    };
+  }`);
+  await click(tab, '#open-settings');
+
+  const cases = [
+    { value: 'openai', label: 'OpenAI', host: 'api.openai.com', model: false },
+    { value: 'anthropic', label: 'Anthropic', host: 'api.anthropic.com', model: false },
+    { value: 'openrouter', label: 'OpenRouter', host: 'openrouter.ai', model: true },
+  ];
+  for (const c of cases) {
+    await pick(c.value);
+    assert.equal(await evaluate(tab, "document.querySelector('#provider-key-label').textContent"), `${c.label} API key`);
+    assert.equal(await evaluate(tab, "!document.querySelector('#provider-fields').hidden"), true);
+    assert.equal(await evaluate(tab, "!document.querySelector('#provider-model-field').hidden"), c.model, `${c.value} model field`);
+    assert.equal(await evaluate(tab, "document.querySelector('#provider-key').value"), '', 'the key never survives a provider change');
+    await fill('#provider-key', 'sk-fake-' + c.value);
+    await switchPanel(tab, 'agent').catch(() => undefined);
+    await evaluate(tab, 'window.__calls.length = 0');
+    await sendText(tab, 'List the files.', 'ask');
+    const done = await finished(tab);
+    assert.equal(done.status, 'Agent failed');
+    assert.match(done.result, new RegExp(`${c.label} request failed \\(HTTP 401\\)`));
+    const calls = await evaluate(tab, 'window.__calls');
+    assert.ok(calls.length >= 1, 'the request went out');
+    assert.equal(new URL(calls[0].url).host, c.host);
+    assert.ok(calls[0].headers['x-api-key'] === 'present' || calls[0].headers.authorization === 'present', 'the key is sent as an auth header');
+    if (c.value === 'anthropic') assert.equal(calls[0].headers['anthropic-dangerous-direct-browser-access'], 'true');
+    const log = JSON.stringify((await readLog(tab)).events);
+    assert.ok(!log.includes('sk-fake-'), 'the key is never written to the session log');
+    assert.equal(calls.length, 1, 'a 401 is not retried');
+    console.log(`PASS ${c.label}: fields, request target and auth, key kept out of the log`);
+  }
+
+  // A typed OpenRouter model reaches the request; an unknown one stops before anything is sent.
+  await pick('openrouter');
+  await fill('#provider-key', 'sk-fake-openrouter');
+  await fill('#provider-model', 'openai/gpt-4.1-mini');
+  await evaluate(tab, 'window.__calls.length = 0');
+  await sendText(tab, 'List the files.', 'ask');
+  await finished(tab);
+  assert.match((await evaluate(tab, 'window.__calls'))[0].body, /"model":"openai\/gpt-4\.1-mini"/);
+  await fill('#provider-model', 'no/such-model');
+  await evaluate(tab, 'window.__calls.length = 0');
+  await sendText(tab, 'List the files.', 'ask');
+  const bad = await finished(tab);
+  assert.notEqual(bad.status, 'Ready');
+  assert.equal(await evaluate(tab, 'window.__calls.length'), 0, 'nothing was sent for an unknown model');
+  assert.equal(await evaluate(tab, "document.querySelector('#run').disabled"), false, 'the composer is usable again');
+  console.log('PASS OpenRouter takes a typed model and refuses an unknown one before sending');
 }
 
 async function runFeatures() {
@@ -1776,6 +1848,7 @@ try {
   else if (contextOnly) await runContext();
   else if (llmOnly) await runLlm();
   else if (featuresOnly) await runFeatures();
+  else if (providersOnly) await runProviders();
   else await runMock();
 } finally {
   socket?.close();

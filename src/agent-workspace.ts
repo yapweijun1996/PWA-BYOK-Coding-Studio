@@ -1,6 +1,6 @@
 import { Agent, type AgentMessage } from '@earendil-works/pi-agent-core';
 import { createModels } from '@earendil-works/pi-ai';
-import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
+import { providerSpec, realModel, type RealProviderId } from './llm/providers';
 import './register-service-worker';
 import { SessionDb } from './session/db';
 import { makeRecorder, newSession, openSession, type OpenedSession } from './session/open';
@@ -25,11 +25,16 @@ import { Workspace } from './vfs/workspace';
 import { workspaceFiles } from './workspace-files';
 
 const MOCK_WORKSPACE_ID = 'byok-agent-demo';
-const OPENAI_WORKSPACE_ID = 'byok-agent-demo-openai';
+// One workspace serves every real provider (the id keeps its first name so existing browsers keep their files).
+const REAL_WORKSPACE_ID = 'byok-agent-demo-openai';
 const provider = document.querySelector<HTMLSelectElement>('#provider')!;
 const settings = document.querySelector<HTMLDialogElement>('#settings-dialog')!;
-const openAIFields = document.querySelector<HTMLElement>('#openai-fields')!;
-const keyInput = document.querySelector<HTMLInputElement>('#openai-key')!;
+const keyFields = document.querySelector<HTMLElement>('#provider-fields')!;
+const keyLabel = document.querySelector<HTMLElement>('#provider-key-label')!;
+const keyScope = document.querySelector<HTMLElement>('#provider-scope')!;
+const keyInput = document.querySelector<HTMLInputElement>('#provider-key')!;
+const modelField = document.querySelector<HTMLElement>('#provider-model-field')!;
+const modelInput = document.querySelector<HTMLInputElement>('#provider-model')!;
 const form = document.querySelector<HTMLFormElement>('#run-form')!;
 const promptInput = document.querySelector<HTMLTextAreaElement>('#agent-prompt')!;
 const modePicker = document.querySelector<HTMLSelectElement>('#agent-mode')!;
@@ -200,12 +205,9 @@ async function openWorkspace(id: string): Promise<Workspace> {
   return workspace;
 }
 
-function openAIModel(apiKey: string) {
-  const models = createModels();
-  models.setProvider(openaiProvider());
-  const model = models.getModel('openai', 'gpt-4.1-mini');
-  if (!model) throw new Error('The OpenAI demo model is unavailable');
-  return { models, model, opts: { apiKey } };
+/** The model for the selected provider: the scripted mock, or a real provider with the user's key. */
+function selectedModel(providerId: string, apiKey: string, modelId: string) {
+  return providerSpec(providerId) ? realModel(providerId as RealProviderId, apiKey, modelId) : mockModel('http://127.0.0.1:1234/v1', mockLimits());
 }
 
 /** The mock's window can be shrunk from the page address (?mockWindow=2000&mockMaxTokens=300) for tests. */
@@ -236,13 +238,18 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/** The limits shown in the context indicator; a half-typed model id falls back to the provider's default instead of failing. */
+function limitsModel(providerId: string, modelId: string) {
+  try { return selectedModel(providerId, '', modelId).model; } catch { return selectedModel(providerId, '', '').model; }
+}
+
 function limitsOf(model: { contextWindow: number; maxTokens: number }): ModelLimits {
   return { window: model.contextWindow, maxTokens: model.maxTokens };
 }
 
-function requestError(message: string): string {
+function requestError(label: string, message: string): string {
   const code = message.match(/\b(?:400|401|403|404|429|500|502|503)\b/)?.[0];
-  return code ? `OpenAI request failed (HTTP ${code}).` : 'OpenAI request failed.';
+  return code ? `${label} request failed (HTTP ${code}).` : `${label} request failed.`;
 }
 
 function main() {
@@ -262,28 +269,28 @@ function main() {
     });
   });
   const updateControls = () => {
-    const openAI = provider.value === 'openai';
+    const real = provider.value !== 'mock';
     const available = !providerBusy && Boolean(selectedWorkspace) && session?.status === 'open';
     newSessionButton.disabled = providerBusy || !selectedWorkspace;
     const online = navigator.onLine;
     const mode = selectedMode();
     const codeNeedsCleanEditor = mode === 'code' && fileEditing;
     provider.disabled = providerBusy || fileEditing;
-    keyInput.disabled = providerBusy || !openAI;
+    keyInput.disabled = modelInput.disabled = providerBusy || !real;
     promptInput.disabled = task.disabled = !available;
     modePicker.disabled = !available;
-    run.disabled = !available || !promptInput.value.trim() || (openAI && !online) || codeNeedsCleanEditor;
+    run.disabled = !available || !promptInput.value.trim() || (real && !online) || codeNeedsCleanEditor;
     const permissions = codeNeedsCleanEditor ? 'Code · Save or cancel the draft before sending' : modes[mode].access;
     if (access.textContent !== permissions) access.textContent = permissions;
   };
   const updateConnection = () => {
-    const openAI = provider.value === 'openai';
+    const spec = providerSpec(provider.value);
     const online = navigator.onLine;
     connection.dataset.state = online ? 'online' : 'offline';
     connection.textContent = online ? 'Online' : 'Offline · Local editing available';
-    hint.textContent = !openAI
-      ? 'Local mock uses scripted examples. Choose OpenAI in Settings for coding requests.'
-      : online ? 'OpenAI · gpt-4.1-mini' : 'OpenAI requires a connection. Your request stays in the composer.';
+    hint.textContent = !spec
+      ? 'Local mock uses scripted examples. Choose a provider in Settings for coding requests.'
+      : online ? `${spec.label} · ${currentModelId(spec)}` : `${spec.label} requires a connection. Your request stays in the composer.`;
     updateControls();
   };
   const showRevision = (workspace?: Workspace) => {
@@ -303,7 +310,8 @@ function main() {
       updateControls();
     },
   });
-  const workspaceId = () => provider.value === 'openai' ? OPENAI_WORKSPACE_ID : MOCK_WORKSPACE_ID;
+  const workspaceId = () => provider.value === 'mock' ? MOCK_WORKSPACE_ID : REAL_WORKSPACE_ID;
+  const currentModelId = (spec: { modelEditable: boolean; defaultModel: string }) => spec.modelEditable && modelInput.value.trim() ? modelInput.value.trim() : spec.defaultModel;
   const renderSession = () => {
     sentPrompt.textContent = '';
     sentPrompt.hidden = true;
@@ -343,7 +351,7 @@ function main() {
       contextInfo.textContent = '';
       renderTodos(session.status === 'open' ? latestTodos(session.events) : []);
       if (session.status === 'open') {
-        const limits = limitsOf((provider.value === 'openai' ? openAIModel('') : mockModel('http://127.0.0.1:1234/v1', mockLimits())).model);
+        const limits = limitsOf(limitsModel(provider.value, modelInput.value));
         const plan = await engine.sessionPlan(session.events, limits);
         if (plan.ok) {
           const compacted = session.derived.compactions ? ` · compacted ${session.derived.compactions}×` : '';
@@ -384,11 +392,18 @@ function main() {
   }
   document.querySelector<HTMLButtonElement>('#open-settings')!.onclick = () => settings.showModal();
   const selectWorkspace = async () => {
-    const openAI = provider.value === 'openai';
+    const spec = providerSpec(provider.value);
     providerBusy = true;
-    updateConnection();
     keyInput.value = '';
-    openAIFields.hidden = !openAI;
+    modelInput.value = '';
+    keyFields.hidden = !spec;
+    modelField.hidden = !spec?.modelEditable;
+    if (spec) {
+      keyLabel.textContent = spec.keyLabel;
+      modelInput.placeholder = spec.defaultModel;
+      keyScope.textContent = `The key stays in this tab. ${spec.label} receives your request and tool results from the demo workspace.`;
+    }
+    updateConnection();
     retryWorkspace.hidden = true;
     outputEmpty.hidden = false;
     sentPrompt.textContent = '';
@@ -397,7 +412,7 @@ function main() {
     setStatus('Opening workspace…');
     void files.setActiveWorkspace(undefined);
     try {
-      selectedWorkspace = await openWorkspace(openAI ? OPENAI_WORKSPACE_ID : MOCK_WORKSPACE_ID);
+      selectedWorkspace = await openWorkspace(workspaceId());
       await files.setActiveWorkspace(selectedWorkspace);
       await loadSession(false);
       setStatus('Ready');
@@ -414,6 +429,7 @@ function main() {
   };
   provider.onchange = selectWorkspace;
   modePicker.onchange = updateControls;
+  modelInput.oninput = updateConnection;
   retryWorkspace.onclick = () => void selectWorkspace();
   void selectWorkspace();
 
@@ -445,10 +461,10 @@ function main() {
     const mode = selectedMode();
     const allowWrites = mode === 'code';
     if (run.disabled || !workspace || !request.trim() || (allowWrites && fileEditing)) return;
-    const openAI = provider.value === 'openai';
-    const key = openAI ? keyInput.value.trim() : '';
-    if (openAI && !key) {
-      setStatus('Enter your OpenAI API key');
+    const spec = providerSpec(provider.value);
+    const key = spec ? keyInput.value.trim() : '';
+    if (spec && !key) {
+      setStatus(`Enter your ${spec.label} API key`);
       settings.showModal();
       keyInput.focus();
       return;
@@ -490,12 +506,12 @@ function main() {
     };
     try {
       const dispatcher = new ToolDispatcher(workspace, new ApprovalStore(), worker, agentPathAllowed, { allowWrites, trackUndo: true });
-      const { models, model, opts } = openAI ? openAIModel(key) : mockModel('http://127.0.0.1:1234/v1', mockLimits());
+      const { models, model, opts } = selectedModel(provider.value, key, modelInput.value);
       const recorder = makeRecorder(opened, sessionDb, () => key ? [key] : []);
       logger = new PiEventLogger(recorder, { mode: mode as AgentMode, provider: provider.value, model: model.id });
       const log = logger;
       const limits = limitsOf(model);
-      const policy = retryPolicy(!openAI);
+      const policy = retryPolicy(!spec);
       let lastResponse: ResponseInfo | undefined;
       let timedOut = false;
       const summarize = modelSummarizer(models, model, opts, limits.maxTokens);
@@ -657,7 +673,7 @@ function main() {
         await agent.continue();
       }
       const providerError = failure && failure.code !== 'ABORTED'
-        ? (openAI && agent.state.errorMessage ? requestError(agent.state.errorMessage) : (agent.state.errorMessage ?? failure.message))
+        ? (spec && agent.state.errorMessage ? requestError(spec.label, agent.state.errorMessage) : (agent.state.errorMessage ?? failure.message))
         : undefined;
       const lines = responseLines(agent.state.messages.slice(firstMessage));
       lines.unshift(...notes);

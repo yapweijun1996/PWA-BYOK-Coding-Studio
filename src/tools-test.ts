@@ -7,6 +7,7 @@ import { ToolDispatcher } from './tools/dispatcher';
 import { BOUNDS, headAndTail, sliceWindow } from './tools/result-bound';
 import { SpillStore } from './tools/spill-store';
 import { WasmTools } from './tools/worker-client';
+import { PROVIDERS, realModel } from './llm/providers';
 import { classifyFailure, retryAfterMs } from './llm/failure';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { buildSystemPrompt, promptSections } from './agent/prompt';
@@ -322,6 +323,28 @@ test('agent tools: plan review outcomes and questions come back as results', asy
   ok((await call(build({ action: 'skip', text: '' }), 'ask_user_question', { question: 'Which?' })).includes('skipped'), 'skip');
   const empty = await build({ action: 'skip', text: '' }).find((t) => t.name === 'exit_plan_mode')!.execute('c', { plan: ' ' } as never, undefined);
   ok(empty.isError, 'an empty plan is refused');
+});
+
+// ---------- providers ----------
+test('providers: every listed provider builds a model from the catalog', async () => {
+  eq(PROVIDERS.map((p) => p.id), ['openai', 'anthropic', 'openrouter'], 'the listed providers');
+  for (const spec of PROVIDERS) {
+    const { model, opts } = realModel(spec.id, 'k');
+    eq(model.id, spec.defaultModel, spec.id + ' default model');
+    ok(model.contextWindow > 0 && model.maxTokens > 0, spec.id + ' has limits for context management');
+    eq(opts.apiKey, 'k', 'key passed through');
+  }
+  eq(realModel('anthropic', 'k').model.api, 'anthropic-messages', 'Anthropic speaks its own API');
+});
+
+test('providers: only OpenRouter takes a typed model, and ids are checked', async () => {
+  eq(realModel('openrouter', 'k', 'openai/gpt-4.1-mini').model.id, 'openai/gpt-4.1-mini', 'typed OpenRouter model');
+  eq(realModel('openai', 'k', 'gpt-4.1').model.id, 'gpt-4.1-mini', 'a fixed provider ignores the typed model');
+  for (const bad of ['no/such-model', 'bad id', 'x'.repeat(101), '../x']) {
+    let message = '';
+    try { realModel('openrouter', 'k', bad); } catch (error) { message = (error as Error).message; }
+    ok(message.length > 0, 'rejected: ' + bad.slice(0, 20));
+  }
 });
 
 // ---------- runner ----------
