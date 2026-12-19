@@ -9,6 +9,9 @@ import { SpillStore } from './tools/spill-store';
 import { WasmTools } from './tools/worker-client';
 import { classifyFailure, retryAfterMs } from './llm/failure';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
+import { buildSystemPrompt, promptSections } from './agent/prompt';
+import { interactiveTools, type AskAnswer, type AskSpec } from './agent/agent-tools';
+import { latestTodos, parseTodos } from './agent/todo';
 import type { Workspace } from './vfs/workspace';
 
 // Key order is not part of JSON equality: the Rust engine writes object keys sorted.
@@ -264,6 +267,61 @@ test('retry decision (WASM): backoff, provider wait, caps', async () => {
   } finally {
     w.dispose();
   }
+});
+
+// ---------- agent features (Phase E) ----------
+test('prompt: sections are ordered and only the last one depends on the mode', async () => {
+  eq(promptSections('x').map((p) => p.id), ['role', 'tools', 'mode'], 'order');
+  const ask = buildSystemPrompt('Answer questions.');
+  const code = buildSystemPrompt('Propose changes.');
+  const head = promptSections('').slice(0, 2).map((p) => p.text).join('\n\n');
+  ok(ask.startsWith(head) && code.startsWith(head), 'the head is shared, so a provider can cache it');
+  ok(ask.endsWith('Answer questions.') && code.endsWith('Propose changes.'), 'the mode is last');
+});
+
+test('todo: strict parsing, one in progress, newest write wins', async () => {
+  eq(parseTodos({ items: [{ content: ' a ', status: 'pending' }] }), { ok: true, items: [{ content: 'a', status: 'pending' }] }, 'trimmed');
+  for (const bad of [{}, { items: 'x' }, { items: [{ content: '', status: 'pending' }] }, { items: [{ content: 'a', status: 'done' }] },
+    { items: [{ content: 'a', status: 'in_progress' }, { content: 'b', status: 'in_progress' }] }, { items: Array.from({ length: 21 }, () => ({ content: 'a', status: 'pending' })) }]) {
+    ok(!parseTodos(bad).ok, 'rejected: ' + JSON.stringify(bad).slice(0, 40));
+  }
+  const write = (seq: number, content: string) => ({ seq, type: 'todo/write', time: 1, ignorable: true, data: { items: [{ content, status: 'pending' }] } }) as never;
+  eq(latestTodos([write(3, 'old'), write(9, 'new')]).map((i) => i.content), ['new'], 'last write wins');
+  eq(latestTodos([]), [], 'empty');
+});
+
+const names = (mode: 'ask' | 'plan' | 'code') => interactiveTools({
+  mode, interaction: { ask: async () => ({ action: 'skip', text: '' }) }, onTodos: async () => undefined, onPlanDecision: () => undefined,
+}).map((t) => t.name);
+
+test('agent tools: each mode gets only its own interactive tools, all in order', async () => {
+  eq(names('ask'), ['ask_user_question'], 'ask');
+  eq(names('plan'), ['todo_write', 'exit_plan_mode', 'ask_user_question'], 'plan');
+  eq(names('code'), ['todo_write', 'ask_user_question'], 'code');
+  ok(interactiveTools({ mode: 'plan', interaction: { ask: async () => ({ action: 'skip', text: '' }) }, onTodos: async () => undefined, onPlanDecision: () => undefined })
+    .every((t) => t.executionMode === 'sequential'), 'blocking tools never overlap');
+});
+
+test('agent tools: plan review outcomes and questions come back as results', async () => {
+  const decisions: string[] = [];
+  const specs: AskSpec[] = [];
+  const build = (answer: AskAnswer) => interactiveTools({
+    mode: 'plan', onTodos: async () => undefined, onPlanDecision: (d) => decisions.push(d),
+    interaction: { ask: async (spec) => { specs.push(spec); return answer; } },
+  });
+  const call = async (tools: ReturnType<typeof build>, name: string, args: unknown) =>
+    JSON.stringify((await tools.find((t) => t.name === name)!.execute('c', args as never, undefined)).content);
+  ok((await call(build({ action: 'approve', text: '' }), 'exit_plan_mode', { plan: '# P' })).includes('approved'), 'approved');
+  ok((await call(build({ action: 'revise', text: 'add tests' }), 'exit_plan_mode', { plan: '# P' })).includes('add tests'), 'revision text returned');
+  ok((await call(build({ action: 'revise', text: '  ' }), 'exit_plan_mode', { plan: '# P' })).includes('dismissed'), 'a revision without text counts as dismissed');
+  ok((await call(build({ action: 'dismiss', text: '' }), 'exit_plan_mode', { plan: '# P' })).includes('dismissed'), 'dismissed');
+  eq(decisions, ['approved', 'revise', 'dismissed', 'dismissed'], 'decisions reported to the host');
+  eq(specs[0]!.body, '# P', 'the plan is shown to the user');
+  ok((await call(build({ action: 'option', option: 'src/a.js', text: '' }), 'ask_user_question', { question: 'Which?', options: ['src/a.js'] })).includes('src/a.js'), 'option');
+  ok((await call(build({ action: 'answer', text: 'both' }), 'ask_user_question', { question: 'Which?' })).includes('both'), 'typed answer');
+  ok((await call(build({ action: 'skip', text: '' }), 'ask_user_question', { question: 'Which?' })).includes('skipped'), 'skip');
+  const empty = await build({ action: 'skip', text: '' }).find((t) => t.name === 'exit_plan_mode')!.execute('c', { plan: ' ' } as never, undefined);
+  ok(empty.isError, 'an empty plan is refused');
 });
 
 // ---------- runner ----------

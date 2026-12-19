@@ -65,7 +65,8 @@ Owner direction 2026-12-19: we can always build our own engine in Rust WASM. [do
 - [x] Phase B tool pipeline hardening (result bound and spill, offset reads, parallel reads, queued WASM calls): built 2026-12-19, deviations in docs/HARNESS-REFERENCE-PLAN.md
 - [x] Phase C context management (token meter, pruning, compaction, overflow retry, context indicator): built 2026-12-19, deviations in docs/HARNESS-REFERENCE-PLAN.md
 - [x] Phase D failure codes and retry policy (mapper, retry decision, idle watchdog, Stop cancels waits): built 2026-12-19, deviations in docs/HARNESS-REFERENCE-PLAN.md
-- [ ] Phases E to F in order; E5 search index and E8 compiler independently
+- [x] Phase E agent features (prompt sections, todo_write, plan review, ask_user_question): built 2026-12-19, deviations in docs/HARNESS-REFERENCE-PLAN.md
+- [ ] Phase F in order; E5 search index and E8 compiler independently
 
 ## Later
 - [ ] Local Git, code-execution sandbox decision

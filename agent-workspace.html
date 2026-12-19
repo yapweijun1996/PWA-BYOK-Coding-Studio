@@ -163,11 +163,13 @@
       <section class="output-panel" aria-labelledby="result-heading" tabindex="0">
         <h2 id="result-heading" class="sr-only">Agent output</h2>
         <p class="session-bar"><span id="session-info" role="status">Opening session&hellip;</span><span id="context-info" title="Estimated size of the conversation sent to the model"></span><button id="new-session" class="compact" type="button" disabled>New session</button></p>
+        <ul id="todo-list" class="todo-list" aria-label="Agent task list" hidden></ul>
         <p id="sent-prompt" aria-label="Sent request" hidden></p>
         <pre id="result" aria-label="Agent response"></pre>
         <p id="output-empty" class="output-empty">Ask about the code or describe a change.</p>
         <button id="retry-workspace" class="compact" type="button" hidden>Retry opening workspace</button>
       </section>
+      <section id="ask-panel" class="ask-panel" role="group" aria-label="The agent is waiting for you" hidden></section>
       <form id="run-form" aria-label="Agent composer">
         <p id="agent-hint" class="composer-hint">Local mock uses scripted examples. Choose OpenAI in Settings for coding requests.</p>
         <label class="sr-only" for="agent-prompt">Request</label>

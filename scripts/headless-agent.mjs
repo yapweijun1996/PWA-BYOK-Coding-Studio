@@ -2,6 +2,7 @@
 // Add --openai to use OPENAI_API_KEY from .env with a trusted loopback Vite server.
 // Add --offline to verify service-worker reload against a production build.
 // Add --preview to run just the local site preview flow.
+// Add --features to run just the agent features flow (todo list, questions, plan review; needs the mock's todo, question and plan triggers).
 // Add --llm to run just the failure and retry flow (short idle watchdog and backoff; needs the mock's fail* triggers).
 // Add --context to run just the context management flow (small advertised model window, needs the mock's summary and overflow triggers).
 // Add --tools to run just the tool pipeline flow (parallel reads, ordering around writes, big file reads).
@@ -24,6 +25,7 @@ const sessionOnly = args.includes('--session');
 const toolsOnly = args.includes('--tools');
 const contextOnly = args.includes('--context');
 const llmOnly = args.includes('--llm');
+const featuresOnly = args.includes('--features');
 const url = new URL(args.find((arg) => !arg.startsWith('--')) ?? 'http://127.0.0.1:4178/agent-workspace.html');
 if (contextOnly) url.search = '?mockWindow=2000&mockMaxTokens=300';
 if (llmOnly) url.search = '?mockIdleMs=800&mockRetryMs=50';
@@ -886,6 +888,109 @@ async function sendText(tab, text, mode = 'ask') {
   }`);
 }
 
+async function runFeatures() {
+  const tab = await open();
+  const events = async () => (await readLog(tab)).events;
+  const panelOpen = () => waitFor('ask panel', () => evaluate(tab, "!document.querySelector('#ask-panel').hidden"));
+  const panelClosed = () => evaluate(tab, "document.querySelector('#ask-panel').hidden");
+  const panelText = () => evaluate(tab, "document.querySelector('#ask-panel').textContent");
+  const press = (label) => evaluate(tab, `[...document.querySelectorAll('#ask-panel button')].find((b) => b.textContent === ${JSON.stringify(label)}).click()`);
+  const typeAnswer = (text) => evaluate(tab, `{ const box = document.querySelector('#ask-panel textarea'); box.value = ${JSON.stringify(text)}; box.dispatchEvent(new Event('input')); }`);
+  const toolResults = (all) => all.filter((event) => event.type === 'tool/result').map((event) => event.data.message);
+  const lastResultText = async () => JSON.stringify(toolResults(await events()).at(-1).content);
+
+  // 1. The task list is one tool call, shown in the panel, kept in the log and restored after a reload.
+  await sendText(tab, 'Please make a todo list now.', 'code');
+  await finished(tab);
+  const items = () => evaluate(tab, "[...document.querySelectorAll('#todo-list li')].map((li) => li.dataset.status + ':' + li.textContent)");
+  const expectedTodos = ['completed:Read src/a.js', 'in_progress:Write the note', 'pending:Run the checks'];
+  assert.deepEqual(await items(), expectedTodos);
+  const written = (await events()).filter((event) => event.type === 'todo/write');
+  assert.equal(written.length, 1);
+  assert.equal(written[0].ignorable, true);
+  await reloadReady(tab);
+  assert.deepEqual(await items(), expectedTodos, 'the list survives a reload');
+  await click(tab, '#new-session');
+  await waitFor('new session', async () => (await sessionText(tab)) === 'New session');
+  assert.equal(await evaluate(tab, "document.querySelector('#todo-list').hidden"), true, 'a new session starts with no list');
+  console.log('PASS the task list is shown, logged and restored after a reload');
+
+  // 2. A blocking question: options, typed answers, skip, Stop, and a reload while waiting.
+  await sendText(tab, 'Please ask me a question.');
+  await panelOpen();
+  assert.match(await panelText(), /Which file should I change\?/);
+  assert.equal(await evaluate(tab, "document.querySelectorAll('#ask-panel [data-option]').length"), 2);
+  assert.match((await state(tab)).status, /Waiting for your answer/);
+  await press('src/note.txt');
+  await finished(tab);
+  assert.match(await lastResultText(), /src\/note\.txt/);
+  assert.equal(await panelClosed(), true);
+  await sendText(tab, 'Please ask me a question.');
+  await panelOpen();
+  await typeAnswer('both files');
+  await press('Send answer');
+  await finished(tab);
+  assert.match(await lastResultText(), /both files/);
+  await sendText(tab, 'Please ask me a question.');
+  await panelOpen();
+  await press('Skip');
+  await finished(tab);
+  assert.match(await lastResultText(), /skipped/);
+  await sendText(tab, 'Please ask me a question.');
+  await panelOpen();
+  await click(tab, '#stop');
+  assert.equal((await finished(tab)).status, 'Stopped');
+  assert.equal(await panelClosed(), true, 'Stop closes the question');
+  await sendText(tab, 'Please ask me a question.');
+  await panelOpen();
+  await reloadReady(tab);
+  assert.equal(await panelClosed(), true, 'a reload does not revive the question');
+  assert.ok(toolResults(await events()).some((message) => message.details?.code === 'TOOL_OUTCOME_UNKNOWN'), 'the unanswered call is marked unknown');
+  console.log('PASS ask_user_question blocks for options, typed answers and skip, and Stop or a reload ends it cleanly');
+
+  // 3. Plan review: revision, dismissal and approval. Approval selects Code mode for the user; it never grants a write.
+  await sendText(tab, 'Please submit the plan.', 'plan');
+  await panelOpen();
+  assert.match(await panelText(), /# Plan/);
+  await typeAnswer('add tests');
+  await press('Ask for changes');
+  await finished(tab);
+  assert.match(await lastResultText(), /add tests/);
+  assert.equal(await evaluate(tab, "document.querySelector('#agent-mode').value"), 'plan', 'a revision keeps Plan mode');
+  await sendText(tab, 'Please submit the plan.', 'plan');
+  await panelOpen();
+  await press('Dismiss');
+  await finished(tab);
+  assert.match(await lastResultText(), /dismissed/);
+  assert.equal(await evaluate(tab, "document.querySelector('#agent-mode').value"), 'plan');
+  await sendText(tab, 'Please submit the plan.', 'plan');
+  await panelOpen();
+  await press('Approve');
+  const approved = await finished(tab);
+  assert.match(await lastResultText(), /approved/);
+  assert.equal(await evaluate(tab, "document.querySelector('#agent-mode').value"), 'code', 'approval selects Code mode');
+  assert.equal(await evaluate(tab, "document.querySelector('#agent-prompt').value"), 'Implement the approved plan.');
+  assert.match(approved.status, /Plan approved/);
+  console.log('PASS plan review supports revision, dismissal and approval that selects Code mode');
+
+  // 4. Plan mode still rejects a write the model asks for right after an approved plan.
+  const before = await state(tab);
+  await sendText(tab, 'Please submit plan then write.', 'plan');
+  await panelOpen();
+  await press('Approve');
+  await finished(tab);
+  const after = await state(tab);
+  assert.equal(after.revision, before.revision, 'no revision was committed');
+  const run = (await events());
+  const lastTurn = run.slice(run.map((event) => event.type).lastIndexOf('turn/start'));
+  assert.equal(lastTurn.filter((event) => event.type === 'approval/asked').length, 0, 'no write was proposed for review');
+  const results = toolResults(lastTurn);
+  assert.equal(results.length, 2);
+  assert.equal(results[1].isError, true, 'the write was refused');
+  assert.equal(after.reviewing, false);
+  console.log('PASS an approved plan does not let Plan mode write');
+}
+
 async function runLlm() {
   const tab = await open();
   const tag = Date.now();
@@ -1670,6 +1775,7 @@ try {
   else if (toolsOnly) await runTools();
   else if (contextOnly) await runContext();
   else if (llmOnly) await runLlm();
+  else if (featuresOnly) await runFeatures();
   else await runMock();
 } finally {
   socket?.close();

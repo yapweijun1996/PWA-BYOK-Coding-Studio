@@ -495,3 +495,12 @@ dialog::backdrop { background: #050810b8; }
 }
 
 #context-info { margin-inline-start: 0.75rem; color: var(--muted, #667); font-variant-numeric: tabular-nums; }
+
+.todo-list { margin: 0 0 0.5rem; padding-inline-start: 1.25rem; font-size: 0.9em; }
+.todo-list li[data-status="completed"] { text-decoration: line-through; opacity: 0.7; }
+.todo-list li[data-status="in_progress"] { font-weight: 600; }
+.ask-panel { border: 1px solid var(--border, #999); border-radius: 6px; padding: 0.5rem 0.75rem; margin-block: 0.5rem; }
+.ask-panel h3 { margin: 0 0 0.25rem; font-size: 1em; }
+.ask-panel pre { max-height: 14rem; overflow: auto; white-space: pre-wrap; }
+.ask-panel textarea { display: block; width: 100%; box-sizing: border-box; }
+.ask-panel .actions { flex-wrap: wrap; margin-top: 0.5rem; }

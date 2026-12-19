@@ -41,6 +41,11 @@ export interface EventData {
    * Written with `ignorable: true`: why the next request is a retry. Between turns, after the failed turn's `turn/end`.
    * The failed attempt itself is the preceding `assistant/attempt`.
    */
+  /**
+   * Written with `ignorable: true`: the model's whole task list (the newest write wins). Not part of model history.
+   * The host reads it with `latestTodos`.
+   */
+  'todo/write': { items: { content: string; status: 'pending' | 'in_progress' | 'completed' }[] };
   'llm/retry': { attempt: number; code: string; status?: number; delayMs: number };
 }
 

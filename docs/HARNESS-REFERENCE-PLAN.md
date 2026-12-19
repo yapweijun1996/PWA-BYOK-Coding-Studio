@@ -286,6 +286,13 @@ Each phase is one reviewable change set with its own tests. A phase starts only 
 - **Risk:** pi-ai may retry internally. Confirm in its source before relying on "one call is one attempt".
 
 ### Phase E: Agent features
+**Status: built 2026-12-19.** Deviations from the plan below, all deliberate:
+- **No engine code.** The task list is an ignorable `todo/write` event read by a small host function, so older readers skip it and the format number does not change. The plan-exit handover and the question are blocking host tools; nothing here is a computation worth moving to Rust.
+- `exit_plan_mode` ends the run on approval. Approval selects Code mode and pre-fills a prompt for the user; it does not start a Code run by itself, so each write still goes through the normal per-change review.
+- A revision request without text counts as a dismissal. There is no timed question variant, as the plan said.
+- Approval and answers are not logged as `approval/*` events (those record dispatcher approvals); they are the tool results of the logged calls.
+- The prompt sections are three, not a registry: no `register()` disposer was added because nothing else registers sections yet.
+- Skills (the optional row in section 4.5) were not built.
 - **Build:** ordered system-prompt sections; `todo` tool; plan-exit review; blocking `ask_user_question`.
 - **Accept:** each feature has a mock-driven browser test; Plan mode still rejects every write at the dispatcher, including after an approved plan until the mode is Code.
 
