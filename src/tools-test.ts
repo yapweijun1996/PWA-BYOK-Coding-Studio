@@ -8,7 +8,7 @@ import { BOUNDS, headAndTail, sliceWindow } from './tools/result-bound';
 import { SpillStore } from './tools/spill-store';
 import { WasmTools } from './tools/worker-client';
 import { KeyStore } from './llm/key-store';
-import { catalogModelIds, loadModels, PROVIDERS, realModel, vendorOf } from './llm/providers';
+import { catalogModelIds, loadModels, modelChoices, modelFromListing, PROVIDERS, realModel, vendorOf } from './llm/providers';
 import { classifyFailure, retryAfterMs } from './llm/failure';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { buildSystemPrompt, promptSections } from './agent/prompt';
@@ -415,6 +415,40 @@ test('key store: keys round-trip, are ciphertext at rest and can be forgotten', 
   eq([...(await store.loadAll()).keys()], ['anthropic'], 'forget one');
   await store.forgetAll();
   eq((await store.loadAll()).size, 0, 'forget all');
+});
+
+const listing = (over: Record<string, unknown> = {}) => ({
+  id: 'deepseek/deepseek-v9-test', name: 'DeepSeek: V9 Test', context_length: 1_050_000,
+  pricing: { prompt: '0.00000002', completion: '0.0000001' }, top_provider: { max_completion_tokens: 65_536 },
+  supported_parameters: ['tools', 'reasoning', 'temperature'], architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] }, ...over,
+});
+
+test('providers: a model missing from the catalog is built from the provider listing', async () => {
+  const m = modelFromListing(listing())!;
+  eq([m.id, m.provider, m.api, m.contextWindow, m.maxTokens, m.reasoning, m.input], ['deepseek/deepseek-v9-test', 'openrouter', 'openai-completions', 1_050_000, 65_536, true, ['text', 'image']], 'fields from the listing');
+  eq([m.cost.input, m.cost.output], [0.02, 0.1], 'price per million tokens');
+  eq(modelFromListing(listing({ supported_parameters: ['temperature'] })), undefined, 'no tool support is refused');
+  eq(modelFromListing(listing({ context_length: 0 })), undefined, 'no context length is refused');
+  eq(modelFromListing(listing({ architecture: { output_modalities: ['image'] } })), undefined, 'non-text output is refused');
+  eq(modelFromListing(listing({ top_provider: { max_completion_tokens: 900_000 }, context_length: 100_000 }))!.maxTokens, 50_000, 'output limit stays inside the window');
+  eq(modelFromListing(listing({ top_provider: { max_completion_tokens: null } }))!.maxTokens, 16_384, 'missing limit gets a default');
+});
+
+test('providers: Load models learns unlisted OpenRouter models and they can be used', async () => {
+  const real = globalThis.fetch;
+  const keep = catalogModelIds('openrouter')[0]!;
+  globalThis.fetch = (async () => new Response(JSON.stringify({ data: [{ id: keep }, listing(), listing({ id: 'acme/no-tools', supported_parameters: [] })] }), { status: 200 })) as typeof fetch;
+  try {
+    const loaded = await loadModels('openrouter', 'k');
+    eq(loaded.usable, [keep, 'deepseek/deepseek-v9-test'].sort(), 'learned model joins the usable list');
+    eq(loaded.unknown, 1, 'the one without tools is counted');
+    ok(modelChoices('openrouter').includes('deepseek/deepseek-v9-test'), 'it shows in the picker list');
+    eq(realModel('openrouter', 'k', 'deepseek/deepseek-v9-test').model.contextWindow, 1_050_000, 'and builds a model with the listed limits');
+    eq(JSON.parse(localStorage.getItem('studio-extra-models') ?? '[]').map((m: { id: string }) => m.id), ['deepseek/deepseek-v9-test'], 'remembered for the next visit');
+  } finally {
+    globalThis.fetch = real;
+    localStorage.removeItem('studio-extra-models');
+  }
 });
 
 // ---------- runner ----------

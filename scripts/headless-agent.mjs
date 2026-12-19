@@ -1015,11 +1015,41 @@ async function runProviders() {
   await click(tab, '#load-models');
   await waitFor('models loaded', () => evaluate(tab, "/models for this key/.test(document.querySelector('#models-status').textContent)"));
   assert.deepEqual(await evaluate(tab, "[...document.querySelectorAll('#provider-model option')].map((o) => o.value)"), ['claude-haiku-5-5', 'claude-sonnet-5-5']);
-  assert.match(await evaluate(tab, "document.querySelector('#models-status').textContent"), /2 models for this key · 1 more are not in this app's catalog/);
+  assert.match(await evaluate(tab, "document.querySelector('#models-status').textContent"), /2 models for this key · 1 more cannot be used here/);
   assert.equal((await evaluate(tab, 'window.__listed')).key, 'sk-fake-anthropic');
   await evaluate(tab, "{ const el = document.querySelector('#provider-model'); el.value = 'claude-haiku-5-5'; el.dispatchEvent(new Event('change')); }");
   assert.match(await evaluate(tab, "document.querySelector('#agent-hint').textContent"), /Anthropic · claude-haiku-5-5/);
   console.log('PASS Load models lists what the key can use and the picked model shows in the composer');
+
+  // A model OpenRouter offers but the catalog lacks becomes selectable after Load models, and the request carries it.
+  await pick('openrouter');
+  await evaluate(tab, `{
+    const prior = window.fetch;
+    window.fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url;
+      if (url.startsWith('https://openrouter.ai/api/v1/models/user')) {
+        return new Response(JSON.stringify({ data: [
+          { id: 'deepseek/deepseek-v4.1-flash-1214', name: 'DeepSeek: DeepSeek V4.1 Flash 1214', context_length: 1050000,
+            pricing: { prompt: '0.00000002', completion: '0.0000001' }, top_provider: { max_completion_tokens: 65536 },
+            supported_parameters: ['tools', 'reasoning'], architecture: { input_modalities: ['text'], output_modalities: ['text'] } },
+          { id: 'deepseek/deepseek-chat' } ] }), { status: 200 });
+      }
+      return prior(input, init);
+    };
+  }`);
+  await click(tab, '#load-models');
+  await waitFor('openrouter models loaded', () => evaluate(tab, "/models for this key/.test(document.querySelector('#models-status').textContent)"));
+  const pickValue = (selector, value) => evaluate(tab, `{ const el = document.querySelector(${JSON.stringify(selector)}); el.value = ${JSON.stringify(value)}; el.dispatchEvent(new Event('change')); }`);
+  await pickValue('#provider-vendor', 'deepseek');
+  assert.deepEqual(await evaluate(tab, "[...document.querySelectorAll('#provider-model option')].map((o) => o.value)"), ['deepseek/deepseek-chat', 'deepseek/deepseek-v4.1-flash-1214']);
+  await pickValue('#provider-model', 'deepseek/deepseek-v4.1-flash-1214');
+  assert.match(await evaluate(tab, "document.querySelector('#agent-hint').textContent"), /deepseek-v4\.1-flash-1214/);
+  await evaluate(tab, 'window.__calls.length = 0');
+  await sendText(tab, 'List the files.', 'ask');
+  await finished(tab);
+  assert.match((await evaluate(tab, 'window.__calls'))[0].body, /"model":"deepseek\/deepseek-v4\.1-flash-1214"/);
+  assert.match(await evaluate(tab, "document.querySelector('#context-info').textContent"), /1050k|1\.05M|1000k/, 'the context indicator uses the listed window');
+  console.log('PASS a model missing from the catalog is selectable after Load models and reaches the request');
 
   // OpenRouter: choose a vendor, then one of its models; the choice reaches the request. "All vendors" lists everything.
   await pick('openrouter');
@@ -1031,7 +1061,7 @@ async function runProviders() {
   await choose('#provider-vendor', 'deepseek');
   const deepseek = await modelValues();
   assert.ok(deepseek.length > 0 && deepseek.every((id) => id.replace(/^~/, '').startsWith('deepseek/')), 'only that vendor\'s models are listed');
-  assert.equal(await evaluate(tab, "document.querySelector('#provider-model').value"), deepseek[0]);
+  assert.ok(deepseek.includes(await evaluate(tab, "document.querySelector('#provider-model').value")), 'the selected model belongs to the chosen vendor');
   await choose('#provider-vendor', 'openai');
   await choose('#provider-model', 'openai/gpt-4.1-mini');
   assert.match(await evaluate(tab, "document.querySelector('#agent-hint').textContent"), /OpenRouter · openai\/gpt-4\.1-mini/);

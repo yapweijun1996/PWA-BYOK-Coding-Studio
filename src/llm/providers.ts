@@ -42,7 +42,7 @@ export function realModel(id: RealProviderId, apiKey: string, modelId = '') {
   if (id === 'openai') models.setProvider(openaiProvider());
   else if (id === 'anthropic') models.setProvider(anthropicProvider());
   else models.setProvider(openrouterProvider());
-  const model = models.getModel(id, wanted);
+  const model = models.getModel(id, wanted) ?? extraModels.get(`${id}:${wanted}`);
   if (!model) throw new Error(`${spec.label} has no model "${wanted}" in this app's catalog`);
   return { models, model, opts: { apiKey } };
 }
@@ -56,10 +56,69 @@ function catalog(id: RealProviderId) {
 /** The chat models this app can drive for a provider, from pi-ai's catalog (it knows each model's limits and API). */
 export const catalogModelIds = (id: RealProviderId): string[] => catalog(id).map((m) => m.id).sort();
 
+// Models the provider offers that pi-ai's catalog does not list yet (OpenRouter adds models daily). They are built from the
+// provider's own /models answer (context length, output limit, price, modalities) on top of a catalog model of the same
+// API, and are only accepted when the provider says they support tools, which the agent needs.
+type CatalogModel = ReturnType<typeof catalog>[number];
+const extraModels = new Map<string, CatalogModel>();
+const EXTRAS_STORAGE = 'studio-extra-models';
+
+/** Catalog models plus those learned from Load models, sorted. */
+export const modelChoices = (id: RealProviderId): string[] =>
+  [...new Set([...catalogModelIds(id), ...[...extraModels.values()].filter((m) => m.provider === id).map((m) => m.id)])].sort();
+
+interface ListedModel {
+  id: string;
+  name?: string;
+  context_length?: number;
+  pricing?: { prompt?: string; completion?: string; input_cache_read?: string; input_cache_write?: string };
+  top_provider?: { max_completion_tokens?: number | null };
+  supported_parameters?: string[];
+  architecture?: { input_modalities?: string[]; output_modalities?: string[] };
+}
+
+const perMillion = (value: string | undefined) => { const n = Math.round(Number(value) * 1e12) / 1e6; return Number.isFinite(n) && n >= 0 ? n : 0; };
+
+/** Builds a usable model from an OpenRouter list entry, or undefined when the agent cannot use it. */
+export function modelFromListing(entry: ListedModel): CatalogModel | undefined {
+  const window = entry.context_length;
+  if (!window || window <= 0 || !entry.supported_parameters?.includes('tools')) return undefined;
+  if (entry.architecture?.output_modalities && !entry.architecture.output_modalities.includes('text')) return undefined;
+  const vendor = vendorOf(entry.id);
+  const options = catalog('openrouter').filter((m) => m.api === 'openai-completions');
+  const template = options.find((m) => vendorOf(m.id) === vendor && !m.reasoning) ?? options.find((m) => !m.reasoning) ?? options[0];
+  if (!template) return undefined;
+  const reasoning = entry.supported_parameters.includes('reasoning');
+  const limit = entry.top_provider?.max_completion_tokens;
+  return {
+    ...template, id: entry.id, name: entry.name ?? entry.id, reasoning,
+    input: entry.architecture?.input_modalities?.includes('image') ? ['text', 'image'] : ['text'],
+    cost: {
+      input: perMillion(entry.pricing?.prompt), output: perMillion(entry.pricing?.completion),
+      cacheRead: perMillion(entry.pricing?.input_cache_read), cacheWrite: perMillion(entry.pricing?.input_cache_write),
+    },
+    contextWindow: window,
+    maxTokens: Math.max(1, Math.min(limit && limit > 0 ? limit : 16_384, Math.floor(window / 2))),
+  } as CatalogModel;
+}
+
+/** Brings back the extra models learned in earlier visits so a saved choice still resolves. */
+export function restoreExtraModels(): void {
+  try {
+    for (const m of JSON.parse(localStorage.getItem(EXTRAS_STORAGE) ?? '[]') as CatalogModel[]) {
+      if (m?.provider === 'openrouter' && typeof m.id === 'string') extraModels.set(`openrouter:${m.id}`, m);
+    }
+  } catch { /* an unreadable list is just not restored */ }
+}
+
+function keepExtras(): void {
+  try { localStorage.setItem(EXTRAS_STORAGE, JSON.stringify([...extraModels.values()])); } catch { /* storage full or blocked: not remembered */ }
+}
+
 export interface LoadedModels {
   /** Catalog models the key can use. */
   usable: string[];
-  /** Models the provider offers that this app has no catalog entry for, so they cannot be used here. */
+  /** Models the provider offers that cannot be used here (not in the catalog and no tool support, or not text models). */
   unknown: number;
 }
 
@@ -78,8 +137,17 @@ export async function loadModels(id: RealProviderId, apiKey: string, signal?: Ab
   if (!Array.isArray(body?.data)) throw new Error(`${spec.label} returned an unexpected model list.`);
   const offered = new Set(body.data.map((m) => m?.id).filter((v): v is string => typeof v === 'string'));
   const known = new Set(catalogModelIds(id));
-  const usable = [...known].filter((m) => offered.has(m)).sort();
-  return { usable, unknown: [...offered].filter((m) => !known.has(m)).length };
+  const learned = new Set<string>();
+  if (id === 'openrouter') {
+    for (const entry of body.data as ListedModel[]) {
+      if (typeof entry?.id !== 'string' || known.has(entry.id)) continue;
+      const model = modelFromListing(entry);
+      if (model) { extraModels.set(`openrouter:${entry.id}`, model); learned.add(entry.id); }
+    }
+    keepExtras();
+  }
+  const usable = [...new Set([...known, ...learned])].filter((m) => offered.has(m)).sort();
+  return { usable, unknown: [...offered].filter((m) => !known.has(m) && !learned.has(m)).length };
 }
 
 /** The vendor part of an id such as `deepseek/deepseek-chat` (OpenRouter); empty for providers whose ids have none. */

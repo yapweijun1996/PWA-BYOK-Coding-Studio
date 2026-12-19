@@ -1,7 +1,7 @@
 import { Agent, type AgentMessage } from '@earendil-works/pi-agent-core';
 import { createModels } from '@earendil-works/pi-ai';
 import { KeyStore } from './llm/key-store';
-import { catalogModelIds, loadModels, PROVIDERS, providerSpec, realModel, vendorOf, type RealProviderId } from './llm/providers';
+import { loadModels, modelChoices, restoreExtraModels, PROVIDERS, providerSpec, realModel, vendorOf, type RealProviderId } from './llm/providers';
 import './register-service-worker';
 import { SessionDb } from './session/db';
 import { makeRecorder, newSession, openSession, type OpenedSession } from './session/open';
@@ -440,7 +440,7 @@ function main() {
     modelField.hidden = !spec;
     if (spec) {
       keyLabel.textContent = spec.keyLabel;
-      modelIds = catalogModelIds(spec.id);
+      modelIds = modelChoices(spec.id);
       fillModels(spec, modelIds, restored?.model ?? '');
       keyScope.textContent = `The key is sent only to ${spec.label}, and saved encrypted on this device so you do not retype it. ${spec.label} receives your request and tool results from the demo workspace.`;
     }
@@ -490,7 +490,7 @@ function main() {
       const { usable, unknown } = await loadModels(spec.id, key);
       if (provider.value !== spec.id) return;
       if (usable.length) { modelIds = usable; fillModels(spec, modelIds, modelInput.value); remember(); updateConnection(); }
-      modelsStatus.textContent = `${usable.length} models for this key${unknown ? ` · ${unknown} more are not in this app's catalog` : ''}. Choose a vendor and model above.`;
+      modelsStatus.textContent = `${usable.length} models for this key${unknown ? ` · ${unknown} more cannot be used here` : ''}. Choose a vendor and model above.`;
     } catch (error) {
       modelsStatus.textContent = error instanceof Error ? error.message : 'Could not load models.';
     } finally {
@@ -506,6 +506,7 @@ function main() {
     showSaved();
     updateControls();
   };
+  restoreExtraModels();
   KeyStore.open()
     .then(async (store) => {
       keyStore = store;
