@@ -124,7 +124,7 @@ Future alternatives subject to separate review
   Optional browser build runtime    User-managed remote development environment
 ```
 
-TypeScript owns project access, approval, snapshot selection, the source index and renderer lifetime. Rust WASM provides bounded computations where measurements justify them. The provider adapter alone receives the in-memory model key. The renderer receives only validated presentation data or explicitly permitted build artifacts. It has no access to the agent, workspace handles, approval store or credentials.
+TypeScript owns project access, approval, snapshot selection, the source index and renderer lifetime. Rust WASM provides bounded computations with no I/O; each is measured against a JavaScript baseline and the result recorded (see the own-engine direction in [HARNESS-REFERENCE-PLAN.md](HARNESS-REFERENCE-PLAN.md) section 6). The provider adapter alone receives the in-memory model key. The renderer receives only validated presentation data or explicitly permitted build artifacts. It has no access to the agent, workspace handles, approval store or credentials.
 
 ### Render lifecycle
 

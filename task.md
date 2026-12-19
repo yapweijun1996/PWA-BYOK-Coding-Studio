@@ -55,6 +55,15 @@ The [design and acceptance examples](docs/WEB-DEVELOPMENT-STUDIO.md#7-delivery-a
 - [ ] **M7 · P2** Compare responsive layouts with opt-in local captures. Record the renderer, viewport and revision for each result.
 - [ ] **M8 · Separate decision** Review remote development and authorized site inspection boundaries before adding integrations.
 
+## Own engine and agent harness proposal
+
+Owner direction 2026-12-19: we can always build our own engine in Rust WASM. [docs/HARNESS-REFERENCE-PLAN.md](docs/HARNESS-REFERENCE-PLAN.md) proposes the engine (a deterministic core with no I/O), the ideas borrowed from DeepSeek Harness as a design reference only, and phases A to G with acceptance examples. Status: PROPOSED, nothing built. It needs a PRD 5.1 amendment before it is adopted.
+
+- [ ] Amend PRD 5.1 to record the own-engine direction
+- [ ] E3 patch parse and validate in `studio-core`
+- [ ] Phase A session event log (engine E1 plus IndexedDB host)
+- [ ] Phases B to F in order; E5 search index and E8 compiler independently
+
 ## Later
 - [ ] Local Git, code-execution sandbox decision
 - [ ] Export secret-scan test, recovery dialog and session journal

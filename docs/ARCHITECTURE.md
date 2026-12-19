@@ -9,7 +9,7 @@ If this file and the PRD disagree, the PRD wins. Items marked UNVERIFIED have no
 |---|---|
 | Browser-first | All logic runs in the browser (static HTTPS PWA). |
 | Serverless | No app-owned backend, proxy, database, account service or remote worker. Static hosting only. Provider APIs and the user's LM Studio are external services, not our backend. |
-| Rust WASM | Pure computation only: diff, hash, patch parse/validate, search, path normalization, import-safety helpers. Runs in a dedicated Web Worker. |
+| Rust WASM | Our own engine, built in-house (owner direction 2026-12-19: we can always build our own engine in Rust WASM). Computation and state decisions only, with no I/O: today diff and search; proposed session log, context, tool rules, patch and loop state. Runs in a dedicated Web Worker. See [HARNESS-REFERENCE-PLAN.md](HARNESS-REFERENCE-PLAN.md) section 6. |
 | pi-ai | `@earendil-works/pi-ai` is the single LLM layer. `@earendil-works/pi-agent-core` is the evaluated agent loop (PRD AG-01). |
 
 Pi CLI is not used. Not promised: native shell, Docker, native builds, background jobs after the tab closes.
@@ -17,7 +17,7 @@ Pi CLI is not used. Not promised: native shell, Docker, native builds, backgroun
 ## 2. Ownership rules (single source of truth)
 
 - **TypeScript owns everything with authority:** UI, provider adapters, API keys, OPFS/IndexedDB, the tool dispatcher, permissions and approvals.
-- **Rust owns computation only:** `(bytes/text, args) -> result`. It never touches network, storage or keys, and it cannot grant or bypass any permission. Patch handling means parse, validate and detect conflicts; the TypeScript dispatcher decides whether to write (PRD WA-05).
+- **Rust owns computation only:** `(bytes/text, args) -> result`, or for the proposed engine `(input, state) -> (effects, state)`. It never touches network, storage or keys, and it cannot grant or bypass any permission. The TypeScript host performs every effect. Patch handling means parse, validate and detect conflicts; the TypeScript dispatcher decides whether to write (PRD WA-05).
 - **API keys are memory-only** (PRD BY-07, SC-03). They are never written to IndexedDB, OPFS, localStorage, service-worker caches, exports, or passed into WASM. An optional encrypted key store is out of scope until a separate threat review (PRD D10). A passphrase vault is NOT planned.
 - **The agent never holds authority.** Every tool call goes through `beforeToolCall` and the dispatcher, which checks workspace, path, operation and revision. Prompts, repo files and tool output are untrusted data (SC-07).
 - The Service Worker caches the app shell only. It never handles cross-origin traffic or credentials.
@@ -101,6 +101,8 @@ Run `node scripts/headless-agent.mjs` to test the mock in an isolated Chrome pro
 | Line diff, 100k lines (4 MB) | jsdiff 188-274 ms | 75-111 ms | WASM about 2.5x faster, and off the UI thread |
 
 Rule (PRD 5.1: "prefer JS when smaller or faster"): benchmark every candidate against a JS baseline before keeping it in Rust. Today only large-file diff clearly justifies WASM. A fair caveat: jsdiff could also run in a Worker, which would remove the off-thread advantage, so the remaining WASM gain is raw speed on large inputs. Other candidates (patch validation, indexed search kept inside WASM, path normalization) are not yet measured.
+
+Owner direction 2026-12-19: the project can always build its own engine in Rust WASM, so a measurement no longer decides alone whether a component is written in Rust. The measurements above stand and the practice continues: every engine component is benchmarked against a JS baseline and its row is added here whichever side wins. The hash and grep rows show the cost to design around, which is moving large data across the Worker and WASM boundary on each call. This direction differs from the PRD 5.1 wording quoted above; the PRD governs and needs an amendment ([HARNESS-REFERENCE-PLAN.md](HARNESS-REFERENCE-PLAN.md) section 8).
 
 Provider findings: self-hosted servers may allow only a few CORS headers, so the OpenAI SDK's `x-stainless-*` headers must be stripped; Origin allow-lists must include the PWA origin; keyless servers still need a placeholder `apiKey`; Bedrock and OAuth are Node-only (not supported).
 
