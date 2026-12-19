@@ -9,7 +9,7 @@ import { SpillStore } from './tools/spill-store';
 import { WasmTools } from './tools/worker-client';
 import { Combobox } from './ui/combobox';
 import { KeyStore } from './llm/key-store';
-import { catalogModelIds, loadModels, modelChoices, modelFromListing, PROVIDERS, realModel, vendorOf } from './llm/providers';
+import { catalogModelIds, CUSTOM_LIMITS, isKnownModel, loadEndpoints, loadModels, modelChoices, modelFromListing, PROVIDERS, realModel, routingPayload, vendorOf } from './llm/providers';
 import { classifyFailure, retryAfterMs } from './llm/failure';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { buildSystemPrompt, promptSections } from './agent/prompt';
@@ -339,16 +339,61 @@ test('providers: every listed provider builds a model from the catalog', async (
   eq(realModel('anthropic', 'k').model.api, 'anthropic-messages', 'Anthropic speaks its own API');
 });
 
-test('providers: a typed model must be in the catalog and well formed', async () => {
-  eq(realModel('openrouter', 'k', 'openai/gpt-4.1-mini').model.id, 'openai/gpt-4.1-mini', 'typed OpenRouter model');
+test('providers: a typed model name is used even when no list knows it', async () => {
+  eq(realModel('openrouter', 'k', 'openai/gpt-4.1-mini').model.id, 'openai/gpt-4.1-mini', 'catalog model');
   const other = catalogModelIds('anthropic').find((id) => id !== 'claude-sonnet-5-5')!;
   eq(realModel('anthropic', 'k', other).model.id, other, 'typed Anthropic model');
   ok(catalogModelIds('openrouter').length > 100 && catalogModelIds('openai').length > 5, 'catalogs are listed for the picker');
-  for (const bad of ['no/such-model', 'bad id', 'x'.repeat(101), '../x']) {
+  for (const [provider, name] of [['openrouter', 'acme/brand-new-model'], ['openai', 'gpt-99-preview'], ['anthropic', 'claude-next-1']] as const) {
+    const { model } = realModel(provider, 'k', name);
+    eq([model.id, model.contextWindow, model.maxTokens, model.provider], [name, CUSTOM_LIMITS.contextWindow, CUSTOM_LIMITS.maxTokens, provider], provider + ' custom model with assumed limits');
+    eq(isKnownModel(provider, name), false, provider + ' custom is not known');
+  }
+  eq(isKnownModel('openrouter', 'openai/gpt-4.1-mini'), true, 'catalog models are known');
+  eq(realModel('openrouter', 'k', 'anthropic/claude-brand-new').model.api, 'openai-completions', 'a custom OpenRouter model uses the chat-completions route');
+  for (const bad of ['bad id', 'x'.repeat(101), '../x\n']) {
     let message = '';
     try { realModel('openrouter', 'k', bad); } catch (error) { message = (error as Error).message; }
-    ok(message.length > 0, 'rejected: ' + bad.slice(0, 20));
+    ok(message.length > 0, 'malformed name rejected: ' + JSON.stringify(bad.slice(0, 20)));
   }
+});
+
+test('providers: provider endpoints list the companies serving a model, and routing adds provider.only', async () => {
+  const real = globalThis.fetch;
+  const seen: string[] = [];
+  const reply = (status: number, body: unknown) => {
+    globalThis.fetch = (async (url: string) => { seen.push(String(url)); return new Response(JSON.stringify(body), { status }); }) as typeof fetch;
+  };
+  try {
+    reply(200, { data: { endpoints: [
+      { provider_name: 'DeepInfra', tag: 'deepinfra/fp8', pricing: { prompt: '0.00000002', completion: '0.0000001' }, supported_parameters: ['tools'] },
+      { provider_name: 'DeepInfra', tag: 'deepinfra', supported_parameters: ['tools'] },
+      { provider_name: 'Together', tag: 'together', supported_parameters: ['tools', 'temperature'] },
+      { provider_name: 'NoTools', tag: 'notools', supported_parameters: ['temperature'] },
+      { provider_name: 'Relace', tag: 'relace' },
+    ] } });
+    const choices = await loadEndpoints('deepseek/deepseek-chat');
+    eq(choices.map((c) => c.value), ['deepinfra', 'relace', 'together'], 'unique slugs without the quantization suffix, no tool-less endpoints');
+    ok(choices[0]!.text.startsWith('DeepInfra') && choices[0]!.text.includes('$0.02/0.1'), 'label carries the price');
+    eq(seen[0], 'https://openrouter.ai/api/v1/models/deepseek/deepseek-chat/endpoints', 'asks the endpoints of that model');
+    reply(404, {});
+    let message = '';
+    try { await loadEndpoints('x/y'); } catch (error) { message = (error as Error).message; }
+    ok(message.includes('no providers'), '404 explained');
+    reply(200, { data: {} });
+    message = '';
+    try { await loadEndpoints('x/y'); } catch (error) { message = (error as Error).message; }
+    ok(message.includes('unexpected'), 'odd body explained');
+    message = '';
+    try { await loadEndpoints('bad id'); } catch (error) { message = (error as Error).message; }
+    ok(message.length > 0, 'a malformed model is refused before any request');
+  } finally {
+    globalThis.fetch = real;
+  }
+  eq(routingPayload({ model: 'm', messages: [] }, []), undefined, 'no choice leaves the body alone');
+  eq(routingPayload({ model: 'm' }, ['deepinfra', 'together']), { model: 'm', provider: { only: ['deepinfra', 'together'] } }, 'only is added');
+  eq(routingPayload({ model: 'm', provider: { sort: 'price' } }, ['relace']), { model: 'm', provider: { sort: 'price', only: ['relace'] } }, 'other routing settings are kept');
+  eq(routingPayload('text', ['a']), undefined, 'a non-object body is left alone');
 });
 
 test('providers: the vendor is the part of the id before the slash', async () => {
@@ -391,7 +436,7 @@ test('key store: keys round-trip, are ciphertext at rest and can be forgotten', 
   await store.save('anthropic', { key: 'sk-ant-secret-1', model: 'claude-haiku-5-5' });
   await store.save('openai', { key: 'sk-oa-secret-2', model: '' });
   await store.save('openrouter', { key: '   ', model: 'x' });
-  eq([...(await store.loadAll())].sort(), [['anthropic', { key: 'sk-ant-secret-1', model: 'claude-haiku-5-5' }], ['openai', { key: 'sk-oa-secret-2', model: '' }]], 'round trip; a blank key is not stored');
+  eq([...(await store.loadAll())].sort(), [['anthropic', { key: 'sk-ant-secret-1', model: 'claude-haiku-5-5', providers: [] }], ['openai', { key: 'sk-oa-secret-2', model: '', providers: [] }]], 'round trip; a blank key is not stored');
   const raw = await new Promise<string>((resolve, reject) => {
     const open = indexedDB.open('studio-keys');
     open.onerror = () => reject(open.error);
@@ -516,6 +561,42 @@ test('combobox: multi mode toggles chips, Backspace removes the last, options ch
   ok((many.element.querySelector('.combo-more')?.textContent ?? '').startsWith('150 more'), 'and say how many are hidden');
   host.remove();
   many.element.remove();
+});
+
+test('combobox: custom text can be kept, but only when the box allows it and the text is acceptable', async () => {
+  const host = document.body.appendChild(document.createElement('div'));
+  const box = new Combobox(host, { id: 'cb-custom', custom: (t) => /^[\w./-]+$/.test(t) });
+  box.setOptions(['alpha/one', 'beta/two'].map((v) => ({ value: v, text: v })));
+  let changes = 0;
+  box.onChange = () => { changes++; };
+  focusBox(box);
+  typeInto(box.input, 'alpha/new-model');
+  eq(shownValues(box), ['alpha/new-model'], 'no match: the typed text is offered as its own row');
+  ok(host.querySelector('.combo-custom')!.textContent!.includes('not in the list'), 'and says it is not in the list');
+  keydown(box.input, 'Enter');
+  eq([box.value, changes], ['alpha/new-model', 1], 'Enter keeps it');
+  focusBox(box);
+  typeInto(box.input, 'alpha');
+  eq(shownValues(box), ['alpha/one', 'alpha'], 'matches first, the custom row last');
+  keydown(box.input, 'Enter');
+  eq(box.value, 'alpha/one', 'Enter takes the first real match, not the custom row');
+  focusBox(box);
+  typeInto(box.input, 'beta/two');
+  eq(shownValues(box), ['beta/two'], 'an exact match offers no custom row');
+  keydown(box.input, 'Escape');
+  eq(box.value, 'alpha/one', 'Escape discards typed text');
+  focusBox(box);
+  typeInto(box.input, 'gamma/typed-and-left');
+  box.input.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }));
+  eq([box.value, box.input.value], ['gamma/typed-and-left', 'gamma/typed-and-left'], 'leaving the box keeps typed text');
+  focusBox(box);
+  typeInto(box.input, 'bad name with spaces');
+  eq(host.querySelector('.combo-custom'), null, 'unacceptable text is not offered');
+  box.input.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }));
+  eq(box.value, 'gamma/typed-and-left', 'and is dropped when leaving');
+  box.setOptions([{ value: 'beta/two', text: 'beta/two' }]);
+  eq(box.value, 'gamma/typed-and-left', 'a custom value survives a new option list');
+  host.remove();
 });
 
 // ---------- runner ----------

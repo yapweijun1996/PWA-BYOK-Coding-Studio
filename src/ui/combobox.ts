@@ -9,6 +9,11 @@ export interface ComboConfig {
   id: string;
   multi?: boolean;
   placeholder?: string;
+  /**
+   * Single mode only: text that is not in the list can be kept as the value (Enter on the "Use ..." row, or leaving the box).
+   * The function says whether typed text is acceptable.
+   */
+  custom?: (text: string) => boolean;
 }
 
 const MAX_SHOWN = 100;
@@ -27,9 +32,11 @@ export class Combobox {
   private open = false;
   private typed = false;
   private readonly multi: boolean;
+  private readonly custom?: (text: string) => boolean;
 
   constructor(host: HTMLElement, config: ComboConfig) {
     this.multi = Boolean(config.multi);
+    this.custom = this.multi ? undefined : config.custom;
     const listId = `${config.id}-list-${counter++}`;
     this.element = host;
     host.classList.add('combo');
@@ -67,7 +74,7 @@ export class Combobox {
       const button = (event.target as HTMLElement).closest<HTMLElement>('button[data-remove]');
       if (button) { this.selected = this.selected.filter((v) => v !== button.dataset.remove); this.renderChips(); this.onChange(); }
     });
-    host.addEventListener('focusout', (event) => { if (!host.contains(event.relatedTarget as Node | null)) this.close(); });
+    host.addEventListener('focusout', (event) => { if (!host.contains(event.relatedTarget as Node | null)) this.close(true); });
   }
 
   get value(): string { return this.selected[0] ?? ''; }
@@ -82,13 +89,13 @@ export class Combobox {
   setOptions(options: readonly ComboOption[]): void {
     this.options = [...options];
     const known = new Set(this.options.map((o) => o.value));
-    this.selected = this.selected.filter((v) => known.has(v));
+    this.selected = this.selected.filter((v) => known.has(v) || Boolean(this.custom?.(v)));
     this.sync();
   }
 
   setSelected(values: readonly string[]): void {
     const known = new Set(this.options.map((o) => o.value));
-    this.selected = values.filter((v) => known.has(v)).slice(0, this.multi ? values.length : 1);
+    this.selected = values.filter((v) => known.has(v) || Boolean(this.custom?.(v))).slice(0, this.multi ? values.length : 1);
     this.sync();
   }
 
@@ -142,14 +149,27 @@ export class Combobox {
       more.textContent = `${matches.length - this.shown.length} more. Keep typing to narrow the list.`;
       this.list.append(more);
     }
-    if (!matches.length) {
+    // Typed text that is not exactly an option can be kept as it is, when the box allows custom values.
+    const typedText = this.input.value.trim();
+    const offerCustom = Boolean(filter && this.custom && typedText && this.custom(typedText) && !this.options.some((o) => o.value === typedText));
+    if (offerCustom) {
+      const use = document.createElement('li');
+      use.id = `${this.list.id}-custom`;
+      use.setAttribute('role', 'option');
+      use.className = 'combo-custom';
+      use.dataset.value = typedText;
+      use.textContent = `Use “${typedText}” (not in the list)`;
+      use.setAttribute('aria-selected', 'false');
+      this.list.append(use);
+    }
+    if (!matches.length && !offerCustom) {
       const none = document.createElement('li');
       none.className = 'combo-more';
       none.textContent = 'No match';
       this.list.append(none);
     }
-    this.active = filter ? (this.shown.length ? 0 : -1) : Math.max(0, this.shown.findIndex((o) => this.selected.includes(o.value)));
-    if (!this.shown.length) this.active = -1;
+    const rows = this.shown.length + (offerCustom ? 1 : 0);
+    this.active = !rows ? -1 : filter ? 0 : Math.max(0, this.shown.findIndex((o) => this.selected.includes(o.value)));
     this.open = true;
     this.list.hidden = false;
     this.input.setAttribute('aria-expanded', 'true');
@@ -167,15 +187,19 @@ export class Combobox {
     if (this.active < 0) this.input.removeAttribute('aria-activedescendant');
   }
 
-  private close(): void {
+  private close(keepTyped = false): void {
     if (!this.open) return;
     this.open = false;
     this.list.hidden = true;
     this.input.setAttribute('aria-expanded', 'false');
     this.input.removeAttribute('aria-activedescendant');
-    // Half-typed text that was never chosen is dropped: the box always shows what is really selected.
-    this.input.value = this.multi ? '' : (this.selected[0] ?? '');
+    // Leaving the box keeps typed text when custom values are allowed; otherwise half-typed text is dropped, so the box
+    // always shows what is really selected. Escape always drops it.
+    const text = this.input.value.trim();
+    const keep = keepTyped && this.typed && this.custom && text && text !== this.selected[0] && this.custom(text);
     this.typed = false;
+    if (keep) { this.selected = [text]; this.renderChips(); this.onChange(); return; }
+    this.input.value = this.multi ? '' : (this.selected[0] ?? '');
   }
 
   private choose(value: string): void {
@@ -196,10 +220,11 @@ export class Combobox {
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       if (!this.open) { this.show(false); return; }
-      const n = this.shown.length;
+      const n = this.list.querySelectorAll('[role=option]').length;
       if (n) { this.active = (this.active + (event.key === 'ArrowDown' ? 1 : -1) + n) % n; this.mark(); }
     } else if (event.key === 'Enter') {
-      if (this.open && this.active >= 0) { event.preventDefault(); this.choose(this.shown[this.active]!.value); }
+      const row = this.open && this.active >= 0 ? this.list.querySelectorAll<HTMLElement>('[role=option]')[this.active] : undefined;
+      if (row) { event.preventDefault(); this.choose(row.dataset.value!); }
     } else if (event.key === 'Escape') {
       if (this.open) { event.preventDefault(); event.stopPropagation(); this.close(); }
     } else if (event.key === 'Backspace' && this.multi && !this.input.value && this.selected.length) {

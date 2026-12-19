@@ -466,7 +466,7 @@ dialog::backdrop { background: #050810b8; }
 .checkpoint-confirm .actions { justify-content: end; }
 .settings-fields, #provider-fields { display: grid; gap: .45rem; }
 #provider-fields { margin-top: .45rem; }
-#provider-model-field, #provider-vendor-field { display: grid; gap: .45rem; }
+#provider-model-field, #provider-routing-field { display: grid; gap: .45rem; }
 #provider-fields input, #provider-fields select { width: 100%; box-sizing: border-box; }
 .combo { position: relative; display: flex; flex-wrap: wrap; gap: .3rem; align-items: center; }
 .combo .combo-chips { display: contents; }
@@ -479,7 +479,7 @@ dialog::backdrop { background: #050810b8; }
 .combo-list li[aria-selected="true"]::before { content: "✓ "; }
 .combo-list li.active { background: var(--accent-soft, rgba(124, 108, 255, .25)); }
 .combo-list li.combo-more { cursor: default; color: var(--muted); font-size: .78rem; }
-#models-status, #provider-saved { color: var(--muted); font-size: .78rem; }
+#models-status, #routing-status, #provider-saved { color: var(--muted); font-size: .78rem; }
 #provider-saved { margin: 0; }
 #provider-scope { margin: 0; color: var(--muted); font-size: .78rem; }
 .dialog-footer { border-top: 1px solid var(--border); display: flex; justify-content: end; }

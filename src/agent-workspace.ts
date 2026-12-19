@@ -2,7 +2,7 @@ import { Agent, type AgentMessage } from '@earendil-works/pi-agent-core';
 import { createModels } from '@earendil-works/pi-ai';
 import { Combobox } from './ui/combobox';
 import { KeyStore } from './llm/key-store';
-import { loadModels, modelChoices, restoreExtraModels, PROVIDERS, providerSpec, realModel, vendorOf, type RealProviderId } from './llm/providers';
+import { CUSTOM_LIMITS, isKnownModel, isValidModelId, loadEndpoints, loadModels, modelChoices, restoreExtraModels, routingPayload, PROVIDERS, providerSpec, realModel, type RealProviderId } from './llm/providers';
 import './register-service-worker';
 import { SessionDb } from './session/db';
 import { makeRecorder, newSession, openSession, type OpenedSession } from './session/open';
@@ -36,9 +36,10 @@ const keyLabel = document.querySelector<HTMLElement>('#provider-key-label')!;
 const keyScope = document.querySelector<HTMLElement>('#provider-scope')!;
 const keyInput = document.querySelector<HTMLInputElement>('#provider-key')!;
 const modelField = document.querySelector<HTMLElement>('#provider-model-field')!;
-const vendorField = document.querySelector<HTMLElement>('#provider-vendor-field')!;
-const vendorBox = new Combobox(document.querySelector<HTMLElement>('#provider-vendor-box')!, { id: 'provider-vendor', multi: true, placeholder: 'All vendors. Type to search, pick one or more.' });
-const modelBox = new Combobox(document.querySelector<HTMLElement>('#provider-model-box')!, { id: 'provider-model', placeholder: 'Type to search models' });
+const routingField = document.querySelector<HTMLElement>('#provider-routing-field')!;
+const routingStatus = document.querySelector<HTMLElement>('#routing-status')!;
+const routeBox = new Combobox(document.querySelector<HTMLElement>('#provider-routing-box')!, { id: 'provider-routing', multi: true, placeholder: 'Any provider. Type to search, pick one or more.' });
+const modelBox = new Combobox(document.querySelector<HTMLElement>('#provider-model-box')!, { id: 'provider-model', placeholder: 'Type to search, or type any model name', custom: isValidModelId });
 const loadModelsButton = document.querySelector<HTMLButtonElement>('#load-models')!;
 const modelsStatus = document.querySelector<HTMLElement>('#models-status')!;
 const savedNote = document.querySelector<HTMLElement>('#provider-saved')!;
@@ -284,7 +285,7 @@ function main() {
     const mode = selectedMode();
     const codeNeedsCleanEditor = mode === 'code' && fileEditing;
     provider.disabled = providerBusy || fileEditing;
-    keyInput.disabled = modelBox.disabled = vendorBox.disabled = providerBusy || !real;
+    keyInput.disabled = modelBox.disabled = routeBox.disabled = providerBusy || !real;
     loadModelsButton.disabled = providerBusy || !real || !keyInput.value.trim() || !navigator.onLine;
     promptInput.disabled = task.disabled = !available;
     modePicker.disabled = !available;
@@ -323,26 +324,50 @@ function main() {
   const currentModelId = (spec: { defaultModel: string }) => modelBox.value.trim() || spec.defaultModel;
   // Every provider's key and model are kept so switching providers loses nothing. They also persist on this device,
   // encrypted (see llm/key-store.ts), so the user is not asked to retype them after a reload.
-  const saved = new Map<string, { key: string; model: string }>();
+  const saved = new Map<string, { key: string; model: string; providers?: string[] }>();
   let keyStore: KeyStore | undefined;
   let shown = '';
   /** Fills the Vendor and Model lists from `ids`; `wanted` is selected when present, else the provider's default. */
-  const fillModels = (spec: { defaultModel: string }, ids: readonly string[], wanted: string, vendors?: readonly string[]) => {
-    const all = [...new Set(ids.map(vendorOf))].filter(Boolean).sort();
-    vendorField.hidden = all.length < 2;
-    vendorBox.setOptions(all.map((v) => ({ value: v, text: `${v} (${ids.filter((id) => vendorOf(id) === v).length})` })));
-    // On first fill the vendor of the wanted model is shown; later fills keep what the user chose (possibly nothing = all).
-    const chosen = all.length < 2 ? [] : vendors ?? (wanted && ids.includes(wanted) ? [vendorOf(wanted)] : []);
-    vendorBox.setSelected(chosen);
-    const pool = chosen.length ? ids.filter((id) => chosen.includes(vendorOf(id))) : ids;
-    const choice = pool.includes(wanted) ? wanted : pool.includes(spec.defaultModel) ? spec.defaultModel : (pool[0] ?? '');
-    modelBox.setOptions(pool.map((id) => ({ value: id, text: id })));
+  const fillModels = (spec: { defaultModel: string }, ids: readonly string[], wanted: string) => {
+    // A saved name that is not in the list is a custom model the user typed earlier: keep it.
+    const choice = ids.includes(wanted) || (wanted && isValidModelId(wanted)) ? wanted : ids.includes(spec.defaultModel) ? spec.defaultModel : (ids[0] ?? '');
+    modelBox.setOptions(ids.map((id) => ({ value: id, text: id })));
     modelBox.setSelected(choice ? [choice] : []);
+  };
+  // OpenRouter only: after a model is chosen, ask which companies serve it so the user can restrict the request to some of them.
+  const noteCustomModel = () => {
+    const spec = providerSpec(provider.value);
+    const custom = spec && modelBox.value && !isKnownModel(spec.id, modelBox.value);
+    modelsStatus.textContent = custom
+      ? `Custom model: not in the catalog, so a ${CUSTOM_LIMITS.contextWindow / 1000}k context and ${CUSTOM_LIMITS.maxTokens / 1000}k output are assumed.`
+      : '';
+  };
+  let routingToken = 0;
+  const refreshRouting = async (keep: readonly string[]) => {
+    const spec = providerSpec(provider.value);
+    routingField.hidden = spec?.id !== 'openrouter';
+    if (spec?.id !== 'openrouter') return;
+    const token = ++routingToken;
+    const model = modelBox.value;
+    routeBox.setOptions([]);
+    routingStatus.textContent = model ? 'Loading providers…' : 'Pick a model first.';
+    if (!model) return;
+    try {
+      const choices = await loadEndpoints(model);
+      if (token !== routingToken) return;
+      routeBox.setOptions(choices);
+      routeBox.setSelected(keep);
+      routingStatus.textContent = choices.length ? `${choices.length} providers serve this model. Leave empty to let OpenRouter choose.` : 'No provider offers tools for this model.';
+    } catch (error) {
+      if (token !== routingToken) return;
+      routingStatus.textContent = error instanceof Error ? error.message : 'Could not list providers.';
+    }
+    remember();
   };
   let modelIds: readonly string[] = [];
   const remember = () => {
     if (!shown || !providerSpec(shown)) return;
-    const entry = { key: keyInput.value, model: modelBox.value };
+    const entry = { key: keyInput.value, model: modelBox.value, providers: routeBox.values };
     saved.set(shown, entry);
     void keyStore?.save(shown, entry).catch(() => undefined);
   };
@@ -444,6 +469,8 @@ function main() {
       keyLabel.textContent = spec.keyLabel;
       modelIds = modelChoices(spec.id);
       fillModels(spec, modelIds, restored?.model ?? '');
+      noteCustomModel();
+      void refreshRouting(restored?.providers ?? []);
       keyScope.textContent = `The key is sent only to ${spec.label}, and saved encrypted on this device so you do not retype it. ${spec.label} receives your request and tool results from the demo workspace.`;
     }
     showSaved();
@@ -473,14 +500,13 @@ function main() {
   };
   provider.onchange = selectWorkspace;
   modePicker.onchange = updateControls;
-  modelBox.onChange = () => { remember(); updateConnection(); };
-  vendorBox.onChange = () => {
-    const spec = providerSpec(provider.value);
-    if (!spec) return;
-    fillModels(spec, modelIds, modelBox.value, vendorBox.values);
+  modelBox.onChange = () => {
     remember();
+    noteCustomModel();
     updateConnection();
+    void refreshRouting(routeBox.values);
   };
+  routeBox.onChange = () => remember();
   keyInput.oninput = () => { remember(); showSaved(); updateControls(); };
   loadModelsButton.onclick = async () => {
     const spec = providerSpec(provider.value);
@@ -491,7 +517,7 @@ function main() {
     try {
       const { usable, unknown } = await loadModels(spec.id, key);
       if (provider.value !== spec.id) return;
-      if (usable.length) { modelIds = usable; fillModels(spec, modelIds, modelBox.value, vendorBox.values); remember(); updateConnection(); }
+      if (usable.length) { modelIds = usable; fillModels(spec, modelIds, modelBox.value); remember(); updateConnection(); void refreshRouting(routeBox.values); }
       modelsStatus.textContent = `${usable.length} models for this key${unknown ? ` · ${unknown} more cannot be used here` : ''}. Choose a vendor and model above.`;
     } catch (error) {
       modelsStatus.textContent = error instanceof Error ? error.message : 'Could not load models.';
@@ -591,6 +617,8 @@ function main() {
     try {
       const dispatcher = new ToolDispatcher(workspace, new ApprovalStore(), worker, agentPathAllowed, { allowWrites, trackUndo: true });
       const { models, model, opts } = selectedModel(provider.value, key, modelBox.value);
+      // Companies the user restricted an OpenRouter request to; empty means OpenRouter chooses.
+      const onlyProviders = spec?.id === 'openrouter' ? routeBox.values : [];
       const recorder = makeRecorder(opened, sessionDb, () => key ? [key] : []);
       logger = new PiEventLogger(recorder, { mode: mode as AgentMode, provider: provider.value, model: model.id });
       const log = logger;
@@ -646,6 +674,7 @@ function main() {
           lastResponse = undefined;
           return models.streamSimple(activeModel, context, {
             ...options, ...opts, maxRetries: 0,
+            onPayload: (payload) => routingPayload(payload, onlyProviders),
             onResponse: (response) => { lastResponse = { status: response.status, headers: response.headers }; },
           });
         },

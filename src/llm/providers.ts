@@ -33,17 +33,20 @@ export const providerSpec = (id: string): ProviderSpec | undefined => PROVIDERS.
 
 const MODEL_ID = /^[\w.:~/-]{1,100}$/;
 
+/** Whether text can be a model id at all. */
+// Dot segments are refused so a typed name can never turn into a different URL path.
+export const isValidModelId = (text: string): boolean => MODEL_ID.test(text) && !text.split('/').some((part) => part === '' || part === '.' || part === '..');
+
 /** Builds the model for one provider; an empty `modelId` means the provider's default. */
 export function realModel(id: RealProviderId, apiKey: string, modelId = '') {
   const spec = providerSpec(id)!;
   const wanted = modelId.trim() || spec.defaultModel;
-  if (!MODEL_ID.test(wanted)) throw new Error(`"${wanted.slice(0, 40)}" is not a valid model id`);
+  if (!isValidModelId(wanted)) throw new Error(`"${wanted.slice(0, 40)}" is not a valid model id`);
   const models = createModels();
   if (id === 'openai') models.setProvider(openaiProvider());
   else if (id === 'anthropic') models.setProvider(anthropicProvider());
   else models.setProvider(openrouterProvider());
-  const model = models.getModel(id, wanted) ?? extraModels.get(`${id}:${wanted}`);
-  if (!model) throw new Error(`${spec.label} has no model "${wanted}" in this app's catalog`);
+  const model = models.getModel(id, wanted) ?? extraModels.get(`${id}:${wanted}`) ?? customModel(id, wanted);
   return { models, model, opts: { apiKey } };
 }
 
@@ -51,6 +54,30 @@ function catalog(id: RealProviderId) {
   const models = createModels();
   models.setProvider(id === 'openai' ? openaiProvider() : id === 'anthropic' ? anthropicProvider() : openrouterProvider());
   return models.getModels(id);
+}
+
+/** Whether the app knows this model's real limits (catalog, or learned from the provider's own listing). */
+export const isKnownModel = (id: RealProviderId, modelId: string): boolean =>
+  catalog(id).some((m) => m.id === modelId) || extraModels.has(`${id}:${modelId}`);
+
+/** What a model the app has no data for is assumed to allow. Conservative, so context management still has a window to work with. */
+export const CUSTOM_LIMITS = { contextWindow: 128_000, maxTokens: 16_384 };
+
+/**
+ * A model typed by the user that the catalog and the provider's listing do not cover (a very new model, a private route).
+ * It borrows API, base URL and compat settings from a known model of the same provider and assumes `CUSTOM_LIMITS`.
+ */
+function customModel(id: RealProviderId, modelId: string): CatalogModel {
+  const all = catalog(id);
+  const spec = providerSpec(id)!;
+  const template = id === 'openrouter'
+    ? all.find((m) => m.api === 'openai-completions' && !m.reasoning && vendorOf(m.id) === vendorOf(modelId)) ?? all.find((m) => m.api === 'openai-completions' && !m.reasoning)
+    : all.find((m) => m.id === spec.defaultModel);
+  if (!template) throw new Error(`${spec.label} has no model to base "${modelId}" on`);
+  return {
+    ...template, id: modelId, name: modelId, reasoning: false, input: ['text'],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, ...CUSTOM_LIMITS,
+  } as CatalogModel;
 }
 
 /** The chat models this app can drive for a provider, from pi-ai's catalog (it knows each model's limits and API). */
@@ -152,3 +179,49 @@ export async function loadModels(id: RealProviderId, apiKey: string, signal?: Ab
 
 /** The vendor part of an id such as `deepseek/deepseek-chat` (OpenRouter); empty for providers whose ids have none. */
 export const vendorOf = (modelId: string): string => (modelId.includes('/') ? modelId.split('/')[0]!.replace(/^~/, '') : '');
+
+export interface RoutingChoice {
+  /** The provider slug OpenRouter accepts in `provider.only`. */
+  value: string;
+  text: string;
+}
+
+interface ListedEndpoint {
+  provider_name?: string;
+  tag?: string;
+  quantization?: string | null;
+  pricing?: { prompt?: string; completion?: string };
+  supported_parameters?: string[];
+}
+
+/** The companies that serve one OpenRouter model (DeepInfra, Together, ...). Throws a short message on failure. */
+export async function loadEndpoints(modelId: string, signal?: AbortSignal): Promise<RoutingChoice[]> {
+  if (!isValidModelId(modelId)) throw new Error('Pick a model first.');
+  let response: Response;
+  try {
+    response = await fetch(`https://openrouter.ai/api/v1/models/${modelId}/endpoints`, { headers: { accept: 'application/json' }, signal });
+  } catch {
+    throw new Error('Could not reach OpenRouter to list its providers.');
+  }
+  if (response.status === 404) throw new Error('OpenRouter lists no providers for this model.');
+  if (!response.ok) throw new Error(`OpenRouter could not list providers (HTTP ${response.status}).`);
+  const body = await response.json().catch(() => undefined) as { data?: { endpoints?: ListedEndpoint[] } } | undefined;
+  const endpoints = body?.data?.endpoints;
+  if (!Array.isArray(endpoints)) throw new Error('OpenRouter returned an unexpected provider list.');
+  const out = new Map<string, RoutingChoice>();
+  for (const e of endpoints) {
+    const slug = e.tag?.split('/')[0]?.trim();
+    // The agent needs tools, so an endpoint that says it has none is not offered.
+    if (!slug || !e.provider_name || out.has(slug) || (e.supported_parameters && !e.supported_parameters.includes('tools'))) continue;
+    const price = e.pricing ? ` · $${perMillion(e.pricing.prompt)}/${perMillion(e.pricing.completion)} per M tokens` : '';
+    out.set(slug, { value: slug, text: `${e.provider_name}${price}` });
+  }
+  return [...out.values()].sort((a, b) => a.text.localeCompare(b.text));
+}
+
+/** Adds OpenRouter's `provider.only` to a request body so only the chosen companies serve it. Undefined leaves the body alone. */
+export function routingPayload(payload: unknown, only: readonly string[]): unknown {
+  if (!only.length || !payload || typeof payload !== 'object') return undefined;
+  const body = payload as { provider?: Record<string, unknown> };
+  return { ...body, provider: { ...body.provider, only: [...only] } };
+}

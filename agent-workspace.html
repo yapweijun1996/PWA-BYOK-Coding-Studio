@@ -225,12 +225,13 @@
         <label id="provider-key-label" for="provider-key">API key</label>
         <input id="provider-key" type="password" autocomplete="off" spellcheck="false" disabled aria-describedby="provider-scope">
         <div id="provider-model-field" hidden>
-          <div id="provider-vendor-field" hidden>
-            <label for="provider-vendor">Vendors</label>
-            <div id="provider-vendor-box"></div>
-          </div>
           <label for="provider-model">Model</label>
           <div id="provider-model-box"></div>
+          <div id="provider-routing-field" hidden>
+            <label for="provider-routing">Only use these providers</label>
+            <div id="provider-routing-box"></div>
+            <span id="routing-status" role="status">Leave empty to let OpenRouter choose.</span>
+          </div>
           <div class="actions">
             <button id="load-models" class="compact" type="button" disabled>Load models</button>
             <span id="models-status" role="status"></span>

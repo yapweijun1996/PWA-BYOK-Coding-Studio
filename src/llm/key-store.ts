@@ -5,6 +5,8 @@
 export interface SavedKey {
   key: string;
   model: string;
+  /** OpenRouter provider slugs chosen for `provider.only`; not secret. */
+  providers?: string[];
 }
 
 const DB_NAME = 'studio-keys';
@@ -56,7 +58,7 @@ export class KeyStore {
     if (!value.key.trim()) return this.forget(provider);
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, this.aes, encode(value.key));
-    await run(this.db, KEYS, 'readwrite', (s) => s.put({ iv, data, model: value.model }, provider));
+    await run(this.db, KEYS, 'readwrite', (s) => s.put({ iv, data, model: value.model, providers: value.providers ?? [] }, provider));
   }
 
   async forget(provider: string): Promise<void> {
@@ -73,9 +75,9 @@ export class KeyStore {
     const names = await run<IDBValidKey[]>(this.db, KEYS, 'readonly', (s) => s.getAllKeys());
     for (const name of names) {
       try {
-        const row = await run<{ iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer; model: string }>(this.db, KEYS, 'readonly', (s) => s.get(name));
+        const row = await run<{ iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer; model: string; providers?: string[] }>(this.db, KEYS, 'readonly', (s) => s.get(name));
         const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: row.iv }, this.aes, row.data);
-        out.set(String(name), { key: new TextDecoder().decode(plain), model: row.model });
+        out.set(String(name), { key: new TextDecoder().decode(plain), model: row.model, providers: row.providers ?? [] });
       } catch {
         await this.forget(String(name)).catch(() => undefined);
       }

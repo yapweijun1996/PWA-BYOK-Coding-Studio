@@ -924,7 +924,14 @@ async function runProviders() {
       if (new URL(request.url).origin === location.origin || request.url.startsWith('http://127.0.0.1')) return real(input, init);
       const headers = {};
       request.headers.forEach((value, name) => { headers[name.toLowerCase()] = name === 'authorization' || name === 'x-api-key' ? 'present' : value; });
-      window.__calls.push({ url: request.url, headers, body: (await request.clone().text()).slice(0, 400) });
+      if (request.method === 'GET' && request.url.includes('/models/') && request.url.endsWith('/endpoints')) {
+        return new Response(JSON.stringify({ data: { endpoints: [
+          { provider_name: 'DeepInfra', tag: 'deepinfra/fp8', pricing: { prompt: '0.00000002', completion: '0.0000001' }, supported_parameters: ['tools'] },
+          { provider_name: 'Together', tag: 'together', supported_parameters: ['tools'] },
+          { provider_name: 'Relace', tag: 'relace', supported_parameters: ['tools'] } ] } }), { status: 200 });
+      }
+      if (request.method !== 'POST') return new Response('{}', { status: 404 });
+      window.__calls.push({ url: request.url, headers, body: await request.clone().text() });
       return new Response(JSON.stringify({ error: { message: 'bad key', type: 'authentication_error' } }), { status: 401, headers: { 'content-type': 'application/json' } });
     };
   }`);
@@ -943,7 +950,7 @@ async function runProviders() {
     assert.equal(await evaluate(tab, "!document.querySelector('#provider-model-field').hidden"), true, `${c.value} has a model field`);
     assert.ok((await comboOptions(tab, 'provider-model')).length > 3, 'the model list is filled from the catalog');
     assert.equal(await evaluate(tab, "document.querySelector('#provider-model').value"), c.model, 'the default model is selected');
-    assert.equal(await evaluate(tab, "!document.querySelector('#provider-vendor-field').hidden"), c.value === 'openrouter', 'only OpenRouter lists vendors');
+    assert.equal(await evaluate(tab, "!document.querySelector('#provider-routing-field').hidden"), c.value === 'openrouter', 'only OpenRouter offers provider routing');
     assert.equal(await evaluate(tab, "document.querySelector('#provider-key').value"), '', 'a provider with no key starts empty');
     await fill('#provider-key', 'sk-fake-' + c.value);
     await switchPanel(tab, 'agent').catch(() => undefined);
@@ -1056,52 +1063,85 @@ async function runProviders() {
   }`);
   await click(tab, '#load-models');
   await waitFor('openrouter models loaded', () => evaluate(tab, "/models for this key/.test(document.querySelector('#models-status').textContent)"));
-  await comboChoose(tab, 'provider-vendor', 'deepseek');
-  assert.deepEqual(await comboOptions(tab, 'provider-model'), ['deepseek/deepseek-chat', 'deepseek/deepseek-v4.1-flash-1214']);
+  assert.deepEqual((await comboOptions(tab, 'provider-model')).filter((id) => id.startsWith('deepseek/')), ['deepseek/deepseek-chat', 'deepseek/deepseek-v4.1-flash-1214']);
   await comboChoose(tab, 'provider-model', 'deepseek/deepseek-v4.1-flash-1214');
   assert.match(await evaluate(tab, "document.querySelector('#agent-hint').textContent"), /deepseek-v4\.1-flash-1214/);
   await evaluate(tab, 'window.__calls.length = 0');
   await sendText(tab, 'List the files.', 'ask');
   await finished(tab);
-  assert.match((await evaluate(tab, 'window.__calls'))[0].body, /"model":"deepseek\/deepseek-v4\.1-flash-1214"/);
+  assert.equal(JSON.parse((await evaluate(tab, 'window.__calls'))[0].body).model, 'deepseek/deepseek-v4.1-flash-1214');
   assert.match(await evaluate(tab, "document.querySelector('#context-info').textContent"), /1050k|1\.05M|1000k/, 'the context indicator uses the listed window');
   console.log('PASS a model missing from the catalog is selectable after Load models and reaches the request');
 
-  // OpenRouter: choose a vendor, then one of its models; the choice reaches the request. "All vendors" lists everything.
+  // OpenRouter: pick the model first, then restrict it to some of the companies that serve it.
+  const body = async () => JSON.parse((await evaluate(tab, 'window.__calls'))[0].body);
+  const routingReady = () => waitFor('provider list', () => evaluate(tab, "/providers serve this model/.test(document.querySelector('#routing-status').textContent)"));
   await pick('openrouter');
   await fill('#provider-key', 'sk-fake-openrouter');
-  for (const chip of await comboChips(tab, 'provider-vendor')) await comboRemoveChip(tab, 'provider-vendor', chip);
-  const vendors = await comboOptions(tab, 'provider-vendor');
-  assert.ok(vendors.includes('deepseek') && vendors.includes('openai') && vendors.includes('anthropic'), 'vendors come from the model ids');
-  await comboChoose(tab, 'provider-vendor', 'deepseek');
-  const deepseek = await comboOptions(tab, 'provider-model');
-  assert.ok(deepseek.length > 0 && deepseek.every((id) => id.replace(/^~/, '').startsWith('deepseek/')), 'only that vendor\'s models are listed');
-  assert.ok(deepseek.includes(await evaluate(tab, "document.querySelector('#provider-model').value")), 'the selected model belongs to the chosen vendor');
-  // Several vendors at once: the model list is the union, and each vendor shows as a removable chip.
-  await comboChoose(tab, 'provider-vendor', 'openai');
-  assert.deepEqual((await comboChips(tab, 'provider-vendor')).sort(), ['deepseek', 'openai']);
-  const both = await comboOptions(tab, 'provider-model');
-  assert.ok(both.some((id) => id.startsWith('deepseek/')) && both.some((id) => id.startsWith('openai/')) && !both.some((id) => id.startsWith('anthropic/')), 'union of the chosen vendors');
-  // Typing narrows the list; picking a model sends it.
   await comboChoose(tab, 'provider-model', 'openai/gpt-4.1-mini');
-  assert.match(await evaluate(tab, "document.querySelector('#agent-hint').textContent"), /OpenRouter · openai\/gpt-4\.1-mini/);
+  assert.equal(await evaluate(tab, "document.querySelector('#provider-routing-field').hidden"), false);
+  await routingReady();
+  assert.deepEqual(await comboOptions(tab, 'provider-routing'), ['deepinfra', 'relace', 'together']);
+  assert.match(await evaluate(tab, "document.querySelector('#provider-routing-list, [role=listbox]:not([hidden])')?.textContent ?? ''"), /DeepInfra · \$0\.02\/0\.1/, 'provider labels carry the price');
+  await comboChoose(tab, 'provider-routing', 'deepinfra');
+  await comboChoose(tab, 'provider-routing', 'together');
+  assert.deepEqual((await comboChips(tab, 'provider-routing')).sort(), ['deepinfra', 'together']);
   await evaluate(tab, 'window.__calls.length = 0');
   await sendText(tab, 'List the files.', 'ask');
   await finished(tab);
-  assert.match((await evaluate(tab, 'window.__calls'))[0].body, /"model":"openai\/gpt-4\.1-mini"/);
-  // Removing every chip means all vendors again, and the chosen model survives.
-  await comboRemoveChip(tab, 'provider-vendor', 'deepseek');
-  await comboRemoveChip(tab, 'provider-vendor', 'openai');
-  assert.deepEqual(await comboChips(tab, 'provider-vendor'), []);
-  { const all = await comboOptions(tab, 'provider-model'); assert.ok(all.some((id) => id.startsWith('anthropic/')), 'no chips lists every vendor again (the list is capped, so look for a vendor that was excluded)'); }
-  assert.equal(await evaluate(tab, "document.querySelector('#provider-model').value"), 'openai/gpt-4.1-mini', 'the chosen model survives widening the filter');
-  // Search by typing: a half-typed word is dropped on blur and the real choice shows again.
-  await evaluate(tab, `{ const i = document.getElementById('provider-model'); i.focus(); i.value = 'gpt-4.1-mi'; i.dispatchEvent(new Event('input')); }`);
-  const typed = await evaluate(tab, "[...document.getElementById(document.getElementById('provider-model').getAttribute('aria-controls')).querySelectorAll('[role=option]')].map((o) => o.dataset.value)");
-  assert.ok(typed.length >= 1 && typed.every((id) => id.includes('gpt-4.1-mi')), 'typing filters the list');
-  await evaluate(tab, 'document.activeElement.blur()');
-  assert.equal(await evaluate(tab, "document.querySelector('#provider-model').value"), 'openai/gpt-4.1-mini', 'unchosen text is discarded');
-  console.log('PASS OpenRouter: vendor filters the model list and the chosen model reaches the request');
+  let sent = await body();
+  assert.equal(sent.model, 'openai/gpt-4.1-mini');
+  assert.deepEqual(sent.provider.only, ['deepinfra', 'together'], 'the request is limited to the chosen providers');
+  await comboRemoveChip(tab, 'provider-routing', 'deepinfra');
+  await comboRemoveChip(tab, 'provider-routing', 'together');
+  await evaluate(tab, 'window.__calls.length = 0');
+  await sendText(tab, 'List the files.', 'ask');
+  await finished(tab);
+  sent = await body();
+  assert.equal(sent.provider, undefined, 'no providers chosen leaves routing to OpenRouter');
+  // The choice follows the model: a new model clears providers it does not have, and a reload keeps the rest.
+  await comboChoose(tab, 'provider-routing', 'relace');
+  await comboChoose(tab, 'provider-model', 'deepseek/deepseek-chat');
+  await routingReady();
+  assert.deepEqual(await comboChips(tab, 'provider-routing'), ['relace'], 'a provider that still serves the new model stays chosen');
+  await sleep(500);
+  await reloadReady(tab);
+  await installStub();
+  await click(tab, '#open-settings');
+  await pick('openrouter');
+  assert.equal(await evaluate(tab, "document.querySelector('#provider-model').value"), 'deepseek/deepseek-chat', 'the model is back after a reload');
+  await routingReady();
+  assert.deepEqual(await comboChips(tab, 'provider-routing'), ['relace'], 'and so is the provider choice');
+  console.log('PASS OpenRouter: model first, then only the chosen providers, kept across a reload');
+
+  // A model name typed by the user, which no list knows, is kept, used, and saved.
+  const typeModel = (name) => evaluate(tab, `(() => {
+    const input = document.getElementById('provider-model');
+    input.focus(); input.value = ${JSON.stringify(name)}; input.dispatchEvent(new Event('input'));
+    input.blur();
+  })()`);
+  await typeModel('acme/brand-new-model');
+  assert.equal(await evaluate(tab, "document.querySelector('#provider-model').value"), 'acme/brand-new-model', 'leaving the box keeps the typed name');
+  assert.match(await evaluate(tab, "document.querySelector('#models-status').textContent"), /Custom model.*128k context/);
+  assert.match(await evaluate(tab, "document.querySelector('#agent-hint').textContent"), /OpenRouter · acme\/brand-new-model/);
+  await evaluate(tab, 'window.__calls.length = 0');
+  await sendText(tab, 'List the files.', 'ask');
+  await finished(tab);
+  assert.equal((await body()).model, 'acme/brand-new-model', 'the typed name is what is requested');
+  await sleep(500);
+  await reloadReady(tab);
+  await installStub();
+  await click(tab, '#open-settings');
+  await pick('openrouter');
+  assert.equal(await evaluate(tab, "document.querySelector('#provider-model').value"), 'acme/brand-new-model', 'the typed name is saved');
+  await pick('anthropic');
+  await typeModel('claude-next-9');
+  assert.equal(await evaluate(tab, "document.querySelector('#provider-model').value"), 'claude-next-9', 'any provider takes a typed name');
+  await evaluate(tab, 'window.__calls.length = 0');
+  await sendText(tab, 'List the files.', 'ask');
+  await finished(tab);
+  assert.equal((await body()).model, 'claude-next-9');
+  console.log('PASS a typed model name that no list knows is kept, requested and saved');
 }
 
 async function runFeatures() {
