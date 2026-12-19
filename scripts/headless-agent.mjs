@@ -914,16 +914,18 @@ async function runProviders() {
   await click(tab, '#open-settings');
 
   const cases = [
-    { value: 'openai', label: 'OpenAI', host: 'api.openai.com' },
-    { value: 'anthropic', label: 'Anthropic', host: 'api.anthropic.com' },
-    { value: 'openrouter', label: 'OpenRouter', host: 'openrouter.ai' },
+    { value: 'openai', label: 'OpenAI', host: 'api.openai.com', model: 'gpt-4.1-mini' },
+    { value: 'anthropic', label: 'Anthropic', host: 'api.anthropic.com', model: 'claude-sonnet-5-5' },
+    { value: 'openrouter', label: 'OpenRouter', host: 'openrouter.ai', model: 'anthropic/claude-sonnet-5.5' },
   ];
   for (const c of cases) {
     await pick(c.value);
     assert.equal(await evaluate(tab, "document.querySelector('#provider-key-label').textContent"), `${c.label} API key`);
     assert.equal(await evaluate(tab, "!document.querySelector('#provider-fields').hidden"), true);
     assert.equal(await evaluate(tab, "!document.querySelector('#provider-model-field').hidden"), true, `${c.value} has a model field`);
-    assert.ok(await evaluate(tab, "document.querySelectorAll('#provider-models option').length") > 3, 'the model list is filled from the catalog');
+    assert.ok(await evaluate(tab, "document.querySelectorAll('#provider-model option').length") > 3, 'the model list is filled from the catalog');
+    assert.equal(await evaluate(tab, "document.querySelector('#provider-model').value"), c.model, 'the default model is selected');
+    assert.equal(await evaluate(tab, "!document.querySelector('#provider-vendor-field').hidden"), c.value === 'openrouter', 'only OpenRouter lists vendors');
     assert.equal(await evaluate(tab, "document.querySelector('#provider-key').value"), '', 'a provider with no key starts empty');
     await fill('#provider-key', 'sk-fake-' + c.value);
     await switchPanel(tab, 'agent').catch(() => undefined);
@@ -974,29 +976,35 @@ async function runProviders() {
   }`);
   await click(tab, '#load-models');
   await waitFor('models loaded', () => evaluate(tab, "/models for this key/.test(document.querySelector('#models-status').textContent)"));
-  assert.deepEqual(await evaluate(tab, "[...document.querySelectorAll('#provider-models option')].map((o) => o.value)"), ['claude-haiku-5-5', 'claude-sonnet-5-5']);
+  assert.deepEqual(await evaluate(tab, "[...document.querySelectorAll('#provider-model option')].map((o) => o.value)"), ['claude-haiku-5-5', 'claude-sonnet-5-5']);
   assert.match(await evaluate(tab, "document.querySelector('#models-status').textContent"), /2 models for this key · 1 more are not in this app's catalog/);
   assert.equal((await evaluate(tab, 'window.__listed')).key, 'sk-fake-anthropic');
-  await fill('#provider-model', 'claude-haiku-5-5');
+  await evaluate(tab, "{ const el = document.querySelector('#provider-model'); el.value = 'claude-haiku-5-5'; el.dispatchEvent(new Event('change')); }");
   assert.match(await evaluate(tab, "document.querySelector('#agent-hint').textContent"), /Anthropic · claude-haiku-5-5/);
   console.log('PASS Load models lists what the key can use and the picked model shows in the composer');
 
-  // A typed OpenRouter model reaches the request; an unknown one stops before anything is sent.
+  // OpenRouter: choose a vendor, then one of its models; the choice reaches the request. "All vendors" lists everything.
   await pick('openrouter');
   await fill('#provider-key', 'sk-fake-openrouter');
-  await fill('#provider-model', 'openai/gpt-4.1-mini');
+  const vendors = await evaluate(tab, "[...document.querySelectorAll('#provider-vendor option')].map((o) => o.value)");
+  assert.ok(vendors.includes('deepseek') && vendors.includes('openai') && vendors[0] === '', 'vendors come from the model ids');
+  const choose = (selector, value) => evaluate(tab, `{ const el = document.querySelector(${JSON.stringify(selector)}); el.value = ${JSON.stringify(value)}; el.dispatchEvent(new Event('change')); }`);
+  const modelValues = () => evaluate(tab, "[...document.querySelectorAll('#provider-model option')].map((o) => o.value)");
+  await choose('#provider-vendor', 'deepseek');
+  const deepseek = await modelValues();
+  assert.ok(deepseek.length > 0 && deepseek.every((id) => id.replace(/^~/, '').startsWith('deepseek/')), 'only that vendor\'s models are listed');
+  assert.equal(await evaluate(tab, "document.querySelector('#provider-model').value"), deepseek[0]);
+  await choose('#provider-vendor', 'openai');
+  await choose('#provider-model', 'openai/gpt-4.1-mini');
+  assert.match(await evaluate(tab, "document.querySelector('#agent-hint').textContent"), /OpenRouter · openai\/gpt-4\.1-mini/);
   await evaluate(tab, 'window.__calls.length = 0');
   await sendText(tab, 'List the files.', 'ask');
   await finished(tab);
   assert.match((await evaluate(tab, 'window.__calls'))[0].body, /"model":"openai\/gpt-4\.1-mini"/);
-  await fill('#provider-model', 'no/such-model');
-  await evaluate(tab, 'window.__calls.length = 0');
-  await sendText(tab, 'List the files.', 'ask');
-  const bad = await finished(tab);
-  assert.notEqual(bad.status, 'Ready');
-  assert.equal(await evaluate(tab, 'window.__calls.length'), 0, 'nothing was sent for an unknown model');
-  assert.equal(await evaluate(tab, "document.querySelector('#run').disabled"), false, 'the composer is usable again');
-  console.log('PASS OpenRouter takes a typed model and refuses an unknown one before sending');
+  await choose('#provider-vendor', '');
+  assert.ok((await modelValues()).length > deepseek.length, 'All vendors lists every model');
+  assert.equal(await evaluate(tab, "document.querySelector('#provider-model').value"), 'openai/gpt-4.1-mini', 'the chosen model survives widening the filter');
+  console.log('PASS OpenRouter: vendor filters the model list and the chosen model reaches the request');
 }
 
 async function runFeatures() {

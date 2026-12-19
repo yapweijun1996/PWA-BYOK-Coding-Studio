@@ -225,9 +225,12 @@
         <label id="provider-key-label" for="provider-key">API key</label>
         <input id="provider-key" type="password" autocomplete="off" spellcheck="false" disabled aria-describedby="provider-scope">
         <div id="provider-model-field" hidden>
+          <div id="provider-vendor-field" hidden>
+            <label for="provider-vendor">Vendor</label>
+            <select id="provider-vendor"></select>
+          </div>
           <label for="provider-model">Model</label>
-          <input id="provider-model" list="provider-models" spellcheck="false" autocomplete="off" disabled>
-          <datalist id="provider-models"></datalist>
+          <select id="provider-model" disabled></select>
           <div class="actions">
             <button id="load-models" class="compact" type="button" disabled>Load models</button>
             <span id="models-status" role="status"></span>

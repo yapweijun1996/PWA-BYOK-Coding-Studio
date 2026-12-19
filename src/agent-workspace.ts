@@ -1,6 +1,6 @@
 import { Agent, type AgentMessage } from '@earendil-works/pi-agent-core';
 import { createModels } from '@earendil-works/pi-ai';
-import { catalogModelIds, loadModels, PROVIDERS, providerSpec, realModel, type RealProviderId } from './llm/providers';
+import { catalogModelIds, loadModels, PROVIDERS, providerSpec, realModel, vendorOf, type RealProviderId } from './llm/providers';
 import './register-service-worker';
 import { SessionDb } from './session/db';
 import { makeRecorder, newSession, openSession, type OpenedSession } from './session/open';
@@ -34,8 +34,9 @@ const keyLabel = document.querySelector<HTMLElement>('#provider-key-label')!;
 const keyScope = document.querySelector<HTMLElement>('#provider-scope')!;
 const keyInput = document.querySelector<HTMLInputElement>('#provider-key')!;
 const modelField = document.querySelector<HTMLElement>('#provider-model-field')!;
-const modelInput = document.querySelector<HTMLInputElement>('#provider-model')!;
-const modelList = document.querySelector<HTMLDataListElement>('#provider-models')!;
+const modelInput = document.querySelector<HTMLSelectElement>('#provider-model')!;
+const vendorField = document.querySelector<HTMLElement>('#provider-vendor-field')!;
+const vendorInput = document.querySelector<HTMLSelectElement>('#provider-vendor')!;
 const loadModelsButton = document.querySelector<HTMLButtonElement>('#load-models')!;
 const modelsStatus = document.querySelector<HTMLElement>('#models-status')!;
 const savedNote = document.querySelector<HTMLElement>('#provider-saved')!;
@@ -280,7 +281,7 @@ function main() {
     const mode = selectedMode();
     const codeNeedsCleanEditor = mode === 'code' && fileEditing;
     provider.disabled = providerBusy || fileEditing;
-    keyInput.disabled = modelInput.disabled = providerBusy || !real;
+    keyInput.disabled = modelInput.disabled = vendorInput.disabled = providerBusy || !real;
     loadModelsButton.disabled = providerBusy || !real || !keyInput.value.trim() || !navigator.onLine;
     promptInput.disabled = task.disabled = !available;
     modePicker.disabled = !available;
@@ -321,6 +322,19 @@ function main() {
   // Nothing is stored on disk; closing or reloading the tab clears them.
   const saved = new Map<string, { key: string; model: string }>();
   let shown = '';
+  /** Fills the Vendor and Model lists from `ids`; `wanted` is selected when present, else the provider's default. */
+  const fillModels = (spec: { defaultModel: string }, ids: readonly string[], wanted: string, vendor?: string) => {
+    const pool = vendor ? ids.filter((id) => vendorOf(id) === vendor) : ids;
+    const choice = pool.includes(wanted) ? wanted : pool.includes(spec.defaultModel) ? spec.defaultModel : (pool[0] ?? '');
+    const vendors = [...new Set(ids.map(vendorOf))].filter(Boolean).sort();
+    vendorField.hidden = vendors.length < 2;
+    const option = (value: string, text: string) => Object.assign(document.createElement('option'), { value, textContent: text });
+    vendorInput.replaceChildren(option('', `All vendors (${ids.length})`), ...vendors.map((v) => option(v, `${v} (${ids.filter((id) => vendorOf(id) === v).length})`)));
+    vendorInput.value = vendors.length < 2 ? '' : vendor !== undefined ? vendor : vendorOf(choice);
+    modelInput.replaceChildren(...ids.filter((id) => !vendorInput.value || vendorOf(id) === vendorInput.value).map((id) => option(id, id)));
+    modelInput.value = choice;
+  };
+  let modelIds: readonly string[] = [];
   const remember = () => { if (shown && providerSpec(shown)) saved.set(shown, { key: keyInput.value, model: modelInput.value }); };
   const showSaved = () => {
     const others = PROVIDERS.filter((p) => p.id !== provider.value && saved.get(p.id)?.key.trim()).map((p) => p.label);
@@ -412,14 +426,13 @@ function main() {
     shown = provider.value;
     const restored = saved.get(provider.value);
     keyInput.value = restored?.key ?? '';
-    modelInput.value = restored?.model ?? '';
     modelsStatus.textContent = '';
     keyFields.hidden = !spec;
     modelField.hidden = !spec;
     if (spec) {
       keyLabel.textContent = spec.keyLabel;
-      modelInput.placeholder = spec.defaultModel;
-      modelList.replaceChildren(...catalogModelIds(spec.id).map((id) => Object.assign(document.createElement('option'), { value: id })));
+      modelIds = catalogModelIds(spec.id);
+      fillModels(spec, modelIds, restored?.model ?? '');
       keyScope.textContent = `The key stays in this tab. ${spec.label} receives your request and tool results from the demo workspace.`;
     }
     showSaved();
@@ -449,7 +462,14 @@ function main() {
   };
   provider.onchange = selectWorkspace;
   modePicker.onchange = updateControls;
-  modelInput.oninput = () => { remember(); updateConnection(); };
+  modelInput.onchange = () => { remember(); updateConnection(); };
+  vendorInput.onchange = () => {
+    const spec = providerSpec(provider.value);
+    if (!spec) return;
+    fillModels(spec, modelIds, modelInput.value, vendorInput.value);
+    remember();
+    updateConnection();
+  };
   keyInput.oninput = () => { remember(); showSaved(); updateControls(); };
   loadModelsButton.onclick = async () => {
     const spec = providerSpec(provider.value);
@@ -460,8 +480,8 @@ function main() {
     try {
       const { usable, unknown } = await loadModels(spec.id, key);
       if (provider.value !== spec.id) return;
-      modelList.replaceChildren(...usable.map((id) => Object.assign(document.createElement('option'), { value: id })));
-      modelsStatus.textContent = `${usable.length} models for this key${unknown ? ` · ${unknown} more are not in this app's catalog` : ''}. Pick one from the Model list.`;
+      if (usable.length) { modelIds = usable; fillModels(spec, modelIds, modelInput.value); remember(); updateConnection(); }
+      modelsStatus.textContent = `${usable.length} models for this key${unknown ? ` · ${unknown} more are not in this app's catalog` : ''}. Choose a vendor and model above.`;
     } catch (error) {
       modelsStatus.textContent = error instanceof Error ? error.message : 'Could not load models.';
     } finally {

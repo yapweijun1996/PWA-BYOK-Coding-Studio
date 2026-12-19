@@ -81,3 +81,6 @@ export async function loadModels(id: RealProviderId, apiKey: string, signal?: Ab
   const usable = [...known].filter((m) => offered.has(m)).sort();
   return { usable, unknown: [...offered].filter((m) => !known.has(m)).length };
 }
+
+/** The vendor part of an id such as `deepseek/deepseek-chat` (OpenRouter); empty for providers whose ids have none. */
+export const vendorOf = (modelId: string): string => (modelId.includes('/') ? modelId.split('/')[0]!.replace(/^~/, '') : '');

@@ -7,7 +7,7 @@ import { ToolDispatcher } from './tools/dispatcher';
 import { BOUNDS, headAndTail, sliceWindow } from './tools/result-bound';
 import { SpillStore } from './tools/spill-store';
 import { WasmTools } from './tools/worker-client';
-import { catalogModelIds, loadModels, PROVIDERS, realModel } from './llm/providers';
+import { catalogModelIds, loadModels, PROVIDERS, realModel, vendorOf } from './llm/providers';
 import { classifyFailure, retryAfterMs } from './llm/failure';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { buildSystemPrompt, promptSections } from './agent/prompt';
@@ -347,6 +347,10 @@ test('providers: a typed model must be in the catalog and well formed', async ()
     try { realModel('openrouter', 'k', bad); } catch (error) { message = (error as Error).message; }
     ok(message.length > 0, 'rejected: ' + bad.slice(0, 20));
   }
+});
+
+test('providers: the vendor is the part of the id before the slash', async () => {
+  eq([vendorOf('deepseek/deepseek-chat'), vendorOf('~anthropic/claude-sonnet-latest'), vendorOf('gpt-4.1-mini')], ['deepseek', 'anthropic', ''], 'vendors');
 });
 
 test('providers: loading models keeps what the key can use and counts the rest', async () => {
