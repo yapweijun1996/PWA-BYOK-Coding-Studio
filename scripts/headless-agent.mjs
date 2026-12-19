@@ -890,6 +890,23 @@ async function sendText(tab, text, mode = 'ask') {
   }`);
 }
 
+// Searchable list boxes (src/ui/combobox.ts), driven like a user: open, type to filter, press an option.
+const comboOptions = (tab, id) => evaluate(tab, `(() => {
+  const input = document.getElementById(${JSON.stringify(id)});
+  input.focus(); input.dispatchEvent(new Event('click'));
+  return [...document.getElementById(input.getAttribute('aria-controls')).querySelectorAll('[role=option]')].map((li) => li.dataset.value);
+})()`);
+const comboChoose = (tab, id, value) => evaluate(tab, `(() => {
+  const input = document.getElementById(${JSON.stringify(id)});
+  input.focus(); input.value = ${JSON.stringify(value)}; input.dispatchEvent(new Event('input'));
+  const li = [...document.getElementById(input.getAttribute('aria-controls')).querySelectorAll('[role=option]')].find((o) => o.dataset.value === ${JSON.stringify(value)});
+  if (!li) throw new Error('no option ' + ${JSON.stringify(value)});
+  li.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+  document.activeElement?.blur();
+})()`);
+const comboChips = (tab, id) => evaluate(tab, `[...document.getElementById(${JSON.stringify(id)}).closest('.combo').querySelectorAll('.combo-chip button')].map((b) => b.dataset.remove)`);
+const comboRemoveChip = (tab, id, value) => evaluate(tab, `document.getElementById(${JSON.stringify(id)}).closest('.combo').querySelector('button[data-remove=${JSON.stringify(value)}]').click()`);
+
 async function runProviders() {
   const tab = await open();
   const pick = async (value) => {
@@ -924,7 +941,7 @@ async function runProviders() {
     assert.equal(await evaluate(tab, "document.querySelector('#provider-key-label').textContent"), `${c.label} API key`);
     assert.equal(await evaluate(tab, "!document.querySelector('#provider-fields').hidden"), true);
     assert.equal(await evaluate(tab, "!document.querySelector('#provider-model-field').hidden"), true, `${c.value} has a model field`);
-    assert.ok(await evaluate(tab, "document.querySelectorAll('#provider-model option').length") > 3, 'the model list is filled from the catalog');
+    assert.ok((await comboOptions(tab, 'provider-model')).length > 3, 'the model list is filled from the catalog');
     assert.equal(await evaluate(tab, "document.querySelector('#provider-model').value"), c.model, 'the default model is selected');
     assert.equal(await evaluate(tab, "!document.querySelector('#provider-vendor-field').hidden"), c.value === 'openrouter', 'only OpenRouter lists vendors');
     assert.equal(await evaluate(tab, "document.querySelector('#provider-key').value"), '', 'a provider with no key starts empty');
@@ -1014,10 +1031,10 @@ async function runProviders() {
   }`);
   await click(tab, '#load-models');
   await waitFor('models loaded', () => evaluate(tab, "/models for this key/.test(document.querySelector('#models-status').textContent)"));
-  assert.deepEqual(await evaluate(tab, "[...document.querySelectorAll('#provider-model option')].map((o) => o.value)"), ['claude-haiku-5-5', 'claude-sonnet-5-5']);
+  assert.deepEqual(await comboOptions(tab, 'provider-model'), ['claude-haiku-5-5', 'claude-sonnet-5-5']);
   assert.match(await evaluate(tab, "document.querySelector('#models-status').textContent"), /2 models for this key · 1 more cannot be used here/);
   assert.equal((await evaluate(tab, 'window.__listed')).key, 'sk-fake-anthropic');
-  await evaluate(tab, "{ const el = document.querySelector('#provider-model'); el.value = 'claude-haiku-5-5'; el.dispatchEvent(new Event('change')); }");
+  await comboChoose(tab, 'provider-model', 'claude-haiku-5-5');
   assert.match(await evaluate(tab, "document.querySelector('#agent-hint').textContent"), /Anthropic · claude-haiku-5-5/);
   console.log('PASS Load models lists what the key can use and the picked model shows in the composer');
 
@@ -1039,10 +1056,9 @@ async function runProviders() {
   }`);
   await click(tab, '#load-models');
   await waitFor('openrouter models loaded', () => evaluate(tab, "/models for this key/.test(document.querySelector('#models-status').textContent)"));
-  const pickValue = (selector, value) => evaluate(tab, `{ const el = document.querySelector(${JSON.stringify(selector)}); el.value = ${JSON.stringify(value)}; el.dispatchEvent(new Event('change')); }`);
-  await pickValue('#provider-vendor', 'deepseek');
-  assert.deepEqual(await evaluate(tab, "[...document.querySelectorAll('#provider-model option')].map((o) => o.value)"), ['deepseek/deepseek-chat', 'deepseek/deepseek-v4.1-flash-1214']);
-  await pickValue('#provider-model', 'deepseek/deepseek-v4.1-flash-1214');
+  await comboChoose(tab, 'provider-vendor', 'deepseek');
+  assert.deepEqual(await comboOptions(tab, 'provider-model'), ['deepseek/deepseek-chat', 'deepseek/deepseek-v4.1-flash-1214']);
+  await comboChoose(tab, 'provider-model', 'deepseek/deepseek-v4.1-flash-1214');
   assert.match(await evaluate(tab, "document.querySelector('#agent-hint').textContent"), /deepseek-v4\.1-flash-1214/);
   await evaluate(tab, 'window.__calls.length = 0');
   await sendText(tab, 'List the files.', 'ask');
@@ -1054,24 +1070,37 @@ async function runProviders() {
   // OpenRouter: choose a vendor, then one of its models; the choice reaches the request. "All vendors" lists everything.
   await pick('openrouter');
   await fill('#provider-key', 'sk-fake-openrouter');
-  const vendors = await evaluate(tab, "[...document.querySelectorAll('#provider-vendor option')].map((o) => o.value)");
-  assert.ok(vendors.includes('deepseek') && vendors.includes('openai') && vendors[0] === '', 'vendors come from the model ids');
-  const choose = (selector, value) => evaluate(tab, `{ const el = document.querySelector(${JSON.stringify(selector)}); el.value = ${JSON.stringify(value)}; el.dispatchEvent(new Event('change')); }`);
-  const modelValues = () => evaluate(tab, "[...document.querySelectorAll('#provider-model option')].map((o) => o.value)");
-  await choose('#provider-vendor', 'deepseek');
-  const deepseek = await modelValues();
+  for (const chip of await comboChips(tab, 'provider-vendor')) await comboRemoveChip(tab, 'provider-vendor', chip);
+  const vendors = await comboOptions(tab, 'provider-vendor');
+  assert.ok(vendors.includes('deepseek') && vendors.includes('openai') && vendors.includes('anthropic'), 'vendors come from the model ids');
+  await comboChoose(tab, 'provider-vendor', 'deepseek');
+  const deepseek = await comboOptions(tab, 'provider-model');
   assert.ok(deepseek.length > 0 && deepseek.every((id) => id.replace(/^~/, '').startsWith('deepseek/')), 'only that vendor\'s models are listed');
   assert.ok(deepseek.includes(await evaluate(tab, "document.querySelector('#provider-model').value")), 'the selected model belongs to the chosen vendor');
-  await choose('#provider-vendor', 'openai');
-  await choose('#provider-model', 'openai/gpt-4.1-mini');
+  // Several vendors at once: the model list is the union, and each vendor shows as a removable chip.
+  await comboChoose(tab, 'provider-vendor', 'openai');
+  assert.deepEqual((await comboChips(tab, 'provider-vendor')).sort(), ['deepseek', 'openai']);
+  const both = await comboOptions(tab, 'provider-model');
+  assert.ok(both.some((id) => id.startsWith('deepseek/')) && both.some((id) => id.startsWith('openai/')) && !both.some((id) => id.startsWith('anthropic/')), 'union of the chosen vendors');
+  // Typing narrows the list; picking a model sends it.
+  await comboChoose(tab, 'provider-model', 'openai/gpt-4.1-mini');
   assert.match(await evaluate(tab, "document.querySelector('#agent-hint').textContent"), /OpenRouter · openai\/gpt-4\.1-mini/);
   await evaluate(tab, 'window.__calls.length = 0');
   await sendText(tab, 'List the files.', 'ask');
   await finished(tab);
   assert.match((await evaluate(tab, 'window.__calls'))[0].body, /"model":"openai\/gpt-4\.1-mini"/);
-  await choose('#provider-vendor', '');
-  assert.ok((await modelValues()).length > deepseek.length, 'All vendors lists every model');
+  // Removing every chip means all vendors again, and the chosen model survives.
+  await comboRemoveChip(tab, 'provider-vendor', 'deepseek');
+  await comboRemoveChip(tab, 'provider-vendor', 'openai');
+  assert.deepEqual(await comboChips(tab, 'provider-vendor'), []);
+  { const all = await comboOptions(tab, 'provider-model'); assert.ok(all.some((id) => id.startsWith('anthropic/')), 'no chips lists every vendor again (the list is capped, so look for a vendor that was excluded)'); }
   assert.equal(await evaluate(tab, "document.querySelector('#provider-model').value"), 'openai/gpt-4.1-mini', 'the chosen model survives widening the filter');
+  // Search by typing: a half-typed word is dropped on blur and the real choice shows again.
+  await evaluate(tab, `{ const i = document.getElementById('provider-model'); i.focus(); i.value = 'gpt-4.1-mi'; i.dispatchEvent(new Event('input')); }`);
+  const typed = await evaluate(tab, "[...document.getElementById(document.getElementById('provider-model').getAttribute('aria-controls')).querySelectorAll('[role=option]')].map((o) => o.dataset.value)");
+  assert.ok(typed.length >= 1 && typed.every((id) => id.includes('gpt-4.1-mi')), 'typing filters the list');
+  await evaluate(tab, 'document.activeElement.blur()');
+  assert.equal(await evaluate(tab, "document.querySelector('#provider-model').value"), 'openai/gpt-4.1-mini', 'unchosen text is discarded');
   console.log('PASS OpenRouter: vendor filters the model list and the chosen model reaches the request');
 }
 

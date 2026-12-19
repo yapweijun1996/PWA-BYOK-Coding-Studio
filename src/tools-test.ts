@@ -7,6 +7,7 @@ import { ToolDispatcher } from './tools/dispatcher';
 import { BOUNDS, headAndTail, sliceWindow } from './tools/result-bound';
 import { SpillStore } from './tools/spill-store';
 import { WasmTools } from './tools/worker-client';
+import { Combobox } from './ui/combobox';
 import { KeyStore } from './llm/key-store';
 import { catalogModelIds, loadModels, modelChoices, modelFromListing, PROVIDERS, realModel, vendorOf } from './llm/providers';
 import { classifyFailure, retryAfterMs } from './llm/failure';
@@ -449,6 +450,72 @@ test('providers: Load models learns unlisted OpenRouter models and they can be u
     globalThis.fetch = real;
     localStorage.removeItem('studio-extra-models');
   }
+});
+
+const keydown = (el: HTMLElement, key: string) => el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+const typeInto = (input: HTMLInputElement, text: string) => { input.value = text; input.dispatchEvent(new Event('input', { bubbles: true })); };
+// A headless page may not be the focused window, so focus events are sent explicitly as well.
+const focusBox = (box: Combobox) => { box.input.focus(); box.input.dispatchEvent(new Event('focus')); };
+const shownValues = (box: Combobox) => [...document.getElementById(box.input.getAttribute('aria-controls')!)!.querySelectorAll<HTMLElement>('[role=option]')].map((li) => li.dataset.value);
+
+test('combobox: type to filter, arrows and Enter choose, Escape and blur discard typed text', async () => {
+  const host = document.body.appendChild(document.createElement('div'));
+  const box = new Combobox(host, { id: 'cb-single' });
+  box.setOptions(['alpha/one', 'alpha/two', 'beta/three'].map((v) => ({ value: v, text: v })));
+  let changes = 0;
+  box.onChange = () => { changes++; };
+  focusBox(box);
+  eq(shownValues(box), ['alpha/one', 'alpha/two', 'beta/three'], 'focus opens the full list');
+  eq(box.input.getAttribute('aria-expanded'), 'true', 'announced as expanded');
+  typeInto(box.input, 'ALPHA two');
+  eq(shownValues(box), ['alpha/two'], 'case-insensitive, every word must match');
+  keydown(box.input, 'Enter');
+  eq([box.value, box.input.value, changes], ['alpha/two', 'alpha/two', 1], 'Enter chooses the first match and closes');
+  eq(box.input.getAttribute('aria-expanded'), 'false', 'closed');
+  box.input.dispatchEvent(new Event('click'));
+  keydown(box.input, 'ArrowDown');
+  keydown(box.input, 'Enter');
+  eq(box.value, 'beta/three', 'ArrowDown moved from the selected option to the next');
+  typeInto(box.input, 'zzz');
+  eq(host.querySelector('.combo-more')?.textContent, 'No match', 'no match is said');
+  keydown(box.input, 'Escape');
+  eq([box.input.value, box.value], ['beta/three', 'beta/three'], 'Escape drops the typed text');
+  typeInto(box.input, 'alpha');
+  box.input.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: null }));
+  eq(box.input.value, 'beta/three', 'leaving the box drops it too');
+  box.disabled = true;
+  box.input.dispatchEvent(new Event('click'));
+  eq(host.querySelector<HTMLElement>('.combo-list')!.hidden, true, 'a disabled box does not open');
+  host.remove();
+});
+
+test('combobox: multi mode toggles chips, Backspace removes the last, options changes drop stale picks', async () => {
+  const host = document.body.appendChild(document.createElement('div'));
+  const box = new Combobox(host, { id: 'cb-multi', multi: true });
+  box.setOptions(['a', 'b', 'c'].map((v) => ({ value: v, text: v.toUpperCase() })));
+  focusBox(box);
+  typeInto(box.input, 'b');
+  keydown(box.input, 'Enter');
+  focusBox(box);
+  typeInto(box.input, 'c');
+  keydown(box.input, 'Enter');
+  eq(box.values, ['b', 'c'], 'several values');
+  eq([...host.querySelectorAll('.combo-chip')].map((c) => c.firstChild?.textContent), ['B', 'C'], 'shown as chips with the option text');
+  eq(box.input.value, '', 'the input is free for the next search');
+  keydown(box.input, 'Backspace');
+  eq(box.values, ['b'], 'Backspace on an empty input removes the last chip');
+  host.querySelector<HTMLButtonElement>('button[data-remove="b"]')!.click();
+  eq(box.values, [], 'the chip button removes it');
+  box.setSelected(['a', 'c']);
+  box.setOptions([{ value: 'a', text: 'A' }]);
+  eq(box.values, ['a'], 'a pick that is no longer offered is dropped');
+  const many = new Combobox(document.body.appendChild(document.createElement('div')), { id: 'cb-many' });
+  many.setOptions(Array.from({ length: 250 }, (_, i) => ({ value: 'm' + i, text: 'm' + i })));
+  focusBox(many);
+  eq(shownValues(many).length, 100, 'long lists are capped');
+  ok((many.element.querySelector('.combo-more')?.textContent ?? '').startsWith('150 more'), 'and say how many are hidden');
+  host.remove();
+  many.element.remove();
 });
 
 // ---------- runner ----------

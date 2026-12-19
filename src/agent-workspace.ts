@@ -1,5 +1,6 @@
 import { Agent, type AgentMessage } from '@earendil-works/pi-agent-core';
 import { createModels } from '@earendil-works/pi-ai';
+import { Combobox } from './ui/combobox';
 import { KeyStore } from './llm/key-store';
 import { loadModels, modelChoices, restoreExtraModels, PROVIDERS, providerSpec, realModel, vendorOf, type RealProviderId } from './llm/providers';
 import './register-service-worker';
@@ -35,9 +36,9 @@ const keyLabel = document.querySelector<HTMLElement>('#provider-key-label')!;
 const keyScope = document.querySelector<HTMLElement>('#provider-scope')!;
 const keyInput = document.querySelector<HTMLInputElement>('#provider-key')!;
 const modelField = document.querySelector<HTMLElement>('#provider-model-field')!;
-const modelInput = document.querySelector<HTMLSelectElement>('#provider-model')!;
 const vendorField = document.querySelector<HTMLElement>('#provider-vendor-field')!;
-const vendorInput = document.querySelector<HTMLSelectElement>('#provider-vendor')!;
+const vendorBox = new Combobox(document.querySelector<HTMLElement>('#provider-vendor-box')!, { id: 'provider-vendor', multi: true, placeholder: 'All vendors. Type to search, pick one or more.' });
+const modelBox = new Combobox(document.querySelector<HTMLElement>('#provider-model-box')!, { id: 'provider-model', placeholder: 'Type to search models' });
 const loadModelsButton = document.querySelector<HTMLButtonElement>('#load-models')!;
 const modelsStatus = document.querySelector<HTMLElement>('#models-status')!;
 const savedNote = document.querySelector<HTMLElement>('#provider-saved')!;
@@ -283,7 +284,7 @@ function main() {
     const mode = selectedMode();
     const codeNeedsCleanEditor = mode === 'code' && fileEditing;
     provider.disabled = providerBusy || fileEditing;
-    keyInput.disabled = modelInput.disabled = vendorInput.disabled = providerBusy || !real;
+    keyInput.disabled = modelBox.disabled = vendorBox.disabled = providerBusy || !real;
     loadModelsButton.disabled = providerBusy || !real || !keyInput.value.trim() || !navigator.onLine;
     promptInput.disabled = task.disabled = !available;
     modePicker.disabled = !available;
@@ -319,28 +320,29 @@ function main() {
     },
   });
   const workspaceId = () => provider.value === 'mock' ? MOCK_WORKSPACE_ID : REAL_WORKSPACE_ID;
-  const currentModelId = (spec: { defaultModel: string }) => modelInput.value.trim() || spec.defaultModel;
+  const currentModelId = (spec: { defaultModel: string }) => modelBox.value.trim() || spec.defaultModel;
   // Every provider's key and model are kept so switching providers loses nothing. They also persist on this device,
   // encrypted (see llm/key-store.ts), so the user is not asked to retype them after a reload.
   const saved = new Map<string, { key: string; model: string }>();
   let keyStore: KeyStore | undefined;
   let shown = '';
   /** Fills the Vendor and Model lists from `ids`; `wanted` is selected when present, else the provider's default. */
-  const fillModels = (spec: { defaultModel: string }, ids: readonly string[], wanted: string, vendor?: string) => {
-    const pool = vendor ? ids.filter((id) => vendorOf(id) === vendor) : ids;
+  const fillModels = (spec: { defaultModel: string }, ids: readonly string[], wanted: string, vendors?: readonly string[]) => {
+    const all = [...new Set(ids.map(vendorOf))].filter(Boolean).sort();
+    vendorField.hidden = all.length < 2;
+    vendorBox.setOptions(all.map((v) => ({ value: v, text: `${v} (${ids.filter((id) => vendorOf(id) === v).length})` })));
+    // On first fill the vendor of the wanted model is shown; later fills keep what the user chose (possibly nothing = all).
+    const chosen = all.length < 2 ? [] : vendors ?? (wanted && ids.includes(wanted) ? [vendorOf(wanted)] : []);
+    vendorBox.setSelected(chosen);
+    const pool = chosen.length ? ids.filter((id) => chosen.includes(vendorOf(id))) : ids;
     const choice = pool.includes(wanted) ? wanted : pool.includes(spec.defaultModel) ? spec.defaultModel : (pool[0] ?? '');
-    const vendors = [...new Set(ids.map(vendorOf))].filter(Boolean).sort();
-    vendorField.hidden = vendors.length < 2;
-    const option = (value: string, text: string) => Object.assign(document.createElement('option'), { value, textContent: text });
-    vendorInput.replaceChildren(option('', `All vendors (${ids.length})`), ...vendors.map((v) => option(v, `${v} (${ids.filter((id) => vendorOf(id) === v).length})`)));
-    vendorInput.value = vendors.length < 2 ? '' : vendor !== undefined ? vendor : vendorOf(choice);
-    modelInput.replaceChildren(...ids.filter((id) => !vendorInput.value || vendorOf(id) === vendorInput.value).map((id) => option(id, id)));
-    modelInput.value = choice;
+    modelBox.setOptions(pool.map((id) => ({ value: id, text: id })));
+    modelBox.setSelected(choice ? [choice] : []);
   };
   let modelIds: readonly string[] = [];
   const remember = () => {
     if (!shown || !providerSpec(shown)) return;
-    const entry = { key: keyInput.value, model: modelInput.value };
+    const entry = { key: keyInput.value, model: modelBox.value };
     saved.set(shown, entry);
     void keyStore?.save(shown, entry).catch(() => undefined);
   };
@@ -388,7 +390,7 @@ function main() {
       contextInfo.textContent = '';
       renderTodos(session.status === 'open' ? latestTodos(session.events) : []);
       if (session.status === 'open') {
-        const limits = limitsOf(limitsModel(provider.value, modelInput.value));
+        const limits = limitsOf(limitsModel(provider.value, modelBox.value));
         const plan = await engine.sessionPlan(session.events, limits);
         if (plan.ok) {
           const compacted = session.derived.compactions ? ` · compacted ${session.derived.compactions}×` : '';
@@ -471,11 +473,11 @@ function main() {
   };
   provider.onchange = selectWorkspace;
   modePicker.onchange = updateControls;
-  modelInput.onchange = () => { remember(); updateConnection(); };
-  vendorInput.onchange = () => {
+  modelBox.onChange = () => { remember(); updateConnection(); };
+  vendorBox.onChange = () => {
     const spec = providerSpec(provider.value);
     if (!spec) return;
-    fillModels(spec, modelIds, modelInput.value, vendorInput.value);
+    fillModels(spec, modelIds, modelBox.value, vendorBox.values);
     remember();
     updateConnection();
   };
@@ -489,7 +491,7 @@ function main() {
     try {
       const { usable, unknown } = await loadModels(spec.id, key);
       if (provider.value !== spec.id) return;
-      if (usable.length) { modelIds = usable; fillModels(spec, modelIds, modelInput.value); remember(); updateConnection(); }
+      if (usable.length) { modelIds = usable; fillModels(spec, modelIds, modelBox.value, vendorBox.values); remember(); updateConnection(); }
       modelsStatus.textContent = `${usable.length} models for this key${unknown ? ` · ${unknown} more cannot be used here` : ''}. Choose a vendor and model above.`;
     } catch (error) {
       modelsStatus.textContent = error instanceof Error ? error.message : 'Could not load models.';
@@ -588,7 +590,7 @@ function main() {
     };
     try {
       const dispatcher = new ToolDispatcher(workspace, new ApprovalStore(), worker, agentPathAllowed, { allowWrites, trackUndo: true });
-      const { models, model, opts } = selectedModel(provider.value, key, modelInput.value);
+      const { models, model, opts } = selectedModel(provider.value, key, modelBox.value);
       const recorder = makeRecorder(opened, sessionDb, () => key ? [key] : []);
       logger = new PiEventLogger(recorder, { mode: mode as AgentMode, provider: provider.value, model: model.id });
       const log = logger;

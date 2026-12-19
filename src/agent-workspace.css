@@ -468,6 +468,17 @@ dialog::backdrop { background: #050810b8; }
 #provider-fields { margin-top: .45rem; }
 #provider-model-field, #provider-vendor-field { display: grid; gap: .45rem; }
 #provider-fields input, #provider-fields select { width: 100%; box-sizing: border-box; }
+.combo { position: relative; display: flex; flex-wrap: wrap; gap: .3rem; align-items: center; }
+.combo .combo-chips { display: contents; }
+.combo-chip { display: inline-flex; align-items: center; gap: .2rem; padding: .1rem .2rem .1rem .5rem; border: 1px solid var(--border); border-radius: 999px; font-size: .8rem; }
+.combo-chip button { border: 0; background: transparent; color: inherit; cursor: pointer; padding: 0 .3rem; font-size: 1rem; line-height: 1; }
+.combo input { flex: 1 1 8rem; min-width: 8rem; }
+.combo-list { position: absolute; z-index: 5; inset-inline: 0; top: 100%; margin: .15rem 0 0; padding: .2rem; list-style: none; max-height: 14rem; overflow: auto; background: var(--panel, #1b1d27); border: 1px solid var(--border); border-radius: .4rem; box-shadow: 0 6px 20px rgba(0,0,0,.4); }
+.combo-list[hidden] { display: none; }
+.combo-list li { padding: .3rem .5rem; border-radius: .3rem; cursor: pointer; font-size: .85rem; overflow-wrap: anywhere; }
+.combo-list li[aria-selected="true"]::before { content: "✓ "; }
+.combo-list li.active { background: var(--accent-soft, rgba(124, 108, 255, .25)); }
+.combo-list li.combo-more { cursor: default; color: var(--muted); font-size: .78rem; }
 #models-status, #provider-saved { color: var(--muted); font-size: .78rem; }
 #provider-saved { margin: 0; }
 #provider-scope { margin: 0; color: var(--muted); font-size: .78rem; }
