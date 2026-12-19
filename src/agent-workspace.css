@@ -493,3 +493,5 @@ dialog::backdrop { background: #050810b8; }
 @media (max-width: 39rem) {
   .editor-tabs { flex-wrap: wrap; }
 }
+
+#context-info { margin-inline-start: 0.75rem; color: var(--muted, #667); font-variant-numeric: tabular-nums; }

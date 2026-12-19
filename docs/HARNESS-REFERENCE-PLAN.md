@@ -251,6 +251,15 @@ Each phase is one reviewable change set with its own tests. A phase starts only 
 - **Risk:** spill blobs need garbage collection tied to session deletion.
 
 ### Phase C: Context management
+**Status: built 2026-12-19.** Deviations from the plan below, all deliberate:
+- The "lock bracket" is the `compaction/start` and `compaction/end` pair (no `summary` event in between: the summary text is carried by `end`).
+- Pressure is checked before each run, not before each step inside a run. Growth inside one run is handled by the overflow path (compact, retry once).
+- Spans are cut only where a user message begins. A single very long turn cannot be compacted; pruning old tool output is the only relief there.
+- At most one summary per check. If one summary does not bring the history under the trigger, the next request compacts again.
+- Overflow detection is a text match on the provider error (`isContextOverflow`); Phase D replaces it with the failure-code mapper.
+- The summary uses the session's current model (open decision 2, recommended default). Per-model limits come from pi-ai's model record; the mock's window can be shrunk with `?mockWindow=` and `?mockMaxTokens=` for tests.
+- The token meter is an estimate (four characters per token) anchored on provider usage when the message carries it. The mock reports no usage, so the anchored path is covered only by `cargo test`.
+- Not measured: engine cost of `session_plan` on long logs, and the added WASM size (the module is now 1,032,138 bytes, no earlier figure was recorded). The boundary cost of passing the whole log per call is the thing to watch.
 - **Engine (E4):** token meter; tool-result pruner; pressure and overflow triggers; span selection; `replace` surface operation; lock bracket.
 - **Host:** the summary model call; per-model limits from the provider profile; the context indicator in the Agent panel.
 - **Accept:**

@@ -1,5 +1,5 @@
 import type { SearchEngine } from './dispatcher';
-import type { DeriveResult, LogEvent, RepairResult, ValidateResult } from '../session/types';
+import type { ContextParams, ContextPlan, DeriveResult, LogEvent, RepairResult, ValidateResult } from '../session/types';
 
 interface DiffPreview {
   added: number;
@@ -14,6 +14,7 @@ type Operations = {
   session_validate: { input: LogEvent[]; output: ValidateResult };
   session_derive: { input: LogEvent[]; output: DeriveResult };
   session_repair: { input: { events: LogEvent[]; now: number }; output: RepairResult };
+  session_plan: { input: { events: LogEvent[]; params: ContextParams }; output: ContextPlan };
 };
 
 export class WasmTools implements SearchEngine {
@@ -40,6 +41,10 @@ export class WasmTools implements SearchEngine {
 
   sessionRepair(events: LogEvent[], now: number, signal?: AbortSignal) {
     return this.call('session_repair', { events, now }, signal);
+  }
+
+  sessionPlan(events: LogEvent[], params: ContextParams, signal?: AbortSignal) {
+    return this.call('session_plan', { events, params }, signal);
   }
 
   dispose() {

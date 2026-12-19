@@ -288,7 +288,7 @@ const engine = () => {
 
 // The same fixture files drive `cargo test`, so the native and WASM builds cannot drift apart.
 const fixtureFiles = import.meta.glob('../crates/studio-core/tests/fixtures/session/*.json', { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
-for (const name of ['basic-turn', 'crashed-mid-tool', 'with-attempt-and-ignorable']) {
+for (const name of ['basic-turn', 'crashed-mid-tool', 'with-attempt-and-ignorable', 'compaction']) {
   engineTest(`fixture ${name}: WASM derive and repair equal the shared expected output`, async () => {
     const eng = engine();
     const load = (suffix: string) => JSON.parse(fixtureFiles[`../crates/studio-core/tests/fixtures/session/${name}.${suffix}.json`]);

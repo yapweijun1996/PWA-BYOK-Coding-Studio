@@ -2,6 +2,7 @@
 //! The JS side owns all I/O and passes file contents in; this crate only computes.
 //! The boundary is JSON-in / JSON-out so errors never panic across the WASM edge.
 
+mod context;
 mod diff;
 mod session;
 
@@ -34,6 +35,12 @@ pub fn session_derive(events_json: &str) -> String {
 #[wasm_bindgen]
 pub fn session_repair(events_json: &str, now_ms: f64) -> String {
     session::repair_json(events_json, now_ms)
+}
+
+/// Decide what to do about context pressure: {"ok":true,"action":"none"|"prune"|"compact",...}. Params are JSON (see context.rs).
+#[wasm_bindgen]
+pub fn session_plan(events_json: &str, params_json: &str) -> String {
+    context::plan_json(events_json, params_json)
 }
 
 const MAX_LINE_CHARS: usize = 500;

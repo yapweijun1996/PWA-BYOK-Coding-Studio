@@ -7,14 +7,26 @@ const port = Number(process.env.PORT || 1234);
 const chunk = (delta, finish) =>
   `data: ${JSON.stringify({ id: 'mock', object: 'chat.completion.chunk', created: 1, model: 'mock-model', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`;
 
+const textOf = (content) => (typeof content === 'string' ? content : JSON.stringify(content));
+
 function plan(messages) {
   const last = messages[messages.length - 1] || {};
+  // A summary request (src/session/context.ts): hold it open when the transcript asks to hang, otherwise answer at once.
+  if (messages[0]?.role === 'system' && textOf(messages[0].content).startsWith('You are a conversation summarizer')) {
+    const transcript = textOf(messages[1]?.content).toLowerCase();
+    if (transcript.includes('hang summary')) return { kind: 'slow', text: 'SUMMARY: ' };
+    return { kind: 'text', text: 'SUMMARY: the user asked several questions and the assistant answered them.' };
+  }
   if (last.role === 'tool') {
     const text = typeof last.content === 'string' ? last.content : JSON.stringify(last.content);
     return { kind: 'text', text: `TOOL_RESULT_SEEN: ${text}` };
   }
   const user = [...messages].reverse().find((m) => m.role === 'user');
   const u = (typeof user?.content === 'string' ? user.content : JSON.stringify(user?.content)).toLowerCase();
+  const compacted = messages.some((m) => textOf(m.content).includes('[Summary of earlier conversation]'));
+  if (u.includes('overflow always') || (u.includes('overflow please') && !compacted)) return { kind: 'overflow' };
+  if (u.includes('long answer')) return { kind: 'text', text: 'word '.repeat(500) };
+  if (u.includes('short answer')) return { kind: 'text', text: 'pong' };
   if (u.includes('count messages')) return { kind: 'text', text: `MESSAGE_COUNT:${messages.length}` };
   if (u.includes('slow reply')) return { kind: 'slow', text: 'partial ' };
   const big = 'abcdefghij'.repeat(8000); // 80000 chars, above the read chunk
@@ -57,6 +69,10 @@ http.createServer((req, res) => {
   req.on('data', (c) => (body += c));
   req.on('end', () => {
     const p = plan(JSON.parse(body).messages || []);
+    if (p.kind === 'overflow') {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ error: { message: "This model's maximum context length is 8000 tokens.", type: 'invalid_request_error', code: 'context_length_exceeded' } }));
+    }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.write(chunk({ role: 'assistant', content: '' }, null));
     if (p.kind === 'slow') {

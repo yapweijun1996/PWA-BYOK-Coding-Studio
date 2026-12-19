@@ -2,6 +2,7 @@
 // Add --openai to use OPENAI_API_KEY from .env with a trusted loopback Vite server.
 // Add --offline to verify service-worker reload against a production build.
 // Add --preview to run just the local site preview flow.
+// Add --context to run just the context management flow (small advertised model window, needs the mock's summary and overflow triggers).
 // Add --tools to run just the tool pipeline flow (parallel reads, ordering around writes, big file reads).
 // Add --session to run just the session event log flow (needs the mock's slow and count triggers).
 import assert from 'node:assert/strict';
@@ -20,7 +21,9 @@ const testOfflineReload = args.includes('--offline');
 const previewOnly = args.includes('--preview');
 const sessionOnly = args.includes('--session');
 const toolsOnly = args.includes('--tools');
+const contextOnly = args.includes('--context');
 const url = new URL(args.find((arg) => !arg.startsWith('--')) ?? 'http://127.0.0.1:4178/agent-workspace.html');
+if (contextOnly) url.search = '?mockWindow=2000&mockMaxTokens=300';
 let key;
 if (useOpenAI) {
   if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.pathname !== '/agent-workspace.html'
@@ -880,6 +883,84 @@ async function sendText(tab, text, mode = 'ask') {
   }`);
 }
 
+async function runContext() {
+  const tab = await open();
+  const sessionLog = async () => (await readLog(tab)).events;
+  const kinds = (events, type) => events.filter((event) => event.type === type);
+  const contextText = () => evaluate(tab, "document.querySelector('#context-info').textContent");
+
+  // 1. Pressure: the third request is preceded by a compaction, so it carries fewer messages, and the log keeps everything.
+  await sendText(tab, 'Give a long answer.');
+  await finished(tab);
+  await sendText(tab, 'Give a long answer please.');
+  await finished(tab);
+  assert.match(await contextText(), /^Context ≈ /);
+  await sendText(tab, 'Please count messages.');
+  const counted = await finished(tab);
+  let events = await sessionLog();
+  assert.equal(kinds(events, 'compaction/start').length, 1, 'one compaction started');
+  const ended = kinds(events, 'compaction/end');
+  assert.equal(ended.length, 1);
+  assert.equal(ended[0].data.outcome, 'applied');
+  assert.match(ended[0].data.summary, /^SUMMARY:/);
+  assert.equal(Number(counted.result.match(/MESSAGE_COUNT:(\d+)/)?.[1]), 5, 'system, summary, one earlier exchange and the new question');
+  assert.equal(kinds(events, 'user/message').length, 3, 'the full transcript is still in the log');
+  assert.equal(kinds(events, 'assistant/message').length, 3);
+  assert.match(await contextText(), /compacted 1×/);
+  console.log('PASS pressure compacts before the request that would overflow and the log keeps the full transcript');
+
+  // 2. Overflow: the provider refuses once, the host compacts once and retries once.
+  await click(tab, '#new-session');
+  await waitFor('new session', async () => (await sessionText(tab)) === 'New session');
+  for (const text of ['Give a short answer.', 'Give a short answer again.']) {
+    await sendText(tab, text);
+    await finished(tab);
+  }
+  await sendText(tab, 'Please overflow please.');
+  const recovered = await finished(tab);
+  assert.match(recovered.result, /Context was compacted and the request retried\./);
+  assert.match(recovered.result, /pong/);
+  events = await sessionLog();
+  const types = events.map((event) => event.type);
+  assert.equal(kinds(events, 'compaction/start')[0].data.reason, 'overflow');
+  assert.ok(types.lastIndexOf('compaction/end') > types.lastIndexOf('assistant/attempt'), 'recovery follows the failed attempt');
+  assert.equal(events.at(-1).type, 'turn/end');
+  assert.equal(events.at(-1).data.reason, 'completed');
+  console.log('PASS an overflow error triggers one compaction and a successful retry');
+
+  // 3. A second refusal is final: no second recovery.
+  await click(tab, '#new-session');
+  await waitFor('new session', async () => (await sessionText(tab)) === 'New session');
+  for (const text of ['Give a short answer.', 'Give a short answer again.']) {
+    await sendText(tab, text);
+    await finished(tab);
+  }
+  await sendText(tab, 'Please overflow always.');
+  const refused = await finished(tab);
+  assert.match(refused.result, /Context was compacted and the request retried\./);
+  events = await sessionLog();
+  assert.equal(kinds(events, 'compaction/start').length, 1, 'exactly one recovery');
+  assert.equal(kinds(events, 'assistant/attempt').length, 2, 'the original attempt and the one retry');
+  console.log('PASS a second overflow stops after one recovery and one retry');
+
+  // 4. A reload between compaction/start and compaction/end reopens cleanly and changes nothing.
+  await click(tab, '#new-session');
+  await waitFor('new session', async () => (await sessionText(tab)) === 'New session');
+  await sendText(tab, 'Give a long answer, hang summary.');
+  await finished(tab);
+  await sendText(tab, 'Give a long answer once more.');
+  await finished(tab);
+  await sendText(tab, 'Please count messages.');
+  await waitFor('compaction started', async () => kinds(await sessionLog(), 'compaction/start').length === 1);
+  await reloadReady(tab);
+  events = await sessionLog();
+  assert.equal(events.at(-1).type, 'compaction/end');
+  assert.equal(events.at(-1).data.outcome, 'cancelled');
+  assert.match(await sessionText(tab), /^Session · /);
+  assert.equal(await evaluate(tab, "document.querySelector('#agent-prompt').disabled"), false, 'the session is usable again');
+  console.log('PASS a reload during compaction reopens cleanly with a cancelled bracket');
+}
+
 async function runTools() {
   const tab = await open();
   // 1. Three reads in one step all finish and each call gets its own result, in call order.
@@ -919,7 +1000,8 @@ async function runTools() {
   assert.ok(preview.content.length + preview.tail.length <= 32000);
   assert.equal(preview.nextOffset, preview.content.length);
   await sendText(tab, 'Please read big file window now.');
-  await finished(tab);
+  const windowRun = await finished(tab);
+  assert.match(windowRun.result, /TOOL_RESULT_SEEN/, 'the window read ran: ' + windowRun.status + ' ' + windowRun.result.slice(0, 200));
   log = await readLog(tab);
   const windowed = JSON.parse(lastResult('tool/result').data.message.content[0].text);
   assert.equal(windowed.offset, 70000);
@@ -1509,6 +1591,7 @@ try {
   else if (previewOnly) await runStaticPreview();
   else if (sessionOnly) await runSession();
   else if (toolsOnly) await runTools();
+  else if (contextOnly) await runContext();
   else await runMock();
 } finally {
   socket?.close();

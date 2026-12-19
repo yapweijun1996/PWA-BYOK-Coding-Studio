@@ -31,6 +31,12 @@ export interface EventData {
   'tool/result': { message: LogMessage };
   'approval/asked': { approvalId: string; tool: string; argsHash: string; revision: number; summary: string };
   'approval/decided': { approvalId: string; outcome: ApprovalOutcome };
+  /** Between turns only. Replaces the content of these tool results (event seqs) with a placeholder in the derived history. */
+  'context/prune': { seqs: number[] };
+  /** Between turns only. Brackets the summary request; the messages of events firstSeq..lastSeq are replaced when it ends applied. */
+  'compaction/start': { reason: 'pressure' | 'overflow'; firstSeq: number; lastSeq: number };
+  /** `applied` needs a summary. `cancelled` changes nothing (also written by repair for a start that never ended). */
+  'compaction/end': { outcome: 'applied'; summary: string } | { outcome: 'cancelled' };
 }
 
 export type EventType = keyof EventData;
@@ -93,11 +99,30 @@ export type DeriveResult =
       orphans: OrphanToolCall[];
       /** Approvals asked and not decided. Empty after repair. */
       pendingApprovals: PendingApproval[];
-      open: { turn: boolean; step: boolean };
+      open: { turn: boolean; step: boolean; compaction?: true };
+      /** Number of applied compactions; absent when none. */
+      compactions?: number;
       /** Mode of the latest turn, if any. */
       lastMode?: AgentMode;
       nextSeq: number;
     }
+  | EngineError;
+
+export interface ContextParams {
+  /** The model's context window in tokens. */
+  window: number;
+  /** Tokens reserved for the answer. */
+  maxTokens: number;
+  /** Estimated tokens of a user message that is about to be added. */
+  extraTokens?: number;
+  /** Plan even below the trigger (used after the provider reported an overflow). */
+  force?: boolean;
+}
+
+export type ContextPlan =
+  | { ok: true; tokens: number; trigger: number; window: number; action: 'none'; reason?: 'NOTHING_TO_COMPACT' }
+  | { ok: true; tokens: number; trigger: number; window: number; action: 'prune'; seqs: number[] }
+  | { ok: true; tokens: number; trigger: number; window: number; action: 'compact'; firstSeq: number; lastSeq: number; messages: LogMessage[] }
   | EngineError;
 
 export type RepairResult = { ok: true; append: LogEvent[] } | EngineError;

@@ -5,25 +5,28 @@ use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 
 const FORMAT_VERSION: i64 = 1;
-const KNOWN: [&str; 13] = [
+const KNOWN: [&str; 16] = [
     "session/start", "turn/start", "turn/end", "step/start", "step/end", "system/message", "user/message",
     "assistant/message", "assistant/attempt", "tool/call", "tool/result", "approval/asked", "approval/decided",
+    "context/prune", "compaction/start", "compaction/end",
 ];
+pub(crate) const PRUNED_TEXT: &str = "[Output pruned to save context. Run the tool again if you need it.]";
+pub(crate) const SUMMARY_PREFIX: &str = "[Summary of earlier conversation]\n";
 const UNKNOWN_OUTCOME_TEXT: &str = "The outcome of this tool call is unknown because the session was interrupted. Read the current state of the files before trying again.";
 
-struct EngineError {
-    code: &'static str,
-    message: String,
-    seq: Option<u64>,
+pub(crate) struct EngineError {
+    pub(crate) code: &'static str,
+    pub(crate) message: String,
+    pub(crate) seq: Option<u64>,
 }
 
-type Res<T> = Result<T, EngineError>;
+pub(crate) type Res<T> = Result<T, EngineError>;
 
 fn fail<T>(code: &'static str, seq: Option<u64>, message: impl Into<String>) -> Res<T> {
     Err(EngineError { code, message: message.into(), seq })
 }
 
-fn error_value(e: &EngineError) -> Value {
+pub(crate) fn error_value(e: &EngineError) -> Value {
     let mut v = json!({"ok": false, "code": e.code, "message": e.message});
     if let Some(seq) = e.seq {
         v["seq"] = json!(seq);
@@ -31,7 +34,7 @@ fn error_value(e: &EngineError) -> Value {
     v
 }
 
-fn to_string(v: &Value) -> String {
+pub(crate) fn to_string(v: &Value) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| r#"{"ok":false,"code":"BAD_JSON","message":"serialize failed"}"#.to_string())
 }
 
@@ -47,9 +50,14 @@ struct Orphan {
 }
 
 /// Result of one validating pass over the log; derive and repair read from it.
-struct Scan {
-    count: u64,
-    messages: Vec<Value>,
+pub(crate) struct Scan {
+    pub(crate) count: u64,
+    pub(crate) messages: Vec<Value>,
+    /// seq of the event each derived message came from (same length as `messages`).
+    pub(crate) msg_seqs: Vec<u64>,
+    /// Range of an open compaction/start (first seq, last seq).
+    open_compaction: Option<(u64, u64)>,
+    compactions: u64,
     turns: Vec<Map<String, Value>>,
     orphans: Vec<Orphan>,
     pending: Vec<Asked>,
@@ -91,7 +99,7 @@ fn nesting(ok: bool, seq: u64, ty: &str, why: &str) -> Res<()> {
     }
 }
 
-fn scan(events_json: &str) -> Res<Scan> {
+pub(crate) fn scan(events_json: &str) -> Res<Scan> {
     let parsed: Value = match serde_json::from_str(events_json) {
         Ok(v) => v,
         Err(e) => return fail("BAD_JSON", None, format!("events are not valid JSON: {e}")),
@@ -103,6 +111,9 @@ fn scan(events_json: &str) -> Res<Scan> {
     let mut s = Scan {
         count: events.len() as u64,
         messages: Vec::new(),
+        msg_seqs: Vec::new(),
+        open_compaction: None,
+        compactions: 0,
         turns: Vec::new(),
         orphans: Vec::new(),
         pending: Vec::new(),
@@ -166,6 +177,7 @@ fn scan(events_json: &str) -> Res<Scan> {
                 let provider = require_str(data, "provider", ty, seq)?;
                 let model = require_str(data, "model", ty, seq)?;
                 nesting(!s.open_turn, seq, ty, "a turn is already open")?;
+                nesting(s.open_compaction.is_none(), seq, ty, "a compaction is still open")?;
                 s.open_turn = true;
                 s.last_mode = Some(mode.to_string());
                 let mut t = Map::new();
@@ -217,6 +229,7 @@ fn scan(events_json: &str) -> Res<Scan> {
                 nesting(s.open_step || (ty == "system/message" && seq == 2), seq, ty, "requires an open step")?;
                 if ty != "assistant/attempt" {
                     s.messages.push(data["message"].clone());
+                    s.msg_seqs.push(seq);
                 }
                 if ty == "assistant/message" {
                     for p in data["message"].get("content").and_then(Value::as_array).into_iter().flatten() {
@@ -258,6 +271,56 @@ fn scan(events_json: &str) -> Res<Scan> {
                 }
                 s.pending.retain(|a| a.id != id);
             }
+            "context/prune" => {
+                nesting(!s.open_turn && s.open_compaction.is_none(), seq, ty, "allowed only between turns")?;
+                let Some(list) = data.get("seqs").and_then(Value::as_array) else {
+                    return fail("BAD_EVENT", Some(seq), "context/prune: data.seqs must be an array");
+                };
+                let mut targets: HashSet<u64> = HashSet::new();
+                for item in list {
+                    match item.as_u64() {
+                        Some(n) if n < seq => targets.insert(n),
+                        _ => return fail("BAD_EVENT", Some(seq), "context/prune: seqs must be earlier event numbers"),
+                    };
+                }
+                for (i, m) in s.messages.iter_mut().enumerate() {
+                    if m.get("role").and_then(Value::as_str) == Some("toolResult") && targets.contains(&s.msg_seqs[i]) {
+                        m["content"] = json!([{"type": "text", "text": PRUNED_TEXT}]);
+                    }
+                }
+            }
+            "compaction/start" => {
+                nesting(!s.open_turn && s.open_compaction.is_none(), seq, ty, "allowed only between turns, one at a time")?;
+                require_enum(data, "reason", &["pressure", "overflow"], ty, seq)?;
+                let (Some(first), Some(last)) = (data.get("firstSeq").and_then(Value::as_u64), data.get("lastSeq").and_then(Value::as_u64)) else {
+                    return fail("BAD_EVENT", Some(seq), "compaction/start: firstSeq and lastSeq must be integers");
+                };
+                if first == 0 || first > last || last >= seq {
+                    return fail("BAD_EVENT", Some(seq), "compaction/start: the range must be earlier events, first <= last");
+                }
+                s.open_compaction = Some((first, last));
+            }
+            "compaction/end" => {
+                nesting(s.open_compaction.is_some(), seq, ty, "no open compaction")?;
+                let outcome = require_enum(data, "outcome", &["applied", "cancelled"], ty, seq)?;
+                let (first, last) = s.open_compaction.take().unwrap_or((0, 0));
+                if outcome == "applied" {
+                    let summary = require_str(data, "summary", ty, seq)?;
+                    let at = s.msg_seqs.iter().position(|q| *q >= first && *q <= last);
+                    let Some(at) = at else {
+                        return fail("BAD_EVENT", Some(seq), "compaction/end: the range holds no messages");
+                    };
+                    let time = obj.get("time").cloned().unwrap_or(json!(0));
+                    let keep: Vec<bool> = s.msg_seqs.iter().map(|q| !(*q >= first && *q <= last)).collect();
+                    let mut k = keep.iter();
+                    s.messages.retain(|_| *k.next().unwrap_or(&true));
+                    let mut k = keep.iter();
+                    s.msg_seqs.retain(|_| *k.next().unwrap_or(&true));
+                    s.messages.insert(at, json!({"role": "user", "content": format!("{SUMMARY_PREFIX}{summary}"), "timestamp": time}));
+                    s.msg_seqs.insert(at, seq);
+                    s.compactions += 1;
+                }
+            }
             _ => unreachable!("KNOWN types are all handled"),
         }
     }
@@ -287,6 +350,13 @@ pub fn derive_json(events_json: &str) -> String {
                 "open": {"turn": s.open_turn, "step": s.open_step},
                 "nextSeq": s.count + 1,
             });
+            // Added only when present, so logs without compaction derive exactly as before.
+            if s.open_compaction.is_some() {
+                out["open"]["compaction"] = json!(true);
+            }
+            if s.compactions > 0 {
+                out["compactions"] = json!(s.compactions);
+            }
             if let Some(mode) = &s.last_mode {
                 out["lastMode"] = json!(mode);
             }
@@ -310,6 +380,10 @@ pub fn repair_json(events_json: &str, now_ms: f64) -> String {
         seq += 1;
     };
 
+    // A compaction that never ended changed nothing in the derived history; close the bracket.
+    if s.open_compaction.is_some() {
+        push("compaction/end", json!({"outcome": "cancelled"}));
+    }
     let (mut open_turn, mut open_step) = (s.open_turn, s.open_step);
     // Results and decisions are only legal inside a step, so open one if the log was cut outside it.
     if (!s.orphans.is_empty() || !s.pending.is_empty()) && !open_step {
@@ -647,6 +721,15 @@ mod tests {
             include_str!("../tests/fixtures/session/crashed-mid-tool.events.json"),
             include_str!("../tests/fixtures/session/crashed-mid-tool.derive.json"),
             Some(include_str!("../tests/fixtures/session/crashed-mid-tool.repair.json")),
+        );
+    }
+
+    #[test]
+    fn fixture_compaction() {
+        fixture(
+            include_str!("../tests/fixtures/session/compaction.events.json"),
+            include_str!("../tests/fixtures/session/compaction.derive.json"),
+            Some(include_str!("../tests/fixtures/session/compaction.repair.json")),
         );
     }
 

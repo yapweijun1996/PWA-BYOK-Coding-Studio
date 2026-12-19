@@ -6,7 +6,8 @@ const headers = Object.fromEntries(
     .map((name) => ['x-stainless-' + name, null]),
 );
 
-export function mockModel(baseUrl: string) {
+/** `limits` lets a test shrink the advertised window so context management can be exercised with short conversations. */
+export function mockModel(baseUrl: string, limits: { contextWindow?: number; maxTokens?: number } = {}) {
   const models = createModels();
   models.setProvider(createProvider({
     id: 'mock', name: 'mock', baseUrl,
@@ -14,7 +15,7 @@ export function mockModel(baseUrl: string) {
     models: [{
       id: 'mock-model', name: 'mock', api: 'openai-completions', provider: 'mock', baseUrl,
       reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: 8000, maxTokens: 1000, compat: { supportsDeveloperRole: false, supportsReasoningEffort: false },
+      contextWindow: limits.contextWindow ?? 8000, maxTokens: limits.maxTokens ?? 1000, compat: { supportsDeveloperRole: false, supportsReasoningEffort: false },
     }],
     api: openAICompletionsApi(),
   }));
