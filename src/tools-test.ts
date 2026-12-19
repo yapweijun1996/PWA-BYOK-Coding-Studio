@@ -7,6 +7,7 @@ import { ToolDispatcher } from './tools/dispatcher';
 import { BOUNDS, headAndTail, sliceWindow } from './tools/result-bound';
 import { SpillStore } from './tools/spill-store';
 import { WasmTools } from './tools/worker-client';
+import { KeyStore } from './llm/key-store';
 import { catalogModelIds, loadModels, PROVIDERS, realModel, vendorOf } from './llm/providers';
 import { classifyFailure, retryAfterMs } from './llm/failure';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
@@ -380,6 +381,40 @@ test('providers: loading models keeps what the key can use and counts the rest',
   } finally {
     globalThis.fetch = real;
   }
+});
+
+test('key store: keys round-trip, are ciphertext at rest and can be forgotten', async () => {
+  indexedDB.deleteDatabase('studio-keys');
+  const store = (await KeyStore.open())!;
+  ok(Boolean(store), 'IndexedDB and WebCrypto are available');
+  await store.save('anthropic', { key: 'sk-ant-secret-1', model: 'claude-haiku-5-5' });
+  await store.save('openai', { key: 'sk-oa-secret-2', model: '' });
+  await store.save('openrouter', { key: '   ', model: 'x' });
+  eq([...(await store.loadAll())].sort(), [['anthropic', { key: 'sk-ant-secret-1', model: 'claude-haiku-5-5' }], ['openai', { key: 'sk-oa-secret-2', model: '' }]], 'round trip; a blank key is not stored');
+  const raw = await new Promise<string>((resolve, reject) => {
+    const open = indexedDB.open('studio-keys');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const all = open.result.transaction(['keys', 'wrap']).objectStore('keys').getAll();
+      all.onsuccess = () => {
+        const wrap = open.result.transaction('wrap').objectStore('wrap').get('aes');
+        wrap.onsuccess = () => {
+          const key = wrap.result as CryptoKey;
+          open.result.close();
+          resolve(JSON.stringify({ rows: all.result.map((r: { data: ArrayBuffer }) => Array.from(new Uint8Array(r.data))), extractable: key.extractable }));
+        };
+      };
+    };
+  });
+  const parsed = JSON.parse(raw) as { rows: number[][]; extractable: boolean };
+  ok(!parsed.extractable, 'the wrapping key cannot be exported');
+  ok(!raw.includes('sk-ant') && !new TextDecoder().decode(new Uint8Array(parsed.rows[0]!)).includes('sk-'), 'stored data is not readable');
+  eq(((await KeyStore.open())!.constructor === KeyStore), true, 'a second open reuses the same key');
+  eq([...(await (await KeyStore.open())!.loadAll()).keys()].sort(), ['anthropic', 'openai'], 'the second handle decrypts what the first saved');
+  await store.forget('openai');
+  eq([...(await store.loadAll()).keys()], ['anthropic'], 'forget one');
+  await store.forgetAll();
+  eq((await store.loadAll()).size, 0, 'forget all');
 });
 
 // ---------- runner ----------

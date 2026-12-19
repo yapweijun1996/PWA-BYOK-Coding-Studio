@@ -31,7 +31,7 @@ What that means in this plan:
 | Authority | Dispatcher checks workspace, path, operation and revision. Ask and Plan get read tools only, and the dispatcher also rejects mutations in those modes. | `src/tools/dispatcher.ts` |
 | Approvals | One-time, bound to argument hash, workspace, revision and expiry. Only host code can grant. | `src/tools/approvals.ts` |
 | Storage | OPFS content-addressed blobs, atomic manifest commit, revisions, checkpoints, Web Locks. | `src/vfs` |
-| Keys | Memory only. | `docs/ARCHITECTURE.md` section 2 |
+| Keys | Saved encrypted on the device (non-extractable AES-GCM key, no passphrase); see `docs/ARCHITECTURE.md` section 2. | `docs/ARCHITECTURE.md` section 2 |
 | Rust WASM | `grep` and `diff_lines` in a Worker. Only large-file diff clearly beats JavaScript. | `docs/ARCHITECTURE.md` section 5.2 |
 | Missing | Session journal, resume after reload, context compaction, token accounting, large-result handling, retry policy, todo/plan-review/question tools, subagents, MCP. | `task.md` "Later" |
 
@@ -90,7 +90,7 @@ Each row names the DSH idea, where it is described, and what it would mean here.
 | One adapter call is one provider attempt; retry policy lives outside the adapter (`llm-streaming.md`) | Turn off hidden library retries where pi-ai allows it. One visible retry policy with a cap, backoff and `retry-after`. |
 | Idle watchdog on the stream (`llm-streaming.md`) | A stalled stream ends as `TIMEOUT` rather than hanging the run. DSH defaults to 5 minutes; choose a value by testing. |
 | Custom provider profile: id, base URL, protocol, model list, compat switches such as `maxTokensField` (`docs/user/guide/providers.md`) | A cleaner form of today's "self-hosted OpenAI-compatible" option. Constrained by CSP `connect-src` (`ARCHITECTURE.md` section 6). |
-| Credential resolved per request, never cached (`subsystems/credentials.md`) | Compatible with memory-only keys. DSH's file-based key storage is **not** adopted. |
+| Credential resolved per request, never cached (`subsystems/credentials.md`) | Compatible with the encrypted key store. DSH's file-based key storage is **not** adopted. |
 | Opaque per-adapter replay envelope for reasoning signatures (`llm-streaming.md`) | Needed before reasoning models are used across provider switches. |
 
 ### 4.5 Agent features
@@ -128,7 +128,7 @@ These live in the TypeScript host. The logic behind them lives in the engine (se
 | Cordis plugin framework, hot reload, plugin market | Solves third-party extension, which this project does not offer. Large surface for no current need. |
 | Shell, PTY, subprocess, OS sandbox, worktrees, SSH, exec host | No OS access in a browser. Not promised by the PRD. |
 | Stdio MCP, external subagent backends | Need local processes. |
-| Credentials file and environment fallback | Conflicts with memory-only keys (PRD BY-07, SC-03). |
+| Credentials file and environment fallback | Conflicts with the rule that keys live only in the encrypted key store and the page. |
 | `danger-full-access` preset and `never` approval for writes | Conflicts with "the agent never holds authority". |
 | Approval bound to call id only | Weaker than the existing argument and revision binding. |
 | Scheduled tasks, IM, webhooks, computer use, liveshare | Out of scope. |

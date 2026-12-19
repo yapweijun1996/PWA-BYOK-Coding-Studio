@@ -899,7 +899,7 @@ async function runProviders() {
   const fill = (selector, text) => evaluate(tab, `{ const el = document.querySelector(${JSON.stringify(selector)}); el.value = ${JSON.stringify(text)}; el.dispatchEvent(new Event('input')); }`);
   const visible = (selector) => evaluate(tab, `!document.querySelector(${JSON.stringify(selector)}).closest('[hidden]') && !document.querySelector(${JSON.stringify(selector)}).hidden`);
   // The page answers every provider request itself with a 401, and records where the request was going.
-  await evaluate(tab, `{
+  const installStub = () => evaluate(tab, `{
     window.__calls = [];
     const real = window.fetch.bind(window);
     window.fetch = async (input, init) => {
@@ -911,6 +911,7 @@ async function runProviders() {
       return new Response(JSON.stringify({ error: { message: 'bad key', type: 'authentication_error' } }), { status: 401, headers: { 'content-type': 'application/json' } });
     };
   }`);
+  await installStub();
   await click(tab, '#open-settings');
 
   const cases = [
@@ -964,13 +965,39 @@ async function runProviders() {
       }
       db.close();
     }
-    return { size: dump.length, leaked: dump.includes('sk-fake-') };
+    const keyDb = await new Promise((resolve, reject) => { const r = indexedDB.open('studio-keys'); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+    const keyRows = await new Promise((resolve) => { const r = keyDb.transaction('keys').objectStore('keys').count(); r.onsuccess = () => resolve(r.result); });
+    keyDb.close();
+    return { size: dump.length, leaked: dump.includes('sk-fake-'), keyRows };
   })()`);
   assert.ok(stored.size > 1000, 'the scan really read the stored session data');
-  assert.equal(stored.leaked, false, 'keys are not persisted');
+  assert.equal(stored.leaked, false, 'no key is stored as plain text anywhere');
+  assert.equal(stored.keyRows, 3, 'all three keys are saved, as ciphertext');
   await sendText(tab, 'Echo sk-fake-openai please', 'ask');
   assert.equal((await finished(tab)).status, 'Remove the API key from your request', 'another provider key typed into a request is blocked too');
-  console.log('PASS keys of several providers are kept in memory, switch with the provider and are never persisted');
+  console.log('PASS keys of several providers are kept, switch with the provider and are saved only encrypted');
+
+  // A reload keeps the keys; Remove saved keys forgets them for good.
+  await sleep(500);
+  await reloadReady(tab);
+  await installStub();
+  await click(tab, '#open-settings');
+  await pick('anthropic');
+  assert.equal(await evaluate(tab, "document.querySelector('#provider-key').value"), 'sk-fake-anthropic', 'the key is back after a reload');
+  await pick('openrouter');
+  assert.equal(await evaluate(tab, "document.querySelector('#provider-key').value"), 'sk-fake-openrouter');
+  await sendText(tab, 'Echo sk-fake-openai please', 'ask');
+  assert.equal((await finished(tab)).status, 'Remove the API key from your request', 'restored keys are still guarded');
+  await click(tab, '#forget-keys');
+  assert.equal(await evaluate(tab, "document.querySelector('#provider-key').value"), '');
+  await reloadReady(tab);
+  await installStub();
+  await click(tab, '#open-settings');
+  await pick('anthropic');
+  assert.equal(await evaluate(tab, "document.querySelector('#provider-key').value"), '', 'nothing comes back after Remove saved keys');
+  assert.equal(await evaluate(tab, "document.querySelector('#forget-keys').hidden"), true);
+  for (const [value, text] of [['openai', 'sk-fake-openai'], ['anthropic', 'sk-fake-anthropic'], ['openrouter', 'sk-fake-openrouter']]) { await pick(value); await fill('#provider-key', text); }
+  console.log('PASS keys survive a reload and Remove saved keys forgets them');
 
   // Load models: the provider's list is intersected with the catalog.
   await pick('anthropic');

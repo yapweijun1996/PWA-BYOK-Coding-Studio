@@ -1,5 +1,6 @@
 import { Agent, type AgentMessage } from '@earendil-works/pi-agent-core';
 import { createModels } from '@earendil-works/pi-ai';
+import { KeyStore } from './llm/key-store';
 import { catalogModelIds, loadModels, PROVIDERS, providerSpec, realModel, vendorOf, type RealProviderId } from './llm/providers';
 import './register-service-worker';
 import { SessionDb } from './session/db';
@@ -40,6 +41,7 @@ const vendorInput = document.querySelector<HTMLSelectElement>('#provider-vendor'
 const loadModelsButton = document.querySelector<HTMLButtonElement>('#load-models')!;
 const modelsStatus = document.querySelector<HTMLElement>('#models-status')!;
 const savedNote = document.querySelector<HTMLElement>('#provider-saved')!;
+const forgetButton = document.querySelector<HTMLButtonElement>('#forget-keys')!;
 const form = document.querySelector<HTMLFormElement>('#run-form')!;
 const promptInput = document.querySelector<HTMLTextAreaElement>('#agent-prompt')!;
 const modePicker = document.querySelector<HTMLSelectElement>('#agent-mode')!;
@@ -318,9 +320,10 @@ function main() {
   });
   const workspaceId = () => provider.value === 'mock' ? MOCK_WORKSPACE_ID : REAL_WORKSPACE_ID;
   const currentModelId = (spec: { defaultModel: string }) => modelInput.value.trim() || spec.defaultModel;
-  // Every provider's key and model stay in tab memory while the page is open, so switching providers keeps them.
-  // Nothing is stored on disk; closing or reloading the tab clears them.
+  // Every provider's key and model are kept so switching providers loses nothing. They also persist on this device,
+  // encrypted (see llm/key-store.ts), so the user is not asked to retype them after a reload.
   const saved = new Map<string, { key: string; model: string }>();
+  let keyStore: KeyStore | undefined;
   let shown = '';
   /** Fills the Vendor and Model lists from `ids`; `wanted` is selected when present, else the provider's default. */
   const fillModels = (spec: { defaultModel: string }, ids: readonly string[], wanted: string, vendor?: string) => {
@@ -335,10 +338,16 @@ function main() {
     modelInput.value = choice;
   };
   let modelIds: readonly string[] = [];
-  const remember = () => { if (shown && providerSpec(shown)) saved.set(shown, { key: keyInput.value, model: modelInput.value }); };
+  const remember = () => {
+    if (!shown || !providerSpec(shown)) return;
+    const entry = { key: keyInput.value, model: modelInput.value };
+    saved.set(shown, entry);
+    void keyStore?.save(shown, entry).catch(() => undefined);
+  };
   const showSaved = () => {
     const others = PROVIDERS.filter((p) => p.id !== provider.value && saved.get(p.id)?.key.trim()).map((p) => p.label);
-    savedNote.textContent = others.length ? `Keys also held in this tab: ${others.join(', ')}.` : '';
+    savedNote.textContent = others.length ? `Keys also saved on this device: ${others.join(', ')}.` : '';
+    forgetButton.hidden = ![...saved.values()].some((e) => e.key.trim());
   };
   const renderSession = () => {
     sentPrompt.textContent = '';
@@ -433,7 +442,7 @@ function main() {
       keyLabel.textContent = spec.keyLabel;
       modelIds = catalogModelIds(spec.id);
       fillModels(spec, modelIds, restored?.model ?? '');
-      keyScope.textContent = `The key stays in this tab. ${spec.label} receives your request and tool results from the demo workspace.`;
+      keyScope.textContent = `The key is sent only to ${spec.label}, and saved encrypted on this device so you do not retype it. ${spec.label} receives your request and tool results from the demo workspace.`;
     }
     showSaved();
     updateConnection();
@@ -489,7 +498,21 @@ function main() {
     }
   };
   retryWorkspace.onclick = () => void selectWorkspace();
-  void selectWorkspace();
+  forgetButton.onclick = async () => {
+    await keyStore?.forgetAll().catch(() => undefined);
+    saved.clear();
+    keyInput.value = '';
+    modelsStatus.textContent = 'Saved keys removed from this device.';
+    showSaved();
+    updateControls();
+  };
+  KeyStore.open()
+    .then(async (store) => {
+      keyStore = store;
+      for (const [id, entry] of (await store?.loadAll()) ?? []) if (providerSpec(id)) saved.set(id, entry);
+    })
+    .catch(() => undefined)
+    .finally(() => void selectWorkspace());
 
   promptInput.oninput = () => {
     task.value = '';
