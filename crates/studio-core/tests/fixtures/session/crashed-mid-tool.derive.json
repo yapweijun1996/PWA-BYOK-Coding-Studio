@@ -1,0 +1,16 @@
+{
+  "ok": true,
+  "messages": [
+    {"role":"system","content":"You are a coding agent.","timestamp":1},
+    {"role":"user","content":"Write src/a.js","timestamp":1},
+    {"role":"assistant","content":[{"type":"toolCall","id":"call_2","name":"write_file","arguments":{"path":"src/a.js","content":"x"}}],"stopReason":"toolUse","timestamp":1}
+  ],
+  "turns": [
+    {"startSeq":3,"mode":"code","provider":"anthropic","model":"claude-x"}
+  ],
+  "orphans": [{"toolCallId":"call_2","name":"write_file"}],
+  "pendingApprovals": [{"approvalId":"ap_1","tool":"write_file","summary":"Write src/a.js"}],
+  "open": {"turn": true, "step": true},
+  "lastMode": "code",
+  "nextSeq": 9
+}

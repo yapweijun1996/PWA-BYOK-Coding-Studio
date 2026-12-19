@@ -10,6 +10,7 @@
     "typecheck": "tsc -p tsconfig.json",
     "wasm:build": "wasm-pack build crates/studio-core --release --target web --out-dir ../../src/wasm",
     "test:s6": "node scripts/s6-run.mjs",
+    "test:session": "node scripts/headless-run.mjs http://127.0.0.1:4173/session-test.html 120000",
     "test:browser": "node scripts/headless-run.mjs http://127.0.0.1:4173/vfs-test.html 180000"
   },
   "repository": {

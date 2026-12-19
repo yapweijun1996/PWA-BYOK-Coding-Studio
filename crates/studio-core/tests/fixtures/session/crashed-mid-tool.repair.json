@@ -1,0 +1,9 @@
+{
+  "ok": true,
+  "append": [
+    {"seq":9,"type":"tool/result","time":1766000000000,"data":{"message":{"role":"toolResult","toolCallId":"call_2","toolName":"write_file","content":[{"type":"text","text":"The outcome of this tool call is unknown because the session was interrupted. Read the current state of the files before trying again."}],"isError":true,"details":{"code":"TOOL_OUTCOME_UNKNOWN"},"timestamp":1766000000000}}},
+    {"seq":10,"type":"approval/decided","time":1766000000000,"data":{"approvalId":"ap_1","outcome":"cancelled"}},
+    {"seq":11,"type":"step/end","time":1766000000000,"data":{}},
+    {"seq":12,"type":"turn/end","time":1766000000000,"data":{"reason":"interrupted"}}
+  ]
+}

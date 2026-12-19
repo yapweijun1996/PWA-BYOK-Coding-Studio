@@ -211,6 +211,14 @@ Notes:
 Each phase is one reviewable change set with its own tests. A phase starts only when the one before it is verified. Engine logic is tested natively with `cargo test`; the acceptance checks below run in headless Chrome with the scripted mock (`scripts/mock-llm.mjs`), following the existing practice. Each phase names its engine component from section 6.3 and its host part.
 
 ### Phase A: Session event log
+**Status: built 2026-12-19.** Deviations from the plan below, all deliberate:
+- No `crates/studio-contract` yet. `session.rs` lives in `studio-core`; the contract is `src/session/types.ts` plus shared fixture JSON read by `cargo test` and the browser test. Split the crate when a second engine component needs the types.
+- No `request/header` event and no "request rebuilt from the log equals the sent request" check. The weaker check is that the history the agent resumes with is exactly `derive(log)`.
+- Partial streamed text is not stored. A reload mid-stream loses the prefix and closes the turn as `interrupted`.
+- The engine is three pure functions, not a stateful object, because `WasmTools` is created per run.
+- Messages are opaque JSON because pi-ai message shapes change between releases.
+- The UI shows only the latest exchange; the whole log is stored and drives the model's history. A history browser is later work.
+- The "no API key in the log" guarantee is enforced by redaction in the recorder and unit-tested there; the OpenAI path was not run end to end here.
 - **Engine (E1):** event schema and validation, `deriveMessages()`, resume repair, format version 1.
 - **Host:** `SessionStore` on IndexedDB; writing the events the engine emits; rendering from the engine's derived state.
 - **Build:** event types `turn/start|end`, `step/start|end`, `user/message`, `assistant/message`, `assistant/attempt`, `tool/call`, `tool/result`, `request/header`, `approval/asked`, `approval/decided`.

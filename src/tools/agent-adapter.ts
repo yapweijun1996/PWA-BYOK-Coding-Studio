@@ -46,6 +46,12 @@ export interface ChangePreview {
 
 type Review = (preview: ChangePreview, signal?: AbortSignal) => Promise<boolean>;
 
+/** Optional record of the approval flow (session log). A failing hook fails the call closed. */
+export interface ApprovalAudit {
+  asked(request: ApprovalRequest): Promise<void>;
+  decided(id: string, outcome: 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'): Promise<void>;
+}
+
 function modelResult(result: Exclude<ToolResult, { status: 'approval_required' }>) {
   if (result.status === 'ok') {
     return { details: {}, content: [{ type: 'text' as const, text: JSON.stringify(result.output) }] };
@@ -99,7 +105,7 @@ async function previewChange(
 }
 
 export function workspaceTools(
-  dispatcher: ToolDispatcher, workspace: Workspace, worker: WasmTools, review: Review,
+  dispatcher: ToolDispatcher, workspace: Workspace, worker: WasmTools, review: Review, audit?: ApprovalAudit,
 ): AgentTool[] {
   const availableTools = dispatcher.canWrite ? tools : tools.filter((tool) => !dispatcher.isMutating(tool.name));
   return availableTools.map((tool) => ({
@@ -110,16 +116,35 @@ export function workspaceTools(
       if (result.status !== 'approval_required') return modelResult(result);
 
       const { request } = result;
+      let decided = true; // nothing to decide until the ask is logged
+      const decide = async (outcome: Parameters<ApprovalAudit['decided']>[1]) => {
+        if (decided) return;
+        decided = true;
+        await audit?.decided(request.id, outcome);
+      };
       try {
+        await audit?.asked(request);
+        decided = false;
         const preview = await previewChange(workspace, worker, request, result.operations, signal);
-        if (!await review(preview, signal)) return toolError('REJECTED', 'The user rejected the proposed change');
+        if (!await review(preview, signal)) {
+          await decide('rejected');
+          return toolError('REJECTED', 'The user rejected the proposed change');
+        }
         signal?.throwIfAborted();
-        if (!dispatcher.approvals.grant(request.id)) return toolError('NOT_GRANTED', 'The proposal is no longer pending');
+        if (!dispatcher.approvals.grant(request.id)) {
+          await decide('unavailable');
+          return toolError('NOT_GRANTED', 'The proposal is no longer pending');
+        }
+        await decide('allowed-once');
         const applied = await dispatcher.dispatch(call, { approvalId: request.id, signal });
         if (applied.status === 'approval_required') return toolError('NOT_GRANTED', 'The change requires a new approval');
         return modelResult(applied);
       } catch (error) {
-        if (signal?.aborted) return toolError('CANCELLED', 'The user stopped the tool call');
+        if (signal?.aborted) {
+          await decide('cancelled').catch(() => undefined);
+          return toolError('CANCELLED', 'The user stopped the tool call');
+        }
+        await decide('unavailable').catch(() => undefined);
         return toolError('PREVIEW_FAILED', error instanceof Error ? error.message : String(error));
       } finally {
         dispatcher.approvals.deny(request.id);

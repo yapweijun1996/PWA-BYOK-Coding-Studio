@@ -1,4 +1,5 @@
 import type { SearchEngine } from './dispatcher';
+import type { DeriveResult, LogEvent, RepairResult, ValidateResult } from '../session/types';
 
 interface DiffPreview {
   added: number;
@@ -10,6 +11,9 @@ interface DiffPreview {
 type Operations = {
   grep: { input: Parameters<SearchEngine['grep']>[0]; output: Awaited<ReturnType<SearchEngine['grep']>> };
   diff: { input: { old: string; new: string }; output: DiffPreview };
+  session_validate: { input: LogEvent[]; output: ValidateResult };
+  session_derive: { input: LogEvent[]; output: DeriveResult };
+  session_repair: { input: { events: LogEvent[]; now: number }; output: RepairResult };
 };
 
 export class WasmTools implements SearchEngine {
@@ -23,6 +27,18 @@ export class WasmTools implements SearchEngine {
 
   diff(oldText: string, newText: string, signal?: AbortSignal) {
     return this.call('diff', { old: oldText, new: newText }, signal);
+  }
+
+  sessionValidate(events: LogEvent[], signal?: AbortSignal) {
+    return this.call('session_validate', events, signal);
+  }
+
+  sessionDerive(events: LogEvent[], signal?: AbortSignal) {
+    return this.call('session_derive', events, signal);
+  }
+
+  sessionRepair(events: LogEvent[], now: number, signal?: AbortSignal) {
+    return this.call('session_repair', { events, now }, signal);
   }
 
   dispose() {

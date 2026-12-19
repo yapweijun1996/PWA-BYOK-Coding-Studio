@@ -1,0 +1,15 @@
+{
+  "ok": true,
+  "messages": [
+    {"role":"user","content":"Hello","timestamp":1},
+    {"role":"assistant","content":[{"type":"text","text":"Hi."}],"stopReason":"stop","timestamp":1}
+  ],
+  "turns": [
+    {"startSeq":2,"endSeq":9,"mode":"ask","provider":"anthropic","model":"claude-x","reason":"completed"}
+  ],
+  "orphans": [],
+  "pendingApprovals": [],
+  "open": {"turn": false, "step": false},
+  "lastMode": "ask",
+  "nextSeq": 10
+}

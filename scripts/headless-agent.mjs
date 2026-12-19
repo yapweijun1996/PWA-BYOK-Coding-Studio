@@ -2,6 +2,7 @@
 // Add --openai to use OPENAI_API_KEY from .env with a trusted loopback Vite server.
 // Add --offline to verify service-worker reload against a production build.
 // Add --preview to run just the local site preview flow.
+// Add --session to run just the session event log flow (needs the mock's slow and count triggers).
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -16,6 +17,7 @@ const args = process.argv.slice(2);
 const useOpenAI = args.includes('--openai');
 const testOfflineReload = args.includes('--offline');
 const previewOnly = args.includes('--preview');
+const sessionOnly = args.includes('--session');
 const url = new URL(args.find((arg) => !arg.startsWith('--')) ?? 'http://127.0.0.1:4178/agent-workspace.html');
 let key;
 if (useOpenAI) {
@@ -841,6 +843,123 @@ async function seedPreviewFiles(tab, files) {
   })`);
 }
 
+// ---- Session event log (Phase A) ----
+const readLog = (tab) => evaluate(tab, `new Promise((resolve, reject) => {
+  const open = indexedDB.open('studio-sessions');
+  open.onerror = () => reject(open.error);
+  open.onsuccess = () => {
+    const db = open.result;
+    const sessions = db.transaction('sessions').objectStore('sessions').getAll();
+    sessions.onsuccess = () => {
+      const latest = sessions.result.sort((a, b) => b.createdAt - a.createdAt)[0];
+      const events = db.transaction('events').objectStore('events').getAll();
+      events.onsuccess = () => {
+        db.close();
+        resolve({ sessionId: latest.id, sessions: sessions.result.length,
+          events: events.result.filter((e) => e.sessionId === latest.id).sort((a, b) => a.seq - b.seq) });
+      };
+    };
+  };
+})`);
+const sessionText = (tab) => evaluate(tab, "document.querySelector('#session-info').textContent");
+async function reloadReady(tab) {
+  await send('Page.enable', {}, tab);
+  await send('Page.reload', {}, tab);
+  await waitFor('reloaded workspace and session', () => evaluate(tab, `document.querySelector('#status')?.textContent === 'Ready'
+    && !/Opening/.test(document.querySelector('#session-info')?.textContent ?? 'Opening')`));
+}
+async function sendText(tab, text, mode = 'ask') {
+  await setMode(tab, mode);
+  await evaluate(tab, `{
+    const prompt = document.querySelector('#agent-prompt');
+    prompt.value = ${JSON.stringify(text)};
+    prompt.dispatchEvent(new Event('input'));
+    document.querySelector('#run').click();
+  }`);
+}
+
+async function runSession() {
+  const tab = await open();
+  // 1. A finished turn survives a reload and its context reaches the next request.
+  await sendText(tab, 'Read the file src/a.js.');
+  assert.match((await finished(tab)).result, /TOOL_RESULT_SEEN/);
+  assert.equal(await sessionText(tab), 'Session · 1 turn');
+  await reloadReady(tab);
+  assert.equal(await sessionText(tab), 'Session · 1 earlier turn');
+  assert.equal(await evaluate(tab, "document.querySelector('#sent-prompt').textContent"), 'Read the file src/a.js.');
+  assert.match(await evaluate(tab, "document.querySelector('#result').textContent"), /TOOL_RESULT_SEEN/);
+  await sendText(tab, 'Please count messages.');
+  const counted = await finished(tab);
+  const count = Number(counted.result.match(/MESSAGE_COUNT:(\d+)/)?.[1]);
+  assert.ok(count >= 6, `the second request carried the first turn (saw ${count} messages)`);
+  const log = await readLog(tab);
+  assert.deepEqual(log.events.map((event) => event.seq), log.events.map((_, index) => index + 1), 'contiguous seq');
+  assert.equal(log.events.filter((event) => event.type === 'turn/end' && event.data.reason === 'completed').length, 2);
+  console.log('PASS a finished turn survives reload and the next request carries its history');
+
+  // 2. A reload in the middle of a streamed reply closes that turn as interrupted and the session continues.
+  await sendText(tab, 'Give a slow reply.');
+  await waitFor('partial reply streaming', async () => /partial/.test((await state(tab)).result));
+  await reloadReady(tab);
+  assert.match(await evaluate(tab, "document.querySelector('#result').textContent"), /interrupted/);
+  const interrupted = await readLog(tab);
+  assert.equal(interrupted.events.filter((event) => event.type === 'turn/end').at(-1).data.reason, 'interrupted');
+  await sendText(tab, 'Please count messages.');
+  assert.match((await finished(tab)).result, /MESSAGE_COUNT:\d+/);
+  console.log('PASS reload mid-stream closes the turn as interrupted and a new message continues');
+
+  // 3. A reload while a change waits for approval: no approval survives, the outcome is marked unknown, the workspace is unchanged.
+  const before = await state(tab);
+  await propose(tab, 'edit');
+  await reviewed(tab);
+  await reloadReady(tab);
+  const crashed = await readLog(tab);
+  const unknown = crashed.events.filter((event) => event.type === 'tool/result' && event.data.message.details?.code === 'TOOL_OUTCOME_UNKNOWN');
+  assert.equal(unknown.length, 1, 'the unfinished tool call got an unknown-outcome result: ' + JSON.stringify(crashed.events.slice(-9).map((event) => [event.seq, event.type, event.data.reason ?? event.data.outcome ?? event.data.message?.role ?? ''])));
+  assert.ok(crashed.events.some((event) => event.type === 'approval/decided' && event.data.outcome === 'cancelled'));
+  assert.equal(crashed.events.at(-1).type, 'turn/end');
+  assert.equal(crashed.events.at(-1).data.reason, 'interrupted');
+  const after = await state(tab);
+  assert.equal(after.revision, before.revision, 'the workspace revision did not change');
+  assert.equal(after.reviewing, false, 'no approval is pending after reload');
+  await sendText(tab, 'Please count messages.', 'ask');
+  assert.match((await finished(tab)).result, /MESSAGE_COUNT:\d+/);
+  console.log('PASS reload during approval reports TOOL_OUTCOME_UNKNOWN, leaves the revision alone and shows no pending approval');
+
+  // 4. A log with an unknown required event type is refused; New session recovers.
+  const sessionId = (await readLog(tab)).sessionId;
+  await evaluate(tab, `new Promise((resolve, reject) => {
+    const open = indexedDB.open('studio-sessions');
+    open.onsuccess = () => {
+      const db = open.result;
+      const tx = db.transaction('events', 'readwrite');
+      tx.objectStore('events').getAll().onsuccess = (e) => {
+        const seq = Math.max(...e.target.result.filter((x) => x.sessionId === ${JSON.stringify(sessionId)}).map((x) => x.seq)) + 1;
+        tx.objectStore('events').add({ sessionId: ${JSON.stringify(sessionId)}, seq, type: 'future/unknown', time: 1, data: {} });
+      };
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onerror = () => reject(tx.error);
+    };
+  })`);
+  const before4 = (await readLog(tab)).events.length;
+  await reloadReady(tab);
+  assert.match(await sessionText(tab), /cannot be opened \(UNKNOWN_EVENT\)/);
+  assert.equal(await evaluate(tab, "document.querySelector('#run').disabled"), true);
+  assert.equal((await readLog(tab)).events.length, before4, 'a refused session is not modified');
+  await click(tab, '#new-session');
+  await waitFor('new session', async () => (await sessionText(tab)) === 'New session');
+  await sendText(tab, 'Read the file src/a.js.');
+  assert.match((await finished(tab)).result, /TOOL_RESULT_SEEN/);
+  console.log('PASS an unknown required event refuses the session untouched and New session recovers');
+
+  // 5. Two tabs never share a log.
+  const other = await open();
+  assert.equal(await sessionText(other), 'New session', 'the second tab starts its own session');
+  const logs = await readLog(other);
+  assert.ok(logs.sessions >= 3);
+  console.log('PASS a second tab owns its own session');
+}
+
 async function runStaticPreview() {
   const tab = await open();
   await send('Page.enable', {}, tab);
@@ -1058,7 +1177,8 @@ console.log(_);`).toString('base64'),
       "[...document.querySelector('#preview-entry').options].some(option => option.value === 'site/cta.html')"));
     await chooseEntry('site/cta.html');
     await previewRevision(tab, 3);
-    assert.equal(await inspectPreview(tab, "document.querySelectorAll('[data-studio-src]').length"), 0, 'source markers exist only in pick mode');
+    // inspectPreview answers false while the sandbox frame is still being attached, so wait for a real count.
+    await waitFor('source markers exist only in pick mode', async () => (await inspectPreview(tab, "document.querySelectorAll('[data-studio-src]').length")) === 0);
     await evaluate(tab, "{ const box = document.querySelector('#preview-pick'); box.checked = true; box.dispatchEvent(new Event('change')); }");
     await waitFor('pick mode ready', () => evaluate(tab, "document.querySelector('#preview-mode-text').textContent.startsWith('Pick mode')"));
     await previewRevision(tab, 3);
@@ -1336,6 +1456,7 @@ try {
   });
   if (useOpenAI) await runOpenAI();
   else if (previewOnly) await runStaticPreview();
+  else if (sessionOnly) await runSession();
   else await runMock();
 } finally {
   socket?.close();

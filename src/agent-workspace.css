@@ -400,6 +400,7 @@ input::placeholder { color: var(--muted); }
 .output-panel { flex: 1 0 4.5rem; min-height: 0; overflow: auto; padding: .65rem .85rem; }
 .output-panel:focus-visible { outline-offset: -2px; }
 .output-empty { color: var(--muted); font-size: .84rem; }
+.session-bar { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin: 0 0 .4rem; color: var(--muted); font-size: .78rem; }
 #sent-prompt {
   width: fit-content;
   max-width: 100%;

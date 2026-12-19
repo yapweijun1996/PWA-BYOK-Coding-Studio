@@ -1,6 +1,6 @@
 // Scripted OpenAI-compatible server for tests (NOT a real model). CORS open, streams SSE.
 // Behaviour: if the last message is a tool result -> answer with text that echoes that result.
-// Otherwise the user text picks a deterministic workspace tool call.
+// Otherwise the user text picks a deterministic workspace tool call. "slow reply" streams a prefix and then stalls.
 import http from 'node:http';
 
 const port = Number(process.env.PORT || 1234);
@@ -15,6 +15,8 @@ function plan(messages) {
   }
   const user = [...messages].reverse().find((m) => m.role === 'user');
   const u = (typeof user?.content === 'string' ? user.content : JSON.stringify(user?.content)).toLowerCase();
+  if (u.includes('count messages')) return { kind: 'text', text: `MESSAGE_COUNT:${messages.length}` };
+  if (u.includes('slow reply')) return { kind: 'slow', text: 'partial ' };
   if (u.includes('list the files')) return { kind: 'tool', name: 'read_dir', args: {} };
   if (u.includes('search for the text')) return { kind: 'tool', name: 'search_text', args: { pattern: 'answer', literal: true } };
   if (u.includes('create src/note.txt')) return { kind: 'tool', name: 'write_file', args: { path: 'src/note.txt', content: 'Reviewed.\n' } };
@@ -51,6 +53,13 @@ http.createServer((req, res) => {
     const p = plan(JSON.parse(body).messages || []);
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.write(chunk({ role: 'assistant', content: '' }, null));
+    if (p.kind === 'slow') {
+      // Streams a prefix, then holds the response open until the client goes away (reload and abort tests).
+      res.write(chunk({ content: p.text }, null));
+      const timer = setTimeout(() => { res.write(chunk({ content: 'done' }, null)); res.write(chunk({}, 'stop')); res.end('data: [DONE]\n\n'); }, 60000);
+      res.on('close', () => clearTimeout(timer));
+      return;
+    }
     if (p.kind === 'tool') {
       res.write(chunk({ tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: p.name, arguments: '' } }] }, null));
       const json = JSON.stringify(p.args);

@@ -1,0 +1,10 @@
+[
+  {"seq":1,"type":"session/start","time":1766000000000,"data":{"format":1,"workspaceId":"ws1"}},
+  {"seq":2,"type":"system/message","time":1766000000001,"data":{"message":{"role":"system","content":"You are a coding agent.","timestamp":1}}},
+  {"seq":3,"type":"turn/start","time":1766000000002,"data":{"mode":"code","provider":"anthropic","model":"claude-x"}},
+  {"seq":4,"type":"step/start","time":1766000000003,"data":{}},
+  {"seq":5,"type":"user/message","time":1766000000004,"data":{"message":{"role":"user","content":"Write src/a.js","timestamp":1}}},
+  {"seq":6,"type":"assistant/message","time":1766000000005,"data":{"message":{"role":"assistant","content":[{"type":"toolCall","id":"call_2","name":"write_file","arguments":{"path":"src/a.js","content":"x"}}],"stopReason":"toolUse","timestamp":1}}},
+  {"seq":7,"type":"approval/asked","time":1766000000006,"data":{"approvalId":"ap_1","tool":"write_file","argsHash":"abc123","revision":1,"summary":"Write src/a.js"}},
+  {"seq":8,"type":"tool/call","time":1766000000007,"data":{"toolCallId":"call_2","name":"write_file"}}
+]

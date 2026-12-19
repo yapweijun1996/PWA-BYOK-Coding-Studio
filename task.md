@@ -61,7 +61,7 @@ Owner direction 2026-12-19: we can always build our own engine in Rust WASM. [do
 
 - [ ] Amend PRD 5.1 to record the own-engine direction
 - [ ] E3 patch parse and validate in `studio-core`
-- [ ] Phase A session event log (engine E1 plus IndexedDB host)
+- [x] Phase A session event log (engine E1 plus IndexedDB host): built 2026-12-19, deviations listed in docs/HARNESS-REFERENCE-PLAN.md
 - [ ] Phases B to F in order; E5 search index and E8 compiler independently
 
 ## Later

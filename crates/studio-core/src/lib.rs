@@ -3,6 +3,7 @@
 //! The boundary is JSON-in / JSON-out so errors never panic across the WASM edge.
 
 mod diff;
+mod session;
 
 use regex::RegexBuilder;
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,24 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen]
 pub fn diff_lines(old: &str, new: &str, context: usize) -> String {
     diff::diff_lines_json(old, new, context)
+}
+
+/// Validate a session log (JSON array of events). Output: {"ok":true,"count","nextSeq"} or {"ok":false,"code","message","seq"?}.
+#[wasm_bindgen]
+pub fn session_validate(events_json: &str) -> String {
+    session::validate_json(events_json)
+}
+
+/// Validate, then derive model history, turns, orphan tool calls and pending approvals.
+#[wasm_bindgen]
+pub fn session_derive(events_json: &str) -> String {
+    session::derive_json(events_json)
+}
+
+/// Validate, then return the events that close an interrupted session: {"ok":true,"append":[...]}.
+#[wasm_bindgen]
+pub fn session_repair(events_json: &str, now_ms: f64) -> String {
+    session::repair_json(events_json, now_ms)
 }
 
 const MAX_LINE_CHARS: usize = 500;
