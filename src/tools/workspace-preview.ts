@@ -47,6 +47,9 @@ export function workspacePreview({
   const bridge = new Bridge();
   let generation = 0;
   let gate: Promise<ScriptGate> | undefined;
+  // Script modes become true only after the isolation gate passed, never from the raw checkboxes.
+  let scriptsOn = false;
+  let pickOn = false;
 
   function viewport() {
     if (!rendered) return;
@@ -103,9 +106,12 @@ export function workspacePreview({
     try {
       const { buildStaticPreview } = await import('./static-preview');
       current.signal.throwIfAborted();
-      const session = scriptToggle.checked || pickToggle.checked ? bridge.create(++generation) : undefined;
+      // Read the gated state once so this render is internally consistent.
+      const projectOn = scriptsOn;
+      const pickMode = pickOn;
+      const session = projectOn || pickMode ? bridge.create(++generation) : undefined;
       const result = await buildStaticPreview(target, path, allowsPath, current.signal, session
-        ? { bootstrap: projectBootstrap(session, { pick: pickToggle.checked }), project: scriptToggle.checked, pick: pickToggle.checked }
+        ? { bootstrap: projectBootstrap(session, { pick: pickMode }), project: projectOn, pick: pickMode }
         : undefined);
       if (current.signal.aborted || operation !== current) return;
       if (rendered?.session) bridge.detach(rendered.session);
@@ -115,9 +121,9 @@ export function workspacePreview({
       frame.referrerPolicy = 'no-referrer';
       frame.srcdoc = result.markup;
       consoleList.replaceChildren();
-      consolePanel.hidden = !scriptToggle.checked;
+      consolePanel.hidden = !projectOn;
       selection = undefined;
-      selectionText.textContent = pickToggle.checked ? 'Click an element in the preview.' : '';
+      selectionText.textContent = pickMode ? 'Click an element in the preview.' : '';
       sourceButton.hidden = true;
       stage.replaceChildren(frame);
       rendered = { revision: result.revision, entry: path, frame, session };
@@ -183,9 +189,15 @@ export function workspacePreview({
   reload.onclick = loadSelected;
   entry.onchange = loadSelected;
   stop.onclick = stopPreview;
+  function setMode(box: HTMLInputElement, on: boolean) {
+    if (box === scriptToggle) scriptsOn = on;
+    else pickOn = on;
+  }
   async function allowed(box: HTMLInputElement) {
     scriptState.textContent = '';
-    if (box.checked) {
+    // The mode flag follows the box only after the gate passed; unchecking takes effect at once.
+    if (!box.checked) setMode(box, false);
+    else {
       scriptToggle.disabled = pickToggle.disabled = true;
       scriptState.textContent = 'Checking isolation…';
       gate ??= probeScriptIsolation();
@@ -194,13 +206,15 @@ export function workspacePreview({
       if (!result.ok) {
         gate = undefined;
         box.checked = false;
+        setMode(box, false);
         scriptState.textContent = `Blocked. ${result.reason}`;
       } else {
+        setMode(box, true);
         scriptState.textContent = '';
       }
     }
-    modeText.textContent = scriptToggle.checked ? 'Sandboxed scripts on · No network or storage'
-      : pickToggle.checked ? 'Pick mode · Project scripts off' : 'Static preview · Scripts off';
+    modeText.textContent = scriptsOn ? 'Sandboxed scripts on · No network or storage'
+      : pickOn ? 'Pick mode · Project scripts off' : 'Static preview · Scripts off';
     if (running && !panel.hidden) void render();
   }
   scriptToggle.onchange = () => allowed(scriptToggle);

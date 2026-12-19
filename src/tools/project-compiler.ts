@@ -88,6 +88,14 @@ export async function compileProject(
           runtimes.add(known.runtime);
           return { path: args.path, namespace: 'global' };
         }
+        // In CSS, url(img/bg.png) and @import "base.css" are relative to the stylesheet.
+        if (args.kind === 'url-token' || args.kind === 'import-rule') {
+          if (/^[a-z][a-z0-9+.-]*:/i.test(args.path) || args.path.startsWith('//')) return { path: args.path, external: true };
+          if (!args.path.startsWith('.') && !args.path.startsWith('/')) {
+            const relative = resolve(args.importer, './' + args.path);
+            if (relative) return { path: relative, namespace: 'ws' };
+          }
+        }
         if (args.path.startsWith('.') || args.path.startsWith('/')) {
           const path = resolve(args.importer, args.path);
           if (path) return { path, namespace: 'ws' };
@@ -115,11 +123,30 @@ export async function compileProject(
     if (errors.length) return { errors: errors.map((error) => ({ text: error.message })) };
     const id = Array.from(path).reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 7).toString(16);
     const scoped = descriptor.styles.some((style) => style.scoped);
-    const script = sfc.compileScript(descriptor, { id, inlineTemplate: true, templateOptions: { scoped, id, compilerOptions: { scopeId: scoped ? `data-v-${id}` : undefined } } });
+    const lang = descriptor.scriptSetup?.lang ?? descriptor.script?.lang;
+    const compilerOptions = { scopeId: scoped ? `data-v-${id}` : undefined, expressionPlugins: lang === 'ts' ? ['typescript' as const] : undefined };
     const css = descriptor.styles.map((style) => sfc.compileStyle({ source: style.content, filename: path, id: `data-v-${id}`, scoped: style.scoped }).code).join('\n');
     const tail = scoped ? `\nexport default Object.assign(__vue_main, { __scopeId: 'data-v-${id}' });` : '\nexport default __vue_main;';
-    const code = `${script.content.replace('export default', 'const __vue_main =')}${tail}\n{ const s = document.createElement('style'); s.textContent = ${JSON.stringify(css)}; document.head.append(s); }`;
-    return { contents: code, loader: (descriptor.scriptSetup?.lang ?? descriptor.script?.lang) === 'ts' ? ('ts' as const) : ('js' as const) };
+    let body: string;
+    if (descriptor.scriptSetup) {
+      // <script setup> inlines the template into setup(), so the render function is already part of the component.
+      const script = sfc.compileScript(descriptor, { id, inlineTemplate: true, templateOptions: { scoped, id, compilerOptions } });
+      body = script.content.replace('export default', 'const __vue_main =');
+    } else {
+      // Plain <script> and template-only components: compile the template separately and attach its render function.
+      const script = descriptor.script ? sfc.compileScript(descriptor, { id }) : undefined;
+      body = script ? script.content.replace('export default', 'const __vue_main =') : 'const __vue_main = {};';
+      if (descriptor.template) {
+        const template = sfc.compileTemplate({
+          source: descriptor.template.content, filename: path, id, scoped, ast: descriptor.template.ast,
+          compilerOptions: { ...compilerOptions, bindingMetadata: script?.bindings },
+        });
+        if (template.errors.length) return { errors: template.errors.map((error) => ({ text: typeof error === 'string' ? error : error.message })) };
+        body += `\n${template.code.replace('export function render', 'function __vue_render')}\n__vue_main.render = __vue_render;`;
+      }
+    }
+    const code = `${body}${tail}\n{ const s = document.createElement('style'); s.textContent = ${JSON.stringify(css)}; document.head.append(s); }`;
+    return { contents: code, loader: lang === 'ts' ? ('ts' as const) : ('js' as const) };
   }
 
   try {

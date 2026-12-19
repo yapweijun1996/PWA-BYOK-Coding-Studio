@@ -12,7 +12,8 @@ export const HOST_FRAME_POLICY = /frame-src\s+about:/;
 
 export type ElementPick = { src: string; tag: string; classes: string; same: number };
 // file:line:col | tag | classes | count. The frame is untrusted, so the text is matched strictly before it is used.
-const PICK = /^([^|\s]{1,300}):(\d{1,6}):(\d{1,6})\|([a-z][a-z0-9-]{0,30})\|([^|]{0,200})\|(\d{1,5})$/;
+// The path may contain ordinary spaces (workspace files can) but no other whitespace, control characters or '|'.
+const PICK = /^((?:[^|\s]| ){1,300}):(\d{1,6}):(\d{1,6})\|([a-z][a-z0-9-]{0,30})\|([^|]{0,200})\|(\d{1,5})$/;
 
 export type BridgeSession = {
   channel: string;
@@ -98,7 +99,10 @@ export class Bridge {
     if (message!.type === 'result') {
       session.results.push(message!.data);
     } else if (session.log.length < MAX_LOG) {
-      const text = message!.data.slice(0, 500);
+      // The last slot holds a single notice, so the log never exceeds MAX_LOG and the cutoff is visible.
+      const text = session.log.length === MAX_LOG - 1
+        ? `Further console output was dropped (limit ${MAX_LOG}).`
+        : message!.data.slice(0, 500);
       session.log.push(text);
       session.onLog?.(text);
     }

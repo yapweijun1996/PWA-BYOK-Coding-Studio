@@ -366,6 +366,9 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
   }
 
   async function showFile() {
+    // The pending jump belongs to this open request only: take it now so no other outcome can leave it behind.
+    const jump = pendingLine;
+    pendingLine = undefined;
     if (editing) return;
     const request = ++fileRequest;
     const workspace = viewedWorkspace;
@@ -416,7 +419,9 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
         updateLineNumbers();
         syntax.update(path);
         unlockButton.disabled = archiveWorking || agentWriting;
+        pendingLine = jump;
         applyPendingLine();
+        pendingLine = undefined;
       } else if (path) fileEmpty.textContent = 'Text preview unavailable.';
     } catch (error) {
       if (request === fileRequest) {
@@ -504,6 +509,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     pendingLine = { path, line };
     if (path === selectedFilePath && openedFile) {
       applyPendingLine();
+      pendingLine = undefined;
       return;
     }
     renderFileList(path);

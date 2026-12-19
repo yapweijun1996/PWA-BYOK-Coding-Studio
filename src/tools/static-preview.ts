@@ -38,6 +38,8 @@ const cssMarkup = (text: string, media = '') => `<style${media ? ` media="${enco
 export type PreviewScripts = { bootstrap: string; project?: boolean; pick?: boolean };
 const scriptTypes = new Set(['', 'text/javascript', 'application/javascript', 'module']);
 const scriptMarkup = (text: string) => text.replace(/<\/script/gi, '<\\/script');
+/** Runs `body` once the document has been parsed (immediately if it already has). */
+const afterParsing = (body: string) => `{ const __run = () => { ${body}\n}; document.readyState === 'loading' ? addEventListener('DOMContentLoaded', __run) : __run(); }`;
 
 /** With `scripts`, local classic and inline module scripts run in the sandbox. Without it the page is inert. */
 export function buildStaticPreview(workspace: Workspace, entry: string, allowsPath: (path: string) => boolean, signal: AbortSignal, scripts?: PreviewScripts) {
@@ -52,7 +54,9 @@ export function buildStaticPreview(workspace: Workspace, entry: string, allowsPa
     const assets = previewAssets(workspace, allowsPath, report, signal);
     const source = await assets.entry(entry);
     if (source === undefined) throw new Error([...diagnostics][0] ?? 'Could not read the selected page.');
-    const document = parse(source, { sourceCodeLocationInfo: true, scriptingEnabled: Boolean(scripts) });
+    // In pick-only mode no project script runs, so <noscript> fallback content stays visible as in the inert preview.
+    const projectScripts = Boolean(scripts) && scripts?.project !== false;
+    const document = parse(source, { sourceCodeLocationInfo: true, scriptingEnabled: projectScripts });
     let nodes = 0;
     const emittedRuntimes = new Set<string>();
 
@@ -83,7 +87,7 @@ export function buildStaticPreview(workspace: Workspace, entry: string, allowsPa
       if (!isElement(node)) return '';
       const tag = node.tagName;
       const from = `${entry}:${node.sourceCodeLocation?.startLine ?? 1}`;
-      if (tag === 'noscript' && scripts) return '';
+      if (tag === 'noscript' && projectScripts) return '';
       if (tag === 'head' || tag === 'noscript' || tag === 'picture') return children(node, depth);
       if (tag === 'script' && scripts && scripts.project === false) {
         report(`${from}: omitted <script>`);
@@ -107,22 +111,28 @@ export function buildStaticPreview(workspace: Workspace, entry: string, allowsPa
           const { runtimeSources } = await import('./preview-runtimes');
           const compiled = await compileProject(workspace, path, allowsPath, signal, report);
           if (!compiled) return '';
+          // Check the script budget first so a rejected bundle never marks its runtimes as emitted.
+          const code = assets.addScript(compiled.code, from);
+          if (code === undefined) return '';
           const parts: string[] = [];
           for (const runtime of compiled.runtimes) {
             if (emittedRuntimes.has(runtime)) continue;
             emittedRuntimes.add(runtime);
             for (const text of await runtimeSources(runtime)) parts.push(`<script>${scriptMarkup(text)}</script>`);
           }
-          const code = assets.addScript(compiled.code, from);
-          if (code === undefined) return '';
           // Modules run after parsing, so a bundle placed in <head> waits for the document.
-          const wrapped = `{ const __run = () => { ${code}\n}; document.readyState === 'loading' ? addEventListener('DOMContentLoaded', __run) : __run(); }`;
-          return `${parts.join('')}<script>${scriptMarkup(wrapped)}</script>`;
+          return `${parts.join('')}<script>${scriptMarkup(afterParsing(code))}</script>`;
         }
         const inline = node.childNodes.map((child) => 'value' in child ? child.value : '').join('');
         const code = src === undefined ? assets.addScript(inline, from) : await assets.script(entry, src, from);
         if (code === undefined) return '';
         if (kind === 'module' && /(^|[;\n])\s*(import|export)\b/.test(code)) report(`${from}: module imports are not supported in the sandbox`);
+        if (kind !== 'module' && src !== undefined && attribute(node, 'defer') !== undefined && attribute(node, 'async') === undefined) {
+          // A deferred classic script runs after parsing, in document order. Re-inserting it as a script element keeps its
+          // declarations global, which a function wrapper would not (and CSP forbids eval).
+          const run = `const s = document.createElement('script'); s.textContent = ${JSON.stringify(code)}; document.documentElement.appendChild(s); s.remove();`;
+          return `<script>${scriptMarkup(afterParsing(run))}</script>`;
+        }
         return `<script${kind === 'module' ? ' type="module"' : ''}>${scriptMarkup(code)}</script>`;
       }
       if (tag === 'title' || tag === 'meta') {
