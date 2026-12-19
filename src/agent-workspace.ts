@@ -306,7 +306,7 @@ function main() {
   const renderHint = (spec: ReturnType<typeof providerSpec>, online: boolean) => {
     const needsKey = Boolean(spec) && !keyInput.value.trim();
     hint.dataset.state = spec && online && needsKey ? 'needs-key' : '';
-    run.title = spec && needsKey ? `Add your ${spec.label} API key in Settings first` : 'Send (Ctrl+Enter or Command+Enter)';
+    run.title = spec && needsKey ? `Add your ${spec.label} API key in Settings first` : 'Send (Enter; Shift+Enter for a new line)';
     if (!spec) { hint.textContent = 'Local mock uses scripted examples. Choose a provider in Settings for coding requests.'; return; }
     if (!online) { hint.textContent = `${spec.label} requires a connection. Your request stays in the composer.`; return; }
     const model = currentModelId(spec);
@@ -581,8 +581,11 @@ function main() {
     promptInput.focus();
   };
   promptInput.onkeydown = (event) => {
-    if (event.key !== 'Enter' || event.isComposing || event.altKey || event.shiftKey
-      || !(event.ctrlKey || event.metaKey)) return;
+    // Enter sends and Shift+Enter starts a new line, as in chat apps. Ctrl/Cmd+Enter also sends. On a touch screen Enter stays
+    // a new line, because the on-screen keyboard has no Shift and the Send button is right there. Composing text (IME) is never sent.
+    const touch = matchMedia('(hover: none) and (pointer: coarse)').matches;
+    const modified = event.ctrlKey || event.metaKey;
+    if (event.key !== 'Enter' || event.isComposing || event.altKey || event.shiftKey || (touch && !modified)) return;
     event.preventDefault();
     if (!event.repeat && !run.disabled) form.requestSubmit(run);
   };

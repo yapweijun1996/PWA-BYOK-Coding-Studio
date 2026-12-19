@@ -130,7 +130,7 @@ async function sendPrompt(tab, text, modifier = 'Control') {
     return document.activeElement === composer;
   })()`), true, 'the composer can receive keyboard input');
   await send('Input.insertText', { text }, tab);
-  const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers: modifier === 'Meta' ? 4 : 2 };
+  const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers: modifier === 'Meta' ? 4 : modifier === 'Shift' ? 8 : modifier === 'None' ? 0 : 2 };
   await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...key }, tab);
   await send('Input.dispatchKeyEvent', { type: 'keyUp', ...key }, tab);
 }
@@ -628,6 +628,15 @@ async function runComposer() {
   assert.equal(await evaluate(tab, "document.querySelector('#sent-prompt').textContent"), request);
   assert.equal(await evaluate(tab, "document.querySelector('#result').dataset.streamed"), 'true');
 
+  // Shift+Enter is a new line, not a send; plain Enter sends.
+  await sendPrompt(tab, 'A draft that stays', 'Shift');
+  await sleep(400);
+  assert.equal(await evaluate(tab, "document.querySelector('#agent-prompt').value"), 'A draft that stays', 'Shift+Enter keeps the draft');
+  assert.equal(await evaluate(tab, "document.querySelector('#sent-prompt').textContent"), request, 'and sends nothing');
+  await evaluate(tab, "document.querySelector('#agent-prompt').value = ''");
+  await sendPrompt(tab, 'List the files.', 'None');
+  assert.match((await finished(tab)).result, /"name":"src"/);
+  assert.equal(await evaluate(tab, "document.querySelector('#sent-prompt').textContent"), 'List the files.', 'plain Enter sends');
   await send('Network.enable', {}, tab);
   await send('Network.setBlockedURLs', { urls: ['http://127.0.0.1:1234/v1/*'] }, tab);
   await sendPrompt(tab, request);
@@ -1145,7 +1154,7 @@ async function runProviders() {
   await switchPanel(tab, 'agent').catch(() => undefined);
   const sizes = await evaluate(tab, `Object.fromEntries(['#run', '#stop', '#agent-mode', '#model-chip', '.composer-examples summary'].map((s) => [s, Math.round(document.querySelector(s).getBoundingClientRect().height)]))`);
   assert.equal(await evaluate(tab, "document.querySelector('label[for=agent-mode]').offsetParent !== null && document.querySelector('label[for=agent-mode]').textContent"), 'Mode', 'the mode has a visible label');
-  assert.match(await evaluate(tab, "document.querySelector('#send-shortcut').textContent"), /Enter to send/);
+  assert.match(await evaluate(tab, "document.querySelector('#send-shortcut').textContent"), /^Enter to send/);
   assert.equal(await evaluate(tab, "document.querySelector('#status').getBoundingClientRect().bottom <= document.querySelector('#agent-prompt').getBoundingClientRect().top"), true, 'the status sits directly above the prompt');
   for (const [selector, height] of Object.entries(sizes)) assert.ok(height >= 44, `${selector} is ${height}px tall, under 44px`);
   await click(tab, '#open-settings');
