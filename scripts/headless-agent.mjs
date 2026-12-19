@@ -969,7 +969,7 @@ async function runProviders() {
     await fill('#provider-key', 'sk-fake-' + c.value);
     assert.equal(await evaluate(tab, "document.querySelector('#agent-hint').dataset.state"), '', 'typing the key clears the warning');
     assert.equal(await evaluate(tab, "document.querySelector('#agent-hint .hint-note').textContent"), '');
-    assert.match(await evaluate(tab, "document.querySelector('#run').title"), /Ctrl\+Enter/);
+    assert.match(await evaluate(tab, "document.querySelector('#run').title"), /^Send \(Enter; Shift\+Enter/);
     await switchPanel(tab, 'agent').catch(() => undefined);
     await evaluate(tab, 'window.__calls.length = 0');
     await sendText(tab, 'List the files.', 'ask');
