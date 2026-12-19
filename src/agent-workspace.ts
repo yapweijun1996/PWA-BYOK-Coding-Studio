@@ -1,6 +1,6 @@
 import { Agent, type AgentMessage } from '@earendil-works/pi-agent-core';
 import { createModels } from '@earendil-works/pi-ai';
-import { providerSpec, realModel, type RealProviderId } from './llm/providers';
+import { catalogModelIds, loadModels, PROVIDERS, providerSpec, realModel, type RealProviderId } from './llm/providers';
 import './register-service-worker';
 import { SessionDb } from './session/db';
 import { makeRecorder, newSession, openSession, type OpenedSession } from './session/open';
@@ -35,6 +35,10 @@ const keyScope = document.querySelector<HTMLElement>('#provider-scope')!;
 const keyInput = document.querySelector<HTMLInputElement>('#provider-key')!;
 const modelField = document.querySelector<HTMLElement>('#provider-model-field')!;
 const modelInput = document.querySelector<HTMLInputElement>('#provider-model')!;
+const modelList = document.querySelector<HTMLDataListElement>('#provider-models')!;
+const loadModelsButton = document.querySelector<HTMLButtonElement>('#load-models')!;
+const modelsStatus = document.querySelector<HTMLElement>('#models-status')!;
+const savedNote = document.querySelector<HTMLElement>('#provider-saved')!;
 const form = document.querySelector<HTMLFormElement>('#run-form')!;
 const promptInput = document.querySelector<HTMLTextAreaElement>('#agent-prompt')!;
 const modePicker = document.querySelector<HTMLSelectElement>('#agent-mode')!;
@@ -277,6 +281,7 @@ function main() {
     const codeNeedsCleanEditor = mode === 'code' && fileEditing;
     provider.disabled = providerBusy || fileEditing;
     keyInput.disabled = modelInput.disabled = providerBusy || !real;
+    loadModelsButton.disabled = providerBusy || !real || !keyInput.value.trim() || !navigator.onLine;
     promptInput.disabled = task.disabled = !available;
     modePicker.disabled = !available;
     run.disabled = !available || !promptInput.value.trim() || (real && !online) || codeNeedsCleanEditor;
@@ -311,7 +316,16 @@ function main() {
     },
   });
   const workspaceId = () => provider.value === 'mock' ? MOCK_WORKSPACE_ID : REAL_WORKSPACE_ID;
-  const currentModelId = (spec: { modelEditable: boolean; defaultModel: string }) => spec.modelEditable && modelInput.value.trim() ? modelInput.value.trim() : spec.defaultModel;
+  const currentModelId = (spec: { defaultModel: string }) => modelInput.value.trim() || spec.defaultModel;
+  // Every provider's key and model stay in tab memory while the page is open, so switching providers keeps them.
+  // Nothing is stored on disk; closing or reloading the tab clears them.
+  const saved = new Map<string, { key: string; model: string }>();
+  let shown = '';
+  const remember = () => { if (shown && providerSpec(shown)) saved.set(shown, { key: keyInput.value, model: modelInput.value }); };
+  const showSaved = () => {
+    const others = PROVIDERS.filter((p) => p.id !== provider.value && saved.get(p.id)?.key.trim()).map((p) => p.label);
+    savedNote.textContent = others.length ? `Keys also held in this tab: ${others.join(', ')}.` : '';
+  };
   const renderSession = () => {
     sentPrompt.textContent = '';
     sentPrompt.hidden = true;
@@ -394,15 +408,21 @@ function main() {
   const selectWorkspace = async () => {
     const spec = providerSpec(provider.value);
     providerBusy = true;
-    keyInput.value = '';
-    modelInput.value = '';
+    remember();
+    shown = provider.value;
+    const restored = saved.get(provider.value);
+    keyInput.value = restored?.key ?? '';
+    modelInput.value = restored?.model ?? '';
+    modelsStatus.textContent = '';
     keyFields.hidden = !spec;
-    modelField.hidden = !spec?.modelEditable;
+    modelField.hidden = !spec;
     if (spec) {
       keyLabel.textContent = spec.keyLabel;
       modelInput.placeholder = spec.defaultModel;
+      modelList.replaceChildren(...catalogModelIds(spec.id).map((id) => Object.assign(document.createElement('option'), { value: id })));
       keyScope.textContent = `The key stays in this tab. ${spec.label} receives your request and tool results from the demo workspace.`;
     }
+    showSaved();
     updateConnection();
     retryWorkspace.hidden = true;
     outputEmpty.hidden = false;
@@ -429,7 +449,25 @@ function main() {
   };
   provider.onchange = selectWorkspace;
   modePicker.onchange = updateControls;
-  modelInput.oninput = updateConnection;
+  modelInput.oninput = () => { remember(); updateConnection(); };
+  keyInput.oninput = () => { remember(); showSaved(); updateControls(); };
+  loadModelsButton.onclick = async () => {
+    const spec = providerSpec(provider.value);
+    const key = keyInput.value.trim();
+    if (!spec || !key) return;
+    loadModelsButton.disabled = true;
+    modelsStatus.textContent = 'Loading…';
+    try {
+      const { usable, unknown } = await loadModels(spec.id, key);
+      if (provider.value !== spec.id) return;
+      modelList.replaceChildren(...usable.map((id) => Object.assign(document.createElement('option'), { value: id })));
+      modelsStatus.textContent = `${usable.length} models for this key${unknown ? ` · ${unknown} more are not in this app's catalog` : ''}. Pick one from the Model list.`;
+    } catch (error) {
+      modelsStatus.textContent = error instanceof Error ? error.message : 'Could not load models.';
+    } finally {
+      updateControls();
+    }
+  };
   retryWorkspace.onclick = () => void selectWorkspace();
   void selectWorkspace();
 
@@ -469,7 +507,7 @@ function main() {
       keyInput.focus();
       return;
     }
-    if (key && request.includes(key)) {
+    if ([...saved.values()].some((entry) => entry.key.trim() && request.includes(entry.key.trim()))) {
       setStatus('Remove the API key from your request');
       promptInput.focus();
       return;

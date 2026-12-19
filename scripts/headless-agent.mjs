@@ -914,16 +914,17 @@ async function runProviders() {
   await click(tab, '#open-settings');
 
   const cases = [
-    { value: 'openai', label: 'OpenAI', host: 'api.openai.com', model: false },
-    { value: 'anthropic', label: 'Anthropic', host: 'api.anthropic.com', model: false },
-    { value: 'openrouter', label: 'OpenRouter', host: 'openrouter.ai', model: true },
+    { value: 'openai', label: 'OpenAI', host: 'api.openai.com' },
+    { value: 'anthropic', label: 'Anthropic', host: 'api.anthropic.com' },
+    { value: 'openrouter', label: 'OpenRouter', host: 'openrouter.ai' },
   ];
   for (const c of cases) {
     await pick(c.value);
     assert.equal(await evaluate(tab, "document.querySelector('#provider-key-label').textContent"), `${c.label} API key`);
     assert.equal(await evaluate(tab, "!document.querySelector('#provider-fields').hidden"), true);
-    assert.equal(await evaluate(tab, "!document.querySelector('#provider-model-field').hidden"), c.model, `${c.value} model field`);
-    assert.equal(await evaluate(tab, "document.querySelector('#provider-key').value"), '', 'the key never survives a provider change');
+    assert.equal(await evaluate(tab, "!document.querySelector('#provider-model-field').hidden"), true, `${c.value} has a model field`);
+    assert.ok(await evaluate(tab, "document.querySelectorAll('#provider-models option').length") > 3, 'the model list is filled from the catalog');
+    assert.equal(await evaluate(tab, "document.querySelector('#provider-key').value"), '', 'a provider with no key starts empty');
     await fill('#provider-key', 'sk-fake-' + c.value);
     await switchPanel(tab, 'agent').catch(() => undefined);
     await evaluate(tab, 'window.__calls.length = 0');
@@ -941,6 +942,44 @@ async function runProviders() {
     assert.equal(calls.length, 1, 'a 401 is not retried');
     console.log(`PASS ${c.label}: fields, request target and auth, key kept out of the log`);
   }
+
+  // Keys of several providers are held at once: switching away and back restores them, and none is stored on disk.
+  await pick('openai');
+  assert.equal(await evaluate(tab, "document.querySelector('#provider-key').value"), 'sk-fake-openai');
+  assert.match(await evaluate(tab, "document.querySelector('#provider-saved').textContent"), /Anthropic.*OpenRouter|OpenRouter.*Anthropic/);
+  await pick('mock');
+  assert.equal(await evaluate(tab, "document.querySelector('#provider-fields').hidden"), true, 'the mock has no key field');
+  await pick('anthropic');
+  assert.equal(await evaluate(tab, "document.querySelector('#provider-key').value"), 'sk-fake-anthropic');
+  assert.equal(await evaluate(tab, `(async () => {
+    const dump = JSON.stringify({ ...localStorage }) + JSON.stringify(await indexedDB.databases());
+    return dump.includes('sk-fake-');
+  })()`), false, 'keys are not persisted');
+  await sendText(tab, 'Echo sk-fake-openai please', 'ask');
+  assert.equal((await finished(tab)).status, 'Remove the API key from your request', 'another provider key typed into a request is blocked too');
+  console.log('PASS keys of several providers are kept in memory, switch with the provider and are never persisted');
+
+  // Load models: the provider's list is intersected with the catalog.
+  await pick('anthropic');
+  await evaluate(tab, `{
+    const real = window.fetch;
+    window.fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url;
+      if (url.startsWith('https://api.anthropic.com/v1/models')) {
+        window.__listed = { url, key: init.headers['x-api-key'] };
+        return new Response(JSON.stringify({ data: [{ id: 'claude-sonnet-5-5' }, { id: 'claude-haiku-5-5' }, { id: 'claude-made-up' }] }), { status: 200 });
+      }
+      return real(input, init);
+    };
+  }`);
+  await click(tab, '#load-models');
+  await waitFor('models loaded', () => evaluate(tab, "/models for this key/.test(document.querySelector('#models-status').textContent)"));
+  assert.deepEqual(await evaluate(tab, "[...document.querySelectorAll('#provider-models option')].map((o) => o.value)"), ['claude-haiku-5-5', 'claude-sonnet-5-5']);
+  assert.match(await evaluate(tab, "document.querySelector('#models-status').textContent"), /2 models for this key · 1 more are not in this app's catalog/);
+  assert.equal((await evaluate(tab, 'window.__listed')).key, 'sk-fake-anthropic');
+  await fill('#provider-model', 'claude-haiku-5-5');
+  assert.match(await evaluate(tab, "document.querySelector('#agent-hint').textContent"), /Anthropic · claude-haiku-5-5/);
+  console.log('PASS Load models lists what the key can use and the picked model shows in the composer');
 
   // A typed OpenRouter model reaches the request; an unknown one stops before anything is sent.
   await pick('openrouter');

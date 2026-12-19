@@ -217,18 +217,24 @@
       <label for="provider">Agent provider</label>
       <select id="provider" disabled autofocus>
         <option value="mock">Local mock</option>
-        <option value="openai">OpenAI (gpt-4.1-mini)</option>
-        <option value="anthropic">Anthropic (Claude Sonnet 5.5)</option>
-        <option value="openrouter">OpenRouter (any model)</option>
+        <option value="openai">OpenAI</option>
+        <option value="anthropic">Anthropic</option>
+        <option value="openrouter">OpenRouter</option>
       </select>
       <div id="provider-fields" hidden>
         <label id="provider-key-label" for="provider-key">API key</label>
         <input id="provider-key" type="password" autocomplete="off" spellcheck="false" disabled aria-describedby="provider-scope">
         <div id="provider-model-field" hidden>
           <label for="provider-model">Model</label>
-          <input id="provider-model" spellcheck="false" autocomplete="off" disabled placeholder="anthropic/claude-sonnet-5.5">
+          <input id="provider-model" list="provider-models" spellcheck="false" autocomplete="off" disabled>
+          <datalist id="provider-models"></datalist>
+          <div class="actions">
+            <button id="load-models" class="compact" type="button" disabled>Load models</button>
+            <span id="models-status" role="status"></span>
+          </div>
         </div>
         <p id="provider-scope">The key stays in this tab.</p>
+        <p id="provider-saved"></p>
       </div>
     </div>
   </dialog>

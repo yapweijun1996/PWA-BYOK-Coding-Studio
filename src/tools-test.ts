@@ -7,7 +7,7 @@ import { ToolDispatcher } from './tools/dispatcher';
 import { BOUNDS, headAndTail, sliceWindow } from './tools/result-bound';
 import { SpillStore } from './tools/spill-store';
 import { WasmTools } from './tools/worker-client';
-import { PROVIDERS, realModel } from './llm/providers';
+import { catalogModelIds, loadModels, PROVIDERS, realModel } from './llm/providers';
 import { classifyFailure, retryAfterMs } from './llm/failure';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { buildSystemPrompt, promptSections } from './agent/prompt';
@@ -337,13 +337,44 @@ test('providers: every listed provider builds a model from the catalog', async (
   eq(realModel('anthropic', 'k').model.api, 'anthropic-messages', 'Anthropic speaks its own API');
 });
 
-test('providers: only OpenRouter takes a typed model, and ids are checked', async () => {
+test('providers: a typed model must be in the catalog and well formed', async () => {
   eq(realModel('openrouter', 'k', 'openai/gpt-4.1-mini').model.id, 'openai/gpt-4.1-mini', 'typed OpenRouter model');
-  eq(realModel('openai', 'k', 'gpt-4.1').model.id, 'gpt-4.1-mini', 'a fixed provider ignores the typed model');
+  const other = catalogModelIds('anthropic').find((id) => id !== 'claude-sonnet-5-5')!;
+  eq(realModel('anthropic', 'k', other).model.id, other, 'typed Anthropic model');
+  ok(catalogModelIds('openrouter').length > 100 && catalogModelIds('openai').length > 5, 'catalogs are listed for the picker');
   for (const bad of ['no/such-model', 'bad id', 'x'.repeat(101), '../x']) {
     let message = '';
     try { realModel('openrouter', 'k', bad); } catch (error) { message = (error as Error).message; }
     ok(message.length > 0, 'rejected: ' + bad.slice(0, 20));
+  }
+});
+
+test('providers: loading models keeps what the key can use and counts the rest', async () => {
+  const real = globalThis.fetch;
+  const seen: { url: string; headers: Record<string, string> }[] = [];
+  const reply = (status: number, body: unknown) => {
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      seen.push({ url: String(url), headers: init.headers as Record<string, string> });
+      return new Response(JSON.stringify(body), { status });
+    }) as typeof fetch;
+  };
+  try {
+    const known = catalogModelIds('anthropic');
+    reply(200, { data: [{ id: known[0] }, { id: known[1] }, { id: 'claude-not-in-catalog' }] });
+    const loaded = await loadModels('anthropic', 'k');
+    eq(loaded, { usable: [known[0]!, known[1]!].sort(), unknown: 1 }, 'intersected with the catalog');
+    eq(seen[0]!.url.startsWith('https://api.anthropic.com/v1/models'), true, 'asks the provider');
+    eq(seen[0]!.headers['x-api-key'], 'k', 'sends the key');
+    reply(401, {});
+    let message = '';
+    try { await loadModels('openai', 'bad'); } catch (error) { message = (error as Error).message; }
+    ok(message.includes('rejected the key'), '401 explained');
+    reply(200, { nope: 1 });
+    message = '';
+    try { await loadModels('openrouter', 'k'); } catch (error) { message = (error as Error).message; }
+    ok(message.includes('unexpected'), 'odd body explained');
+  } finally {
+    globalThis.fetch = real;
   }
 });
 
