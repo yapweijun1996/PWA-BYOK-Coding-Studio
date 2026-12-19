@@ -2,10 +2,10 @@
 //! The JS side owns all I/O and passes file contents in; this crate only computes.
 //! The boundary is JSON-in / JSON-out so errors never panic across the WASM edge.
 
-mod context;
+pub mod context;
 mod diff;
 mod retry;
-mod session;
+pub mod session;
 
 use regex::RegexBuilder;
 use serde::{Deserialize, Serialize};

@@ -67,7 +67,8 @@ Owner direction 2026-12-19: we can always build our own engine in Rust WASM. [do
 - [x] Phase D failure codes and retry policy (mapper, retry decision, idle watchdog, Stop cancels waits): built 2026-12-19, deviations in docs/HARNESS-REFERENCE-PLAN.md
 - [x] Phase E agent features (prompt sections, todo_write, plan review, ask_user_question): built 2026-12-19, deviations in docs/HARNESS-REFERENCE-PLAN.md
 - [x] Anthropic and OpenRouter in the agent workspace Settings (fake-key request checks only; real-key runs pending)
-- [ ] Phase F in order; E5 search index and E8 compiler independently
+- [x] Phase F minimal: native replay of recorded sessions (`crates/studio-core/tests/replay.rs`, two recordings); the browser replay of the same files is still open
+- [ ] Phase F browser replay; E5 search index and E8 compiler independently
 
 ## Later
 - [ ] Local Git, code-execution sandbox decision

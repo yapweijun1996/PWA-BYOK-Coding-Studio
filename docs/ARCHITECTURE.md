@@ -211,6 +211,8 @@ A session is an append-only list of events. The model's history is derived from 
 
 **Not logged in format v1.** Streamed partial text (a reload mid-stream loses the prefix and closes the turn as `interrupted`), the request header, API keys and any authorization header. The recorder redacts the active API key from every event before it is written.
 
+**Replay tests (Phase F, native side built 2026-12-19).** `crates/studio-core/tests/recordings/*.json` are session logs with their starting file tree and expected results; `cargo test` replays each one through the engine (validate, derive, repair after every possible cut, context plan at chosen points, final file tree). `session` and `context` are public modules of the crate for this. See `docs/HARNESS-REFERENCE-PLAN.md` Phase F for what is and is not covered.
+
 **Storage.** IndexedDB database `studio-sessions`: store `sessions` (`id`, `workspaceId`, `createdAt`) and store `events` (key `[sessionId, seq]`). Each event is added with `add`, so a second tab writing the same session fails loudly instead of overwriting. Appends go through one serialized queue. If an append fails, the run is aborted: the agent does not keep running unlogged. One session is active per workspace, and the user starts a new one explicitly. IndexedDB can be evicted (see section 9), so a session is a convenience and not a backup.
 
 **Versioning.** One integer, `SESSION_FORMAT_VERSION`. A log with a newer format is refused. Each future migration is exactly one `vN -> vN+1` step. A released format is never edited.
