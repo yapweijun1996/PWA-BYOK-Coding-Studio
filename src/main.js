@@ -104,13 +104,42 @@ const STRIP_SDK_HEADERS = Object.fromEntries(
 const rows = document.getElementById('rows');
 const promptEl = document.getElementById('prompt');
 
+/** Builds elements without HTML parsing, so provider text and errors are always inserted as text. */
+function h(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key === 'text') node.textContent = value;
+    else if (key === 'class') node.className = value;
+    else if (key === 'style') node.style.cssText = value;
+    else node.setAttribute(key, value);
+  }
+  for (const child of children) if (child) node.append(child);
+  return node;
+}
+
+function setStatus(status, kind, text) {
+  status.replaceChildren(h('span', { class: kind, text }));
+}
+
 function makeRow(title, { providerId, lm }) {
-  const el = document.createElement('div');
-  el.className = 'row';
-  el.innerHTML = `<h3>${title}</h3>
-    ${lm ? '<input class="url" type="text" value="http://localhost:1234/v1"> <button class="load">Load models</button> ' : '<input class="key" type="password" placeholder="API key (models auto-load)"> <button class="refresh">Refresh models</button> '}
-    <input class="model" type="text" placeholder="type to filter / pick model" autocomplete="off" style="width:280px"><datalist class="dl"></datalist> <span class="effwrap" style="display:none">effort <select class="effort"></select></span> <button class="run">Test</button>
-    <div class="info" style="color:#555;font-size:12px"></div><div class="status"></div><pre class="out"></pre>`;
+  const el = h('div', { class: 'row' },
+    h('h3', { text: title }),
+    lm
+      ? h('input', { class: 'url', type: 'text', value: 'http://localhost:1234/v1' })
+      : h('input', { class: 'key', type: 'password', placeholder: 'API key (models auto-load)' }),
+    lm
+      ? h('button', { class: 'load', text: 'Load models' })
+      : h('button', { class: 'refresh', text: 'Refresh models' }),
+    h('input', {
+      class: 'model', type: 'text', placeholder: 'type to filter / pick model', autocomplete: 'off', style: 'width:280px',
+    }),
+    h('datalist', { class: 'dl' }),
+    h('span', { class: 'effwrap', style: 'display:none' }, 'effort ', h('select', { class: 'effort' })),
+    h('button', { class: 'run', text: 'Test' }),
+    h('div', { class: 'info', style: 'color:#555;font-size:12px' }),
+    h('div', { class: 'status' }),
+    h('pre', { class: 'out' }),
+  );
   rows.appendChild(el);
   const $ = (s) => el.querySelector(s);
   const sel = $('.model'), dl = $('.dl'), out = $('.out'), status = $('.status');
@@ -123,7 +152,7 @@ function makeRow(title, { providerId, lm }) {
   const dlId = 'dl-' + Math.random().toString(36).slice(2);
   dl.id = dlId; sel.setAttribute('list', dlId);
   const setOptions = (items) => {
-    dl.innerHTML = '';
+    dl.replaceChildren();
     for (const m of items) { const o = document.createElement('option'); o.value = m.id; if (m.name && m.name !== m.id) o.label = m.name; dl.appendChild(o); }
     sel.value = providerId ? pickDefault(providerId, items) : (items[0]?.id ?? '');
   };
@@ -147,9 +176,9 @@ function makeRow(title, { providerId, lm }) {
       try {
         const list = await LIVE[providerId](key);
         fill(list);
-        status.innerHTML = `<span class="ok">loaded ${list.length} live models (CORS ok)</span>`;
+        setStatus(status, 'ok', `loaded ${list.length} live models (CORS ok)`);
       } catch (e) {
-        status.innerHTML = `<span class="bad">model list failed: ${e.message}</span>`;
+        setStatus(status, 'bad', `model list failed: ${e.message}`);
       }
     };
     $('.refresh').onclick = refresh;
@@ -163,7 +192,7 @@ function makeRow(title, { providerId, lm }) {
     const d = lmDetails.get(sel.value);
     const efforts = d?.reasoning?.thinks ? (d.reasoning.efforts || []) : [];
     const eff = $('.effort');
-    eff.innerHTML = '';
+    eff.replaceChildren();
     if (efforts.length) {
       eff.add(new Option('off', ''));
       for (const e of efforts) eff.add(new Option(e + (e === d.reasoning.default ? ' (server default)' : ''), e));
@@ -195,9 +224,9 @@ function makeRow(title, { providerId, lm }) {
         for (const d of j.data) lmDetails.set(d.id, d);
         refreshEffort();
         $('.info').textContent = lmInfo(lmDetails.get(sel.value));
-        status.innerHTML = `<span class="ok">loaded ${j.data.length} models (CORS ok)</span>`;
+        setStatus(status, 'ok', `loaded ${j.data.length} models (CORS ok)`);
       } catch (e) {
-        status.innerHTML = `<span class="bad">load failed: ${e.message}</span>`;
+        setStatus(status, 'bad', `load failed: ${e.message}`);
       }
     };
   }
@@ -235,7 +264,7 @@ function makeRow(title, { providerId, lm }) {
       opts = { apiKey: $('.key').value };
       await stream(models, model, opts, out, status, t0);
     } catch (e) {
-      status.innerHTML = `<span class="bad">FAIL: ${e.message}</span>`;
+      setStatus(status, 'bad', `FAIL: ${e.message}`);
     }
   };
 }
@@ -254,13 +283,16 @@ async function stream(m, model, opts, out, status, t0, reasoning) {
       if (first === null) first = performance.now() - t0;
       out.textContent += ev.delta;
     } else if (ev.type === 'error') {
-      status.innerHTML = `<span class="bad">FAIL: ${ev.error.errorMessage}</span>`;
+      setStatus(status, 'bad', `FAIL: ${ev.error.errorMessage}`);
       return;
     }
   }
   const fin = await s.result();
   const ms = Math.round(performance.now() - t0);
-  status.innerHTML = `<span class="ok">OK</span> first byte ${Math.round(firstAny ?? -1)}ms, first answer token ${Math.round(first ?? -1)}ms, total ${ms}ms${thinkChars ? `, thinking ${thinkChars} chars` : ''}, stop=${fin.stopReason}`;
+  status.replaceChildren(
+    h('span', { class: 'ok', text: 'OK' }),
+    ` first byte ${Math.round(firstAny ?? -1)}ms, first answer token ${Math.round(first ?? -1)}ms, total ${ms}ms${thinkChars ? `, thinking ${thinkChars} chars` : ''}, stop=${fin.stopReason}`,
+  );
 }
 
 makeRow('OpenAI', { providerId: 'openai' });

@@ -6,7 +6,7 @@ type Esbuild = typeof import('esbuild-wasm/esm/browser.js');
 type Plugin = import('esbuild-wasm/esm/browser.js').Plugin;
 type Loader = import('esbuild-wasm/esm/browser.js').Loader;
 
-export type CompiledProject = { code: string; runtimes: Set<Runtime> };
+export type CompiledProject = { code: string; runtimes: Set<Runtime>; sources: string[] };
 
 const LIMITS = { files: 300, fileBytes: 1_000_000, totalBytes: 6_000_000 };
 const globals = new Map<string, { expression: string; runtime: Runtime }>([
@@ -17,12 +17,23 @@ const globals = new Map<string, { expression: string; runtime: Runtime }>([
 ]);
 // The automatic JSX runtime, expressed over the inlined React so projects need no `import React`.
 const jsxRuntime = `const R = window.React;
+const mark = (props, source) => {
+  if (!source || typeof source.fileName !== 'string') return props || {};
+  const file = source.fileName.startsWith('ws:') ? source.fileName.slice(3) : source.fileName;
+  const rest = { ...(props || {}) };
+  delete rest.children;
+  delete rest['data-studio-src'];
+  rest['data-studio-src'] = file + ':' + source.lineNumber + ':' + source.columnNumber;
+  if (props && 'children' in props) rest.children = props.children;
+  return rest;
+};
 const make = (type, props, key) => {
   const { children, ...rest } = props || {};
   if (key !== undefined) rest.key = key;
   return Array.isArray(children) ? R.createElement(type, rest, ...children) : children === undefined ? R.createElement(type, rest) : R.createElement(type, rest, children);
 };
-module.exports = { Fragment: R.Fragment, jsx: make, jsxs: make, jsxDEV: make };`;
+const makeDev = (type, props, key, _static, source) => typeof type === 'string' ? make(type, mark(props, source), key) : make(type, props, key);
+module.exports = { Fragment: R.Fragment, jsx: make, jsxs: make, jsxDEV: makeDev };`;
 const loaders: [RegExp, Loader][] = [
   [/\.tsx$/i, 'tsx'], [/\.(ts|mts)$/i, 'ts'], [/\.jsx$/i, 'jsx'], [/\.(js|mjs)$/i, 'js'], [/\.json$/i, 'json'],
   [/\.css$/i, 'css'], [/\.(png|jpe?g|gif|webp)$/i, 'dataurl'],
@@ -44,6 +55,7 @@ function esbuild(): Promise<Esbuild> {
 /** Bundles one entry and its local imports into a single script. Missing packages and unreadable files are reported, not fetched. */
 export async function compileProject(
   workspace: Workspace, entry: string, allowsPath: (path: string) => boolean, signal: AbortSignal, report: (message: string) => void,
+  options: { markSources?: boolean } = {},
 ): Promise<CompiledProject | undefined> {
   const runtimes = new Set<Runtime>();
   const sources = new Map<string, string | Uint8Array>();
@@ -124,7 +136,23 @@ export async function compileProject(
     const id = Array.from(path).reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 7).toString(16);
     const scoped = descriptor.styles.some((style) => style.scoped);
     const lang = descriptor.scriptSetup?.lang ?? descriptor.script?.lang;
-    const compilerOptions = { scopeId: scoped ? `data-v-${id}` : undefined, expressionPlugins: lang === 'ts' ? ['typescript' as const] : undefined };
+    const templateLineOffset = descriptor.template ? descriptor.template.loc.start.line - 1 : 0;
+    // Mark intrinsic Vue elements with their SFC source position so Pick can map rendered DOM back to source.
+    const annotateVue = (node: { type?: number; tagType?: number; loc?: { start: { line: number; column: number } }; props?: unknown[] }) => {
+      if (!options.markSources || node.type !== 1 || node.tagType !== 0 || !node.loc || !Array.isArray(node.props)) return;
+      node.props = (node.props as { name?: string }[]).filter((prop) => prop.name !== 'data-studio-src');
+      const line = templateLineOffset + node.loc.start.line;
+      node.props.unshift({
+        type: 6, name: 'data-studio-src', nameLoc: node.loc.start,
+        value: { type: 2, content: `${path}:${line}:${node.loc.start.column}`, loc: node.loc.start },
+        loc: node.loc.start,
+      });
+    };
+    const compilerOptions = {
+      scopeId: scoped ? `data-v-${id}` : undefined,
+      expressionPlugins: lang === 'ts' ? ['typescript' as const] : undefined,
+      nodeTransforms: options.markSources ? [annotateVue as never] : undefined,
+    };
     const css = descriptor.styles.map((style) => sfc.compileStyle({ source: style.content, filename: path, id: `data-v-${id}`, scoped: style.scoped }).code).join('\n');
     const tail = scoped ? `\nexport default Object.assign(__vue_main, { __scopeId: 'data-v-${id}' });` : '\nexport default __vue_main;';
     let body: string;
@@ -154,12 +182,13 @@ export async function compileProject(
     signal.throwIfAborted();
     const result = await tool.build({
       entryPoints: [entry], outdir: 'out', bundle: true, write: false, format: 'iife', target: 'es2020', jsx: 'automatic',
+      jsxDev: Boolean(options.markSources),
       define: { 'process.env.NODE_ENV': '"production"' }, legalComments: 'none', logLevel: 'silent', plugins: [plugin],
     });
     signal.throwIfAborted();
     const js = result.outputFiles.find((file) => file.path.endsWith('.js'))?.text ?? '';
     const css = result.outputFiles.filter((file) => file.path.endsWith('.css')).map((file) => file.text).join('\n');
-    return { code: css ? `${js}\n{ const s = document.createElement('style'); s.textContent = ${JSON.stringify(css)}; document.head.append(s); }` : js, runtimes };
+    return { code: css ? `${js}\n{ const s = document.createElement('style'); s.textContent = ${JSON.stringify(css)}; document.head.append(s); }` : js, runtimes, sources: [...sources.keys()] };
   } catch (error) {
     if (signal.aborted) throw error;
     const failures = (error as { errors?: { text: string; location?: { file: string; line: number } }[] }).errors;

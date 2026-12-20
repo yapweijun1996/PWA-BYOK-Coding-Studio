@@ -39,10 +39,12 @@ fn role(m: &Value) -> &str {
 }
 
 /// Provider-reported usage of the newest assistant message anchors the estimate; only later messages are estimated.
-fn context_tokens(messages: &[Value]) -> u64 {
+/// An anchor reported before a prune may include tool output that has since been replaced, so ignore it.
+fn context_tokens(messages: &[Value], msg_seqs: &[u64], last_prune_seq: Option<u64>) -> u64 {
     let anchored = messages.iter().enumerate().rev().find_map(|(i, m)| {
         let total = m.get("usage").and_then(|u| u.get("totalTokens")).and_then(Value::as_u64)?;
-        (role(m) == "assistant" && total > 0).then_some((i, total))
+        let stale = last_prune_seq.is_some_and(|p| msg_seqs[i] <= p);
+        (role(m) == "assistant" && total > 0 && !stale).then_some((i, total))
     });
     match anchored {
         Some((i, total)) => total + messages[i + 1..].iter().map(est_tokens).sum::<u64>(),
@@ -79,7 +81,7 @@ pub fn plan_json(events_json: &str, params_json: &str) -> String {
     let trigger = ((window as f64 * pressure_ratio).floor() as u64).min(window.saturating_sub(reserve + buffer));
     let keep_budget = (window as f64 * keep_ratio).floor() as u64;
     let msgs = &s.messages;
-    let tokens = context_tokens(msgs) + extra;
+    let tokens = context_tokens(msgs, &s.msg_seqs, s.last_prune_seq) + extra;
     let base = json!({"ok": true, "tokens": tokens, "trigger": trigger, "window": window});
     let reply = |action: &str, extra: Value| {
         let mut v = base.clone();
@@ -328,6 +330,108 @@ mod tests {
         l.events.push(append[0].clone());
         assert_eq!(l.derived()["messages"], before);
         assert!(l.derived()["open"].get("compaction").is_none());
+    }
+
+    #[test]
+    fn two_consecutive_compactions_keep_the_session_valid() {
+        let mut l = Log::new();
+        for i in 0..4 {
+            l.turn(&format!("question {i}"), None, 2500);
+        }
+        let first = l.plan(small());
+        assert_eq!(first["action"], "compact");
+        let (first_seq, last_seq) = (first["firstSeq"].as_u64().unwrap(), first["lastSeq"].as_u64().unwrap());
+        l.push("compaction/start", json!({"reason": "pressure", "firstSeq": first_seq, "lastSeq": last_seq}));
+        l.push("compaction/end", json!({"outcome": "applied", "summary": "first summary"}));
+        let d1 = l.derived();
+        assert_eq!(d1["compactions"], 1);
+        assert_eq!(validate_json(&l.json()).contains("\"ok\":true"), true);
+
+        let second = l.plan(json!({"window": 2000, "maxTokens": 300, "force": true}));
+        assert_eq!(second["action"], "compact");
+        let (first_seq2, last_seq2) = (second["firstSeq"].as_u64().unwrap(), second["lastSeq"].as_u64().unwrap());
+        assert!(first_seq2 <= last_seq2, "second range must stay ordered: {first_seq2}..{last_seq2}");
+        assert!(
+            second["messages"].as_array().unwrap().iter().any(|m| m["content"].as_str().is_some_and(|s| s.contains("first summary"))),
+            "the second span includes the first summary: {second}"
+        );
+        l.push("compaction/start", json!({"reason": "overflow", "firstSeq": first_seq2, "lastSeq": last_seq2}));
+        l.push("compaction/end", json!({"outcome": "applied", "summary": "second summary"}));
+        let d2 = l.derived();
+        assert_eq!(d2["compactions"], 2);
+        let msgs = d2["messages"].as_array().unwrap();
+        assert_eq!(msgs[0]["role"], "system");
+        let history = serde_json::to_string(msgs).unwrap();
+        assert!(history.contains("second summary"));
+        assert!(!history.contains("first summary"));
+        assert_eq!(validate_json(&l.json()).contains("\"ok\":true"), true);
+        let after = l.plan(small());
+        assert_eq!(after["action"], "none", "{after}");
+    }
+
+    #[test]
+    fn system_mode_messages_survive_compaction() {
+        let mut l = Log::new();
+        l.push("turn/start", json!({"mode": "code", "provider": "p", "model": "m"}));
+        l.push("step/start", json!({}));
+        l.push("user/message", json!({"message": {"role": "user", "content": "first question"}}));
+        l.push("system/message", json!({"message": {"role": "system", "content": "Mode changed to plan. Follow the plan."}}));
+        l.push("assistant/message", json!({"message": {"role": "assistant", "content": [{"type": "text", "text": "a".repeat(2500)}]}}));
+        l.push("step/end", json!({}));
+        l.push("turn/end", json!({"reason": "completed"}));
+        l.turn("second question", None, 100);
+
+        let plan = l.plan(json!({"window": 2000, "maxTokens": 300, "force": true}));
+        assert_eq!(plan["action"], "compact");
+        assert!(
+            plan["messages"].as_array().unwrap().iter().any(|m| m["role"] == "system" && m["content"].as_str().is_some_and(|c| c.contains("Mode changed"))),
+            "the span carries the mode note to the summarizer"
+        );
+        let (first, last) = (plan["firstSeq"].as_u64().unwrap(), plan["lastSeq"].as_u64().unwrap());
+        l.push("compaction/start", json!({"reason": "pressure", "firstSeq": first, "lastSeq": last}));
+        l.push("compaction/end", json!({"outcome": "applied", "summary": "first turn"}));
+
+        let d = l.derived();
+        let msgs = d["messages"].as_array().unwrap();
+        assert_eq!(msgs[0]["role"], "system");
+        assert_eq!(msgs[0]["content"], "be brief");
+        let summary_idx = msgs.iter().position(|m| m["content"].as_str().is_some_and(|c| c.contains("earlier conversation"))).unwrap();
+        let mode_idx = msgs
+            .iter()
+            .position(|m| m["role"] == "system" && m["content"].as_str().is_some_and(|c| c.contains("Mode changed to plan")))
+            .unwrap_or_else(|| panic!("mode system message was dropped: {d}"));
+        assert!(summary_idx < mode_idx, "mode note stays after the summary: {d}");
+        assert_eq!(validate_json(&l.json()).contains("\"ok\":true"), true);
+    }
+
+    #[test]
+    fn pruning_invalidates_stale_usage_anchor_and_avoids_compaction() {
+        let mut l = Log::new();
+        l.push("turn/start", json!({"mode": "ask", "provider": "p", "model": "m"}));
+        l.push("step/start", json!({}));
+        l.push("user/message", json!({"message": {"role": "user", "content": "read it"}}));
+        l.push("assistant/message", json!({"message": {"role": "assistant", "content": [{"type": "toolCall", "id": "c1", "name": "read_file", "arguments": {}}]}}));
+        l.push("tool/call", json!({"toolCallId": "c1", "name": "read_file"}));
+        l.push("tool/result", json!({"message": {"role": "toolResult", "toolCallId": "c1", "toolName": "read_file", "isError": false, "content": [{"type": "text", "text": "x".repeat(6000)}]}}));
+        l.push("step/end", json!({}));
+        l.push("step/start", json!({}));
+        l.push("assistant/message", json!({"message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}], "usage": {"totalTokens": 1800}}}));
+        l.push("step/end", json!({}));
+        l.push("turn/end", json!({"reason": "completed"}));
+        l.turn("next", None, 1500);
+
+        let before = l.plan(small());
+        assert_eq!(before["action"], "prune");
+        let before_tokens = before["tokens"].as_u64().unwrap();
+        assert!(before_tokens >= before["trigger"].as_u64().unwrap());
+        let seqs = before["seqs"].as_array().unwrap().clone();
+        l.push("context/prune", json!({"seqs": seqs}));
+
+        let after = l.plan(small());
+        assert_eq!(after["action"], "none", "pruning must relieve the stale anchored pressure: {after}");
+        let after_tokens = after["tokens"].as_u64().unwrap();
+        assert!(after_tokens < before_tokens, "{after_tokens} should be below {before_tokens}");
+        assert!(after_tokens < after["trigger"].as_u64().unwrap());
     }
 
     #[test]

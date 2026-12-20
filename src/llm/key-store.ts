@@ -13,8 +13,8 @@ const DB_NAME = 'studio-keys';
 const KEYS = 'keys';
 const WRAP = 'wrap';
 
-const open = () => new Promise<IDBDatabase>((resolve, reject) => {
-  const request = indexedDB.open(DB_NAME, 1);
+const open = (name = DB_NAME) => new Promise<IDBDatabase>((resolve, reject) => {
+  const request = indexedDB.open(name, 1);
   request.onupgradeneeded = () => {
     request.result.createObjectStore(KEYS);
     request.result.createObjectStore(WRAP);
@@ -25,63 +25,133 @@ const open = () => new Promise<IDBDatabase>((resolve, reject) => {
 
 const run = <T>(db: IDBDatabase, store: string, mode: IDBTransactionMode, action: (s: IDBObjectStore) => IDBRequest<T>) =>
   new Promise<T>((resolve, reject) => {
-    const request = action(db.transaction(store, mode).objectStore(store));
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    let settled = false;
+    const fail = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+    let tx: IDBTransaction;
+    let request: IDBRequest<T>;
+    try {
+      tx = db.transaction(store, mode);
+      request = action(tx.objectStore(store));
+    } catch (error) {
+      fail(error);
+      return;
+    }
+    tx.oncomplete = () => {
+      if (settled) return;
+      settled = true;
+      resolve(request.result);
+    };
+    tx.onerror = () => fail(tx.error ?? request.error ?? new Error('IndexedDB transaction failed'));
+    tx.onabort = () => fail(tx.error ?? new Error('IndexedDB transaction aborted'));
   });
 
 async function wrapKey(db: IDBDatabase): Promise<CryptoKey> {
-  const existing = await run<CryptoKey | undefined>(db, WRAP, 'readonly', (s) => s.get('aes'));
-  if (existing) return existing;
-  const created = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-  await run(db, WRAP, 'readwrite', (s) => s.put(created, 'aes'));
-  return created;
+  // A readwrite transaction on one object store runs in creation order, so generating the candidate before the
+  // transaction and choosing inside its get callback is atomic across tabs without depending on Web Locks.
+  const candidate = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  return new Promise<CryptoKey>((resolve, reject) => {
+    let chosen: CryptoKey | undefined;
+    let settled = false;
+    const fail = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+    let tx: IDBTransaction;
+    try {
+      tx = db.transaction(WRAP, 'readwrite');
+      const store = tx.objectStore(WRAP);
+      const get = store.get('aes');
+      get.onsuccess = () => {
+        const existing = get.result as CryptoKey | undefined;
+        chosen = existing ?? candidate;
+        if (!existing) {
+          const put = store.put(candidate, 'aes');
+          put.onerror = () => fail(put.error);
+        }
+      };
+      get.onerror = () => fail(get.error);
+      tx.oncomplete = () => {
+        if (settled) return;
+        if (!chosen) return fail(new Error('Key wrapping transaction completed without a key'));
+        settled = true;
+        resolve(chosen);
+      };
+      tx.onerror = () => fail(tx.error ?? get.error ?? new Error('Key wrapping transaction failed'));
+      tx.onabort = () => fail(tx.error ?? new Error('Key wrapping transaction aborted'));
+    } catch (error) {
+      fail(error);
+    }
+  });
 }
 
 const encode = (text: string) => new TextEncoder().encode(text);
 
 export class KeyStore {
+  private chain: Promise<void> = Promise.resolve();
+
   private constructor(private readonly db: IDBDatabase, private readonly aes: CryptoKey) {}
 
   /** Undefined when this browser cannot keep keys (no IndexedDB or WebCrypto): the app then keeps them in memory only. */
-  static async open(): Promise<KeyStore | undefined> {
+  static async open(dbName = DB_NAME): Promise<KeyStore | undefined> {
     try {
       if (!globalThis.indexedDB || !globalThis.crypto?.subtle) return undefined;
-      const db = await open();
+      const db = await open(dbName);
       return new KeyStore(db, await wrapKey(db));
     } catch {
       return undefined;
     }
   }
 
-  async save(provider: string, value: SavedKey): Promise<void> {
-    if (!value.key.trim()) return this.forget(provider);
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, this.aes, encode(value.key));
-    await run(this.db, KEYS, 'readwrite', (s) => s.put({ iv, data, model: value.model, providers: value.providers ?? [] }, provider));
+  /** Serialize mutations so a late save can never resurrect a key after forget/forgetAll. */
+  private enqueue<T>(action: () => Promise<T>): Promise<T> {
+    const next = this.chain.then(action);
+    this.chain = next.then(() => undefined, () => undefined);
+    return next;
   }
 
-  async forget(provider: string): Promise<void> {
+  private async deleteRow(provider: string): Promise<void> {
     await run(this.db, KEYS, 'readwrite', (s) => s.delete(provider));
   }
 
+  async save(provider: string, value: SavedKey): Promise<void> {
+    return this.enqueue(async () => {
+      if (!value.key.trim()) return this.deleteRow(provider);
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, this.aes, encode(value.key));
+      await run(this.db, KEYS, 'readwrite', (s) => s.put({ iv, data, model: value.model, providers: value.providers ?? [] }, provider));
+    });
+  }
+
+  async forget(provider: string): Promise<void> {
+    return this.enqueue(() => this.deleteRow(provider));
+  }
+
   async forgetAll(): Promise<void> {
-    await run(this.db, KEYS, 'readwrite', (s) => s.clear());
+    return this.enqueue(async () => {
+      await run(this.db, KEYS, 'readwrite', (s) => s.clear());
+    });
   }
 
   /** Every saved provider; an entry that no longer decrypts is dropped. */
   async loadAll(): Promise<Map<string, SavedKey>> {
-    const out = new Map<string, SavedKey>();
-    const names = await run<IDBValidKey[]>(this.db, KEYS, 'readonly', (s) => s.getAllKeys());
-    for (const name of names) {
-      try {
-        const row = await run<{ iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer; model: string; providers?: string[] }>(this.db, KEYS, 'readonly', (s) => s.get(name));
-        const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: row.iv }, this.aes, row.data);
-        out.set(String(name), { key: new TextDecoder().decode(plain), model: row.model, providers: row.providers ?? [] });
-      } catch {
-        await this.forget(String(name)).catch(() => undefined);
+    return this.enqueue(async () => {
+      const out = new Map<string, SavedKey>();
+      const names = await run<IDBValidKey[]>(this.db, KEYS, 'readonly', (s) => s.getAllKeys());
+      for (const name of names) {
+        try {
+          const row = await run<{ iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer; model: string; providers?: string[] }>(this.db, KEYS, 'readonly', (s) => s.get(name));
+          const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: row.iv }, this.aes, row.data);
+          out.set(String(name), { key: new TextDecoder().decode(plain), model: row.model, providers: row.providers ?? [] });
+        } catch {
+          await this.deleteRow(String(name)).catch(() => undefined);
+        }
       }
-    }
-    return out;
+      return out;
+    });
   }
 }

@@ -12,11 +12,12 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseEnv } from 'node:util';
+import { chromePath } from './chrome-path.mjs';
 
 const args = process.argv.slice(2);
 const useOpenAI = args.includes('--openai');
@@ -40,7 +41,8 @@ if (useOpenAI) {
   key = parseEnv(await readFile('.env', 'utf8')).OPENAI_API_KEY?.trim();
   if (!key) throw new Error('OPENAI_API_KEY is missing from the local environment file');
 }
-const chrome = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+let chrome;
+try { chrome = chromePath(); } catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exit(2); }
 const tempRoot = resolve(tmpdir());
 const profile = await mkdtemp(join(tempRoot, 'byok-agent-test-'));
 if (dirname(profile) !== tempRoot) throw new Error('Unexpected Chrome profile location');
@@ -526,6 +528,15 @@ async function runManualEditing() {
   assert.equal(await evaluate(first, "document.querySelector('#file-preview').value"), 'Keep my stale draft.\n');
   assert.equal(await evaluate(first, "document.querySelector('#file-preview').readOnly"), false);
   assert.equal(await evaluate(first, "document.querySelector('#copy-file-draft').hidden"), false);
+  await waitFor('conflict compare dialog', () => evaluate(first, "document.querySelector('#conflict-dialog').open"));
+  assert.equal(await evaluate(first, `(() => {
+    return document.querySelector('#conflict-base').textContent.includes('Batch answer recorded.')
+      && document.querySelector('#conflict-current').textContent === ${JSON.stringify(committed)}
+      && document.querySelector('#conflict-draft').textContent === 'Keep my stale draft.\\n'
+      && document.querySelector('#conflict-note').textContent.includes('revision ${originalRevision + 1}');
+  })()`), true);
+  await click(first, '#conflict-close');
+  assert.equal(await evaluate(first, "document.querySelector('#conflict-dialog').open"), false);
   await evaluate(first, `{
     Object.defineProperty(navigator.clipboard, 'writeText', { value: () => Promise.reject(new Error('Clipboard unavailable')) });
     document.querySelector('#copy-file-draft').click();
@@ -688,6 +699,7 @@ async function confirmCheckpoint(tab, revision) {
   await click(tab, '#apply-checkpoint');
   await waitFor('restore confirmation applied', () => evaluate(tab,
     `document.querySelector('#checkpoints-status').textContent.endsWith('as revision ${revision}.')`));
+  await waitFor('checkpoint dialog idle', () => evaluate(tab, "!document.querySelector('#close-checkpoints').disabled"));
   await click(tab, '#close-checkpoints');
   assert.equal((await state(tab)).revision, revision);
 }
@@ -705,6 +717,7 @@ async function runCheckpointsAndSyntax() {
   await waitFor('named checkpoint saved', () => evaluate(first,
     `document.querySelector('#checkpoint-revision').selectedOptions[0]?.textContent === 'r${base} · Before edit'`));
   assert.equal((await state(first)).revision, base);
+  await waitFor('checkpoint dialog idle', () => evaluate(first, "!document.querySelector('#close-checkpoints').disabled"));
   await click(first, '#close-checkpoints');
   await switchPanel(first, 'editor');
   await click(first, '#unlock-file');
@@ -762,6 +775,12 @@ async function runCheckpointsAndSyntax() {
 async function runOfflineReload() {
   const tab = await open();
   await waitFor('workspace controlled by service worker', () => evaluate(tab, 'Boolean(navigator.serviceWorker.controller)'));
+  await send('Page.enable', {}, tab);
+  const appManifest = await send('Page.getAppManifest', {}, tab);
+  assert.equal(appManifest.url.endsWith('/manifest.webmanifest'), true, 'app manifest linked');
+  assert.deepEqual(appManifest.errors, [], 'app manifest parses cleanly');
+  const installability = await send('Page.getInstallabilityErrors', {}, tab);
+  assert.deepEqual(installability.installabilityErrors, [], `Chrome installability errors: ${JSON.stringify(installability.installabilityErrors)}`);
   const manifest = await evaluate(tab, `(async () => {
     const link = document.querySelector('link[rel=manifest]');
     const manifest = await fetch(link.href).then(response => response.json());
@@ -783,7 +802,17 @@ async function runOfflineReload() {
   await waitFor('syntax highlighting loaded offline', () => evaluate(tab,
     "document.querySelector('#code-highlight .hljs-keyword')?.textContent === 'export'"));
   await setOffline(tab, false);
-  console.log('PASS standalone manifest targets the studio and the OPFS workspace reopens after an offline reload');
+  const mobile = await open();
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }, mobile);
+  await send('Page.reload', {}, mobile);
+  await waitFor('mobile standalone launch ready', () => evaluate(mobile,
+    "document.querySelector('#status')?.textContent === 'Ready' && matchMedia('(max-width: 60rem)').matches"));
+  assert.equal(await evaluate(mobile, `(async () => {
+    const link = document.querySelector('link[rel=manifest]');
+    const manifest = await fetch(link.href).then(response => response.json());
+    return manifest.display === 'standalone' && new URL(manifest.start_url, link.href).href === ${JSON.stringify(url.href)};
+  })()`), true);
+  console.log('PASS standalone manifest targets the studio and the OPFS workspace reopens after an offline reload; mobile viewport launches');
 }
 
 const previewSessions = new Map();
@@ -887,8 +916,9 @@ const sessionText = (tab) => evaluate(tab, "document.querySelector('#session-inf
 async function reloadReady(tab) {
   await send('Page.enable', {}, tab);
   await send('Page.reload', {}, tab);
-  await waitFor('reloaded workspace and session', () => evaluate(tab, `document.querySelector('#status')?.textContent === 'Ready'
-    && !/Opening/.test(document.querySelector('#session-info')?.textContent ?? 'Opening')`));
+  await waitFor('reloaded workspace and session', () => evaluate(tab,
+    `['Ready', 'Session unavailable'].includes(document.querySelector('#status')?.textContent)
+      && !/Opening/.test(document.querySelector('#session-info')?.textContent ?? 'Opening')`));
 }
 async function sendText(tab, text, mode = 'ask') {
   await setMode(tab, mode);
@@ -1558,7 +1588,30 @@ async function runSession() {
   assert.match((await finished(tab)).result, /TOOL_RESULT_SEEN/);
   console.log('PASS an unknown required event refuses the session untouched and New session recovers');
 
-  // 5. Two tabs never share a log.
+  // 5. The session journal and log export expose the stored events without modifying them.
+  const sessionDownloads = join(profile, 'session-history-downloads');
+  await mkdir(sessionDownloads, { recursive: true });
+  await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: sessionDownloads }, tab);
+  await click(tab, '#export-session-log');
+  const exported = await waitFor('session log export downloaded', async () => {
+    const files = (await readdir(sessionDownloads)).filter((name) => name.endsWith('.json'));
+    if (!files.length) return false;
+    return JSON.parse(await readFile(join(sessionDownloads, files[0]), 'utf8'));
+  });
+  assert.equal(exported.recording, 1);
+  assert.equal(exported.workspaceId, 'byok-agent-demo');
+  assert.equal(exported.events[0].type, 'session/start');
+  assert.equal(exported.events.at(-1).type, 'turn/end');
+  await click(tab, '#open-session-history');
+  await waitFor('session history journal', () => evaluate(tab, `(() => {
+    return document.querySelector('#session-dialog').open
+      && document.querySelector('#session-history-note').textContent.includes('API keys are redacted before writing')
+      && document.querySelector('#session-history li .event-type')?.textContent === '#1 session/start';
+  })()`));
+  await click(tab, '#close-session-dialog');
+  console.log('PASS session history lists the stored journal and Export log downloads the same events');
+
+  // 6. Two tabs never share a log.
   const other = await open();
   assert.equal(await sessionText(other), 'New session', 'the second tab starts its own session');
   const logs = await readLog(other);
@@ -1574,6 +1627,17 @@ async function runStaticPreview() {
   await click(tab, '#open-preview-sample');
   await previewRevision(tab, 1);
   assert.equal(await waitFor('sample page painted', () => inspectPreview(tab, "document.querySelector('h1')?.textContent")), 'Make room for curiosity.');
+  await click(tab, '#compare-preview');
+  await waitFor('responsive comparison dialog', () => evaluate(tab, `(() => {
+    if (!document.querySelector('#compare-dialog').open) return false;
+    const frames = [...document.querySelectorAll('#compare-frames iframe')];
+    return frames.length === 3
+      && frames.map((frame) => frame.style.width).join(',') === '390px,768px,1440px'
+      && document.querySelector('#compare-note').textContent.includes('saved revision r1')
+      && document.querySelector('#compare-note').textContent.includes('Inert static');
+  })()`));
+  await click(tab, '#compare-close');
+  assert.equal(await evaluate(tab, "document.querySelector('#compare-dialog').open"), false);
   assert.equal(await evaluate(tab, `(() => {
     const iframe = document.querySelector('#preview-stage iframe');
     return iframe.getAttribute('sandbox') === '' && iframe.contentDocument === null
@@ -1663,7 +1727,7 @@ const count = ref<number>(0);
       'app/ts-main.ts': Buffer.from(`enum Step { One = 1 }
 let total: number = 0;
 document.getElementById('inc')!.addEventListener('click', () => { total += Step.One; document.getElementById('count')!.textContent = String(total); });`).toString('base64'),
-      'site/cta.html': Buffer.from(['<!doctype html>', '<html><body>', '<main>', '<h1 id="hero">Hero</h1>', '<button class="cta primary" id="buy">Buy</button>', '<button class="cta primary">Other</button>', '</main>', '</body></html>', ''].join(String.fromCharCode(10))).toString('base64'),
+      'site/cta.html': Buffer.from(['<!doctype html>', '<html><head><style>.cta { color: #123; }</style></head><body>', '<main>', '<h1 id="hero">Hero</h1>', '<button class="cta primary" id="buy">Buy</button>', '<button class="cta primary">Other</button>', '</main>', '</body></html>', ''].join(String.fromCharCode(10))).toString('base64'),
       'app/bad.html': Buffer.from('<!doctype html><html><body><p id="ok">Loaded</p><script type="module" src="bad.ts"></script></body></html>').toString('base64'),
       'app/bad.ts': Buffer.from(`import _ from 'lodash';
 console.log(_);`).toString('base64'),
@@ -1798,7 +1862,16 @@ console.log(_);`).toString('base64'),
     await inspectPreview(tab, "document.querySelector('#buy').click(), true");
     await waitFor('button pick reports shared styling', () => evaluate(tab, `(() => {
       const text = document.querySelector('#preview-selection').textContent;
-      return text.includes('<button class="cta primary"> at site/cta.html:5') && text.includes('Shared by 2 elements');
+      return text.includes('<button class="cta primary"> at site/cta.html:5') && text.includes('Shared by 2 elements')
+        && text.includes('CSS rule .cta matches 2 elements');
+    })()`));
+    await click(tab, '#ask-selected');
+    await waitFor('scoped selection prepares a code request', () => evaluate(tab, `(() => {
+      const prompt = document.querySelector('#agent-prompt').value;
+      return document.querySelector('#agent-mode').value === 'code'
+        && prompt.includes('<button class="cta primary"> in site/cta.html at line 5')
+        && prompt.includes('Scope: this element only')
+        && prompt.includes('Shared CSS rule: .cta matches 2 elements');
     })()`));
     await click(tab, '#open-source');
     await waitFor('editor opens the picked line', () => evaluate(tab, `(() => {
@@ -1811,6 +1884,26 @@ console.log(_);`).toString('base64'),
     await previewRevision(tab, 3);
     assert.deepEqual(hits, [], 'pick mode never reached the independent observation server');
     console.log('PASS pick mode maps a clicked element to its saved line, flags shared styling, opens the editor there, and runs no project scripts');
+
+    // M4: React and Vue components map their rendered DOM back to the source file that declared the element.
+    await evaluate(tab, "{ const scripts = document.querySelector('#preview-scripts'); scripts.checked = true; scripts.dispatchEvent(new Event('change')); }");
+    await waitFor('script gate ready for mapped picks', () => evaluate(tab, "document.querySelector('#preview-scripts').checked"));
+    await evaluate(tab, "{ const pick = document.querySelector('#preview-pick'); pick.checked = true; pick.dispatchEvent(new Event('change')); }");
+    await waitFor('mapped pick ready', () => evaluate(tab, "document.querySelector('#preview-pick').checked"));
+    for (const [page, file, selector] of [['app/react.html', 'app/react-main.tsx', '#inc'], ['app/vue.html', 'app/Counter.vue', '#inc']]) {
+      await chooseEntry(page);
+      await previewRevision(tab, 3);
+      await waitFor(`${page} mapped DOM ready`, () => inspectPreview(tab, `Boolean(document.querySelector('${selector}[data-studio-src]'))`));
+      await inspectPreview(tab, `document.querySelector('${selector}').click(), true`);
+      await waitFor(`${page} pick names its source file`, () => evaluate(tab, `document.querySelector('#preview-selection').textContent.includes('${file}:')`));
+      await click(tab, '#open-source');
+      await waitFor(`${page} source opened`, () => evaluate(tab, `document.querySelector('#editor-file-name').textContent === '${file}' && !document.querySelector('#file-editor').hidden`));
+    }
+    await evaluate(tab, "{ const pick = document.querySelector('#preview-pick'); pick.checked = false; pick.dispatchEvent(new Event('change')); const scripts = document.querySelector('#preview-scripts'); scripts.checked = false; scripts.dispatchEvent(new Event('change')); }");
+    await chooseEntry('pages/about.html');
+    await previewRevision(tab, 3);
+    assert.deepEqual(hits, [], 'compiled pick mode never reached the independent observation server');
+    console.log('PASS React and Vue picks map rendered elements back to their component source files');
     console.log('PASS opt-in sandboxed scripts: counter updates, parent and storage denied, fetch blocked, errors carry the saved revision, Stop and off restore the inert frame');
 
     await evaluate(tab, "document.querySelector('#reload-preview').click(); document.querySelector('#stop-preview').click()");

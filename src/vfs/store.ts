@@ -81,8 +81,20 @@ export class OpfsStore implements Store {
     const fh = await dir.getFileHandle(name, { create: true });
     // createWritable() writes to a swap file; close() swaps it in, so the replace is atomic.
     const w = await fh.createWritable();
-    await w.write(bytes as BufferSource);
-    await w.close();
+    try {
+      await w.write(bytes as BufferSource);
+      await w.close();
+    } catch (error) {
+      // Release the writable/file lock if write or close failed.
+      try {
+        const writable = w as FileSystemWritableFileStream & { abort?: () => Promise<void> };
+        if (typeof writable.abort === 'function') await writable.abort();
+        else await w.close();
+      } catch {
+        try { await w.close(); } catch { /* best-effort cleanup */ }
+      }
+      throw error;
+    }
   }
 
   async delete(key: string) {
@@ -173,14 +185,18 @@ export class IdbStore implements Store {
     const keys = await this.run<IDBValidKey[]>('readonly', (os) => os.getAllKeys(IDBKeyRange.bound(prefix, prefix + '\uffff')));
     return keys.map(String);
   }
+  /** Release this handle without deleting data (workspace listing and tests). */
+  close(): void {
+    this.db.close();
+  }
   /** Delete the whole workspace database (tests, project delete). */
   async destroy() {
     this.db.close();
     await new Promise<void>((resolve, reject) => {
       const req = indexedDB.deleteDatabase(this.dbName);
       req.onsuccess = () => resolve();
-      req.onerror = () => reject(new VfsError('IO', 'cannot delete IndexedDB database'));
-      req.onblocked = () => resolve();
+      req.onerror = () => reject(new VfsError('IO', 'cannot delete IndexedDB database: ' + String(req.error?.message ?? req.error)));
+      req.onblocked = () => reject(new VfsError('IO', 'cannot delete IndexedDB database: blocked by another open connection'));
     });
   }
 }
@@ -195,7 +211,19 @@ export interface OpenedStore {
 
 /** Pick the best durable store this browser can really use. Never silently falls back to memory. */
 export async function openBestStore(workspaceDir: string, opts: { forceIdb?: boolean } = {}): Promise<OpenedStore> {
-  if (!opts.forceIdb && opfsWritesSupported()) return { store: await OpfsStore.open(workspaceDir), kind: 'opfs' };
+  if (!opts.forceIdb && opfsWritesSupported()) {
+    try {
+      return { store: await OpfsStore.open(workspaceDir), kind: 'opfs' };
+    } catch (opfsError) {
+      const opfsMessage = opfsError instanceof Error ? opfsError.message : String(opfsError);
+      try {
+        return { store: await IdbStore.open(workspaceDir), kind: 'idb', reason: `OPFS open failed: ${opfsMessage}` };
+      } catch (idbError) {
+        const idbMessage = idbError instanceof Error ? idbError.message : String(idbError);
+        throw new VfsError('IO', `OPFS failed (${opfsMessage}) and IndexedDB fallback failed (${idbMessage})`);
+      }
+    }
+  }
   const reason = opts.forceIdb ? 'forced' : 'this browser has no OPFS createWritable (Safari before 26)';
   return { store: await IdbStore.open(workspaceDir), kind: 'idb', reason };
 }

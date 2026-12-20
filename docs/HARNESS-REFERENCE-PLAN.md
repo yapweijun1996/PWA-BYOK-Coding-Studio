@@ -166,9 +166,10 @@ This follows the target layout already in `ARCHITECTURE.md` section 4.
 
 | Crate | Role |
 |---|---|
-| `studio-contract` | serde types for every input, effect and event. TypeScript types are generated from these, so the two sides cannot drift. The generator is to be chosen. |
-| `studio-core` | Pure logic, no `wasm-bindgen`. Exists today with grep and line diff. All engine components go here. |
-| `studio-wasm` | Thin `wasm-bindgen` facade over `studio-core`. |
+| `studio-contract` | Shared serde types for engine inputs/results (currently the compiler contract). TypeScript types are not generated yet. |
+| `studio-core` | Pure logic, no `wasm-bindgen`: session, context, retry, diff, patch, grep, search index. Built. |
+| `studio-wasm` | Thin `wasm-bindgen` facade over `studio-core`; WASM output keeps the `studio_core` filename for the host. Built. |
+| `studio-compiler` | Independent Oxc-based TypeScript/JSX compiler (E8); built and measured, not yet wired into preview bundling. |
 
 ### 6.3 Engine components
 
@@ -187,7 +188,8 @@ Notes:
 
 - "Our own engine" means our own crates and our own behaviour. It does not mean rewriting solved problems from nothing. E5 uses the `regex` crate as today, and E8 would build on an existing Rust parser crate. A third-party crate compiled into our engine is still our build and our contract.
 - pi-ai stays the provider layer. Provider calls need browser `fetch` and the in-memory key, which the engine must not hold.
-- E8 has a cheaper first step that needs no Rust: take the esbuild wasm out of the service-worker precache and cache it on first use. Do that first and measure.
+- E8 has a cheaper first step that needs no Rust: take the esbuild wasm out of the service-worker precache and cache it on first use. Do that first and measure. Status 2026-12-19: done (`vite.config.mjs` excludes it, `sw.template.js` caches it on first fetch, `scripts/m3-offline.mjs` verifies 0 precached then cached on first use). Status 2026-12-19: independent Rust prototype added in `crates/studio-compiler` using Oxc parser/transformer/codegen: TypeScript strip, automatic JSX runtime, development JSX source, path/input/syntax errors; 6 native tests pass; WASM build measured 2.4 MB raw / 863 KB gzip versus esbuild wasm 14 MB raw / 3.8 MB gzip. Vue SFC compilation, module bundling/loader integration and replacing esbuild in the preview are not done yet.
+- Status 2026-12-19: E3 (`src/patch.rs`) and E5 (`src/search.rs`) are built in `studio-core` and exposed through `studio-wasm`; `npm run test:replay` verifies both exports in Chrome, and `cargo test` covers patch conflict/path/EOL/new-delete cases and search index limits/revision/filter cases. Status 2026-12-20: E8 independent compiler crate is built and tested natively/WASM (`npm run test:compiler`), still not wired into the preview bundler.
 
 ### 6.4 Rules for every engine component
 
@@ -300,9 +302,9 @@ Each phase is one reviewable change set with its own tests. A phase starts only 
 - **Build:** a recorded session file is both the input (user messages and model replay) and the expected output; mutating scenarios also compare the resulting workspace tree. The same recording runs twice: natively through the engine with `cargo test`, and in headless Chrome through the whole app.
 - **Accept:** at least the two-file patch scenario and one compaction scenario run without a network or key, and a deliberately introduced regression turns the test red.
 - **Note:** this can start as soon as Phase A exists and then grows with each phase.
-- **Status (2026-12-19): minimal version built, native side only.** `crates/studio-core/tests/replay.rs` replays every file in `crates/studio-core/tests/recordings/` through the engine under `cargo test`, with no network and no key. Recordings: `two-file-patch` (one approved patch that rewrites two files) and `compaction` (an old read result is pruned, then everything before the newest request is compacted). Each recording holds the session log as the host writes it, the starting file tree and the expected result. A recording is checked four ways: the log validates and derives the expected history (roles, turn and compaction counts, next seq, answered tool calls); its file-tool calls applied in order give the expected tree; the session cut after every single event still repairs into a valid, closed log; the context planner gives the expected answer at listed points.
+- **Status (2026-12-19): minimal native version built; browser engine replay added.** `crates/studio-core/tests/replay.rs` replays every file in `crates/studio-core/tests/recordings/` through the engine under `cargo test`, with no network and no key. Recordings: `two-file-patch` (one approved patch that rewrites two files) and `compaction` (an old read result is pruned, then everything before the newest request is compacted). Each recording holds the session log as the host writes it, the starting file tree and the expected result. `replay-test.html` / `src/replay-test.ts` (`npm run test:replay`) repeats both in headless Chrome through the WASM engine and the real Workspace commit path, plus E3/E5 exports.
 - **Verified red:** three deliberate engine regressions each failed the replay (prune threshold raised, summary prefix changed, repair that stopped answering interrupted tool calls) and the restored engine passes.
-- **Not built yet:** the browser path, where headless Chrome replays the same file through the whole app. It needs a way to feed recorded model replies to the page in place of a model, and the host's own events must then equal the recording. The recordings were assembled by script in the shape of host logs, not exported from a live run, because the app has no export yet; they are static files and the script is not kept.
+- **Not built yet:** feeding recorded model replies through the whole app's model transport so the host writes the log; the browser replay above covers the engine and Workspace paths, not model transport. The recordings remain static files assembled in the shape of host logs; the app now has Export log for future recordings.
 
 ### Phase G (separate decisions): read-only subagent, MCP over HTTP
 - Not scheduled. Each needs its own decision record covering cost limits, CSP and the security boundary.
@@ -323,6 +325,9 @@ Phases A to F are the content of "Phase 2 BYOK agent MVP" plus the "session jour
 ## 9. Verification status of this document
 
 - DSH facts: read from its docs on 2026-12-19 by two research passes; not cross-checked against its source code. Items its docs did not state are left out, not guessed.
-- Project facts: read from the repository on the same date.
-- Nothing here has been built or measured. Every number in section 4 that comes from DSH is a default to test. No engine component in section 6 has a benchmark yet; the only existing Rust WASM measurements are the diff, grep and SHA-256 rows in `ARCHITECTURE.md` section 5.2.
-- The claim that keeping state inside the engine avoids the boundary cost is a design expectation drawn from those rows. It has not been measured.
+- Project facts: read from the repository on 2026-12-19; implementation and verification status updated 2026-12-20.
+- Phases A-F are implemented across the Cargo workspace (`studio-contract`, pure `studio-core`, thin `studio-wasm`, independent `studio-compiler`). `cargo test --workspace` passes 108 tests; browser replay (`npm run test:replay`) passes 3/3; Chrome, real Safari 27.2 and Firefox 159 pass tools 34/34, session 26/26, VFS 162/162 and replay 3/3.
+- E3 patch and E5 search index are exposed through `studio-wasm` and verified in Chrome. E8 has an independent Oxc-based compiler crate with 6 native tests and a 2.4 MB raw / 863 KB gzip WASM build loaded in Node; it is not yet wired into preview bundling, and Vue SFC/bundler replacement remains open.
+- The esbuild wasm is lazy-cached on first preview use rather than precached (`scripts/m3-offline.mjs` verifies 0 precached, cached on first use, offline reload).
+- Real-key OpenAI/Anthropic/OpenRouter runs remain blocked by absent credentials; real iPhone hardware/iOS Simulator remains unverified (WebKit iPhone 15 profile passes).
+- The claim that keeping state inside the engine avoids the boundary cost remains a design expectation unless measured; section 6 measurements now include E3/E5 native and browser verification, while E8 has only size/WASM verification.

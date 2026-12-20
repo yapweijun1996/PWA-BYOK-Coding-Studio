@@ -48,12 +48,17 @@ export async function manageContext(o: ManageOptions): Promise<ManageResult> {
   let pruned = 0;
   let compactions = 0;
   let problem: string | undefined;
+  const aborted = () => {
+    if (o.signal?.aborted) throw o.signal.reason;
+  };
   for (let round = 0; round < MAX_ROUNDS; round++) {
-    o.signal?.throwIfAborted();
+    aborted();
     const events = await o.db.loadEvents(o.sessionId);
+    aborted();
     const plan = await o.engine.sessionPlan(events, {
       window: o.limits.window, maxTokens: o.limits.maxTokens, extraTokens: o.extraTokens, force: o.reason === 'overflow' && compactions === 0,
     }, o.signal);
+    aborted();
     if (!plan.ok) throw new Error(`Context plan failed (${plan.code}): ${plan.message}`);
     if (plan.action === 'none') {
       if (plan.reason === 'NOTHING_TO_COMPACT' && o.reason === 'overflow') problem = 'The conversation is too short to compact';
@@ -79,8 +84,11 @@ export async function manageContext(o: ManageOptions): Promise<ManageResult> {
     break;
   }
   await o.recorder.flush();
+  aborted();
   const events = await o.db.loadEvents(o.sessionId);
+  aborted();
   const derived = await o.engine.sessionDerive(events);
+  aborted();
   if (!derived.ok) throw new Error(`Session cannot be derived (${derived.code}): ${derived.message}`);
   return { derived, pruned, compactions, problem };
 }
@@ -120,12 +128,18 @@ interface SummaryModels<M> {
 }
 
 /** Summarises with the session's own model and options (the key stays in the host). */
-export function modelSummarizer<M>(models: SummaryModels<M>, model: M, opts: Record<string, unknown>, maxTokens: number): Summarize {
+export function modelSummarizer<M>(
+  models: SummaryModels<M>,
+  model: M,
+  opts: Record<string, unknown>,
+  maxTokens: number,
+  onPayload?: (payload: unknown) => unknown,
+): Summarize {
   return async (span, signal) => {
     const reply = await models.completeSimple(model, {
       systemPrompt: SUMMARY_SYSTEM,
       messages: [{ role: 'user', content: renderTranscript(span), timestamp: Date.now() }],
-    }, { ...opts, signal, maxTokens: Math.min(maxTokens, 1500) });
+    }, { ...opts, signal, maxTokens: Math.min(maxTokens, 1500), ...(onPayload ? { onPayload } : {}) });
     if (reply.stopReason === 'error' || reply.stopReason === 'aborted') throw new Error(reply.errorMessage || 'The summary request failed');
     const text = reply.content.flatMap((p) => p.type === 'text' && p.text ? [p.text] : []).join('\n').trim();
     if (!text) throw new Error('The summary was empty');

@@ -24,8 +24,19 @@ self.addEventListener('fetch', (e) => {
   if (req.mode === 'navigate') {
     e.respondWith(fetch(req).catch(async () =>
       await caches.match(req, { cacheName: CACHE, ignoreSearch: true })
-      ?? await caches.match('./index.html', { cacheName: CACHE })));
+      ?? await caches.match('./agent-workspace.html', { cacheName: CACHE })));
     return;
   }
-  e.respondWith(caches.match(req).then((hit) => hit || fetch(req)));
+  e.respondWith(caches.match(req).then(async (hit) => {
+    if (hit) return hit;
+    const response = await fetch(req);
+    // The project compiler wasm is not precached; cache it on first use so later previews work offline.
+    if (response.ok && url.pathname.endsWith('.wasm')) {
+      try {
+        const cache = await caches.open(CACHE);
+        await cache.put(req, response.clone());
+      } catch {}
+    }
+    return response;
+  }));
 });

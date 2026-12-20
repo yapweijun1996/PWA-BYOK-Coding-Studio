@@ -47,6 +47,7 @@ export function buildStaticPreview(workspace: Workspace, entry: string, allowsPa
     if (!isHtmlPage(entry) || !allowsPath(entry)) throw new Error('Choose an HTML file from this workspace.');
     const revision = workspace.revision;
     const diagnostics = new Set<string>();
+    const pickSources = new Set<string>([entry]);
     const report = (text: string) => {
       if (diagnostics.size < 30) diagnostics.add(text);
       else diagnostics.add('Additional omissions are not shown.');
@@ -109,8 +110,9 @@ export function buildStaticPreview(workspace: Workspace, entry: string, allowsPa
           }
           const { compileProject } = await import('./project-compiler');
           const { runtimeSources } = await import('./preview-runtimes');
-          const compiled = await compileProject(workspace, path, allowsPath, signal, report);
+          const compiled = await compileProject(workspace, path, allowsPath, signal, report, { markSources: Boolean(scripts?.pick) });
           if (!compiled) return '';
+          for (const sourcePath of compiled.sources) pickSources.add(sourcePath);
           // Check the script budget first so a rejected bundle never marks its runtimes as emitted.
           const code = assets.addScript(compiled.code, from);
           if (code === undefined) return '';
@@ -194,6 +196,6 @@ export function buildStaticPreview(workspace: Workspace, entry: string, allowsPa
     if (!html) throw new Error('The saved file has no HTML document.');
     const markup = '<!doctype html>' + await render(html, 0);
     signal.throwIfAborted();
-    return { revision, markup, diagnostics: [...diagnostics] };
+    return { revision, markup, diagnostics: [...diagnostics], pickSources: [...pickSources] };
   }, signal);
 }

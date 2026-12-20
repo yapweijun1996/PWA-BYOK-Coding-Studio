@@ -4,10 +4,10 @@ import { Combobox } from './ui/combobox';
 import { KeyStore } from './llm/key-store';
 import { CUSTOM_LIMITS, isKnownModel, isValidModelId, loadEndpoints, loadModels, modelChoices, restoreExtraModels, routingPayload, PROVIDERS, providerSpec, realModel, type RealProviderId } from './llm/providers';
 import './register-service-worker';
-import { SessionDb } from './session/db';
+import { SessionDb, type SessionInfo } from './session/db';
 import { makeRecorder, newSession, openSession, type OpenedSession } from './session/open';
 import { PiEventLogger } from './session/pi-events';
-import type { AgentMode, TurnEndReason } from './session/types';
+import type { AgentMode, LogEvent, TurnEndReason } from './session/types';
 import { workspaceTools, type ChangePreview } from './tools/agent-adapter';
 import { ApprovalStore } from './tools/approvals';
 import { renderUnifiedDiff } from './tools/diff-view';
@@ -15,6 +15,7 @@ import { ToolDispatcher } from './tools/dispatcher';
 import { mockModel } from './tools/mock-model';
 import { SpillStore } from './tools/spill-store';
 import { estimateTokens, manageContext, modelSummarizer, type ModelLimits } from './session/context';
+import { agentPathAllowed } from './agent/path-policy';
 import { buildSystemPrompt } from './agent/prompt';
 import { interactiveTools, type PlanDecision } from './agent/agent-tools';
 import { createInteraction } from './agent/interaction';
@@ -22,8 +23,9 @@ import { latestTodos, type TodoItem } from './agent/todo';
 import { classifyFailure, type LlmFailure, type ResponseInfo } from './llm/failure';
 import { WasmTools } from './tools/worker-client';
 import { VfsError } from './vfs/errors';
-import { OpfsStore } from './vfs/store';
+import { openBestStore, type StoreKind } from './vfs/store';
 import { Workspace } from './vfs/workspace';
+import type { SelectionRequest } from './tools/workspace-preview';
 import { workspaceFiles } from './workspace-files';
 
 const MOCK_WORKSPACE_ID = 'byok-agent-demo';
@@ -66,6 +68,12 @@ const outputEmpty = document.querySelector<HTMLElement>('#output-empty')!;
 const contextInfo = document.querySelector<HTMLElement>('#context-info')!;
 const sessionInfo = document.querySelector<HTMLElement>('#session-info')!;
 const newSessionButton = document.querySelector<HTMLButtonElement>('#new-session')!;
+const historyButton = document.querySelector<HTMLButtonElement>('#open-session-history')!;
+const exportLogButton = document.querySelector<HTMLButtonElement>('#export-session-log')!;
+const sessionDialog = document.querySelector<HTMLDialogElement>('#session-dialog')!;
+const sessionHistoryList = document.querySelector<HTMLOListElement>('#session-history')!;
+const sessionHistoryNote = document.querySelector<HTMLElement>('#session-history-note')!;
+const closeSessionDialog = document.querySelector<HTMLButtonElement>('#close-session-dialog')!;
 const retryWorkspace = document.querySelector<HTMLButtonElement>('#retry-workspace')!;
 const revision = document.querySelector<HTMLElement>('#revision')!;
 const panelLinks = document.querySelectorAll<HTMLButtonElement>('.panel-links button');
@@ -121,11 +129,6 @@ function renderTodos(items: readonly TodoItem[]) {
 function selectedMode(): keyof typeof modes {
   const value = modePicker.value;
   return value === 'plan' || value === 'code' ? value : 'ask';
-}
-
-function agentPathAllowed(path: string): boolean {
-  return path.split('/').every((segment) =>
-    !/^(?:\.env(?:\.|$)|\.git$|\.ssh$|\.aws$|secrets?$|credentials?$|id_(?:rsa|ed25519)$)|\.(?:pem|key|pfx|p12)$/i.test(segment));
 }
 
 function showPanel(name: keyof typeof panelHeadings, focus = false) {
@@ -198,10 +201,10 @@ function review(preview: ChangePreview, signal?: AbortSignal): Promise<boolean> 
   });
 }
 
-async function openWorkspace(id: string): Promise<Workspace> {
+async function openWorkspace(id: string): Promise<{ workspace: Workspace; kind: StoreKind }> {
   if (!navigator.locks) throw new Error('This demo requires Web Locks for safe workspace writes.');
-  const store = await OpfsStore.open(id);
-  const workspace = await Workspace.open(store, { workspaceId: id });
+  const opened = await openBestStore(id);
+  const workspace = await Workspace.open(opened.store, { workspaceId: id });
   if (workspace.revision === 0) {
     try {
       await workspace.writeFile('src/a.js', new TextEncoder().encode('export const answer = 42;\n'), { baseRevision: 0 });
@@ -211,7 +214,7 @@ async function openWorkspace(id: string): Promise<Workspace> {
       await workspace.refresh();
     }
   }
-  return workspace;
+  return { workspace, kind: opened.kind };
 }
 
 /** The model for the selected provider: the scripted mock, or a real provider with the user's key. */
@@ -263,6 +266,7 @@ function requestError(label: string, message: string): string {
 
 function main() {
   let selectedWorkspace: Workspace | undefined;
+  let selectedWorkspaceKind: StoreKind | undefined;
   let providerBusy = true;
   let fileEditing = false;
   let sessionDb: SessionDb | undefined;
@@ -275,12 +279,16 @@ function main() {
     void navigator.locks.request(`studio-session:${id}`, { ifAvailable: true }, (lock) => {
       if (!lock) { resolve(false); return; }
       return new Promise<void>((release) => { releases.set(id, release); resolve(true); });
-    });
+    }).catch(() => resolve(false));
   });
+  const releaseSessions = () => {
+    for (const [id, release] of releases) { release(); releases.delete(id); }
+  };
   const updateControls = () => {
     const real = provider.value !== 'mock';
     const available = !providerBusy && Boolean(selectedWorkspace) && session?.status === 'open';
     newSessionButton.disabled = providerBusy || !selectedWorkspace;
+    historyButton.disabled = exportLogButton.disabled = providerBusy || session?.status !== 'open';
     const online = navigator.onLine;
     const mode = selectedMode();
     const codeNeedsCleanEditor = mode === 'code' && fileEditing;
@@ -325,9 +333,10 @@ function main() {
     if (needsKey) { note.dataset.state = 'needs-key'; note.textContent = `Add your ${spec.label} API key to send.`; }
     hint.replaceChildren(chip, note);
   };
-  const showRevision = (workspace?: Workspace) => {
+  const showRevision = (workspace?: Workspace, kind?: StoreKind) => {
     revision.dataset.state = workspace ? 'ready' : 'error';
-    revision.textContent = workspace ? `Local OPFS · Workspace revision ${workspace.revision}` : 'Local workspace unavailable';
+    const storage = kind === 'idb' ? 'Local IndexedDB' : 'Local OPFS';
+    revision.textContent = workspace ? `${storage} · Workspace revision ${workspace.revision}` : 'Local workspace unavailable';
   };
   const files = workspaceFiles({
     allowsExport: agentPathAllowed,
@@ -341,6 +350,21 @@ function main() {
       fileEditing = editing;
       updateControls();
     },
+    onSelectionRequest: (request: SelectionRequest) => {
+      if (fileEditing) {
+        setStatus('Save or cancel the draft before asking AI');
+        return;
+      }
+      const selector = `<${request.tag}${request.classes ? ` class="${request.classes}"` : ''}>`;
+      const scope = request.scope === 'all' ? 'all matching elements' : 'this element only';
+      const rule = request.rule && request.ruleMatches && request.ruleMatches > 1
+        ? ` Shared CSS rule: ${request.rule} matches ${request.ruleMatches} elements.` : '';
+      modePicker.value = 'code';
+      promptInput.value = `Edit only ${selector} in ${request.path} at line ${request.line} from saved revision ${request.revision}. Scope: ${scope}.${rule} Keep unrelated elements, focus styles and reduced motion unchanged.`;
+      updateControls();
+      showPanel('agent', true);
+      promptInput.focus();
+    },
   });
   const workspaceId = () => provider.value === 'mock' ? MOCK_WORKSPACE_ID : REAL_WORKSPACE_ID;
   const currentModelId = (spec: { defaultModel: string }) => modelBox.value.trim() || spec.defaultModel;
@@ -349,6 +373,18 @@ function main() {
   const saved = new Map<string, { key: string; model: string; providers?: string[] }>();
   let keyStore: KeyStore | undefined;
   let shown = '';
+  const secretValues = () => {
+    const values = new Set<string>();
+    const add = (value: string) => { const trimmed = value.trim(); if (trimmed) values.add(trimmed); };
+    add(keyInput.value);
+    for (const entry of saved.values()) add(entry.key);
+    return [...values].sort((a, b) => b.length - a.length);
+  };
+  const redact = (text: string) => {
+    let out = text;
+    for (const secret of secretValues()) out = out.split(secret).join('[redacted]');
+    return out;
+  };
   /** Fills the Vendor and Model lists from `ids`; `wanted` is selected when present, else the provider's default. */
   const fillModels = (spec: { defaultModel: string }, ids: readonly string[], wanted: string) => {
     // A saved name that is not in the list is a custom model the user typed earlier: keep it.
@@ -365,13 +401,20 @@ function main() {
       : '';
   };
   let routingToken = 0;
+  let modelLoadToken = 0;
   const refreshRouting = async (keep: readonly string[]) => {
+    const token = ++routingToken;
     const spec = providerSpec(provider.value);
     routingField.hidden = spec?.id !== 'openrouter';
-    if (spec?.id !== 'openrouter') return;
-    const token = ++routingToken;
+    if (spec?.id !== 'openrouter') {
+      routeBox.setOptions([]);
+      routeBox.setSelected([]);
+      routingStatus.textContent = 'Leave empty to let OpenRouter choose.';
+      return;
+    }
     const model = modelBox.value;
     routeBox.setOptions([]);
+    routeBox.setSelected([]);
     routingStatus.textContent = model ? 'Loading providers…' : 'Pick a model first.';
     if (!model) return;
     try {
@@ -383,7 +426,9 @@ function main() {
     } catch (error) {
       if (token !== routingToken) return;
       routingStatus.textContent = error instanceof Error ? error.message : 'Could not list providers.';
+      return;
     }
+    if (token !== routingToken) return;
     remember();
     updateConnection();
   };
@@ -423,15 +468,16 @@ function main() {
     outputEmpty.hidden = true;
     result.textContent = lines.join('\n');
   };
-  const loadSession = async (fresh: boolean, render = true) => {
+  const loadSession = async (fresh: boolean, render = true): Promise<boolean> => {
     session = undefined;
     sessionError = '';
     if (render) sessionInfo.textContent = 'Opening session…';
     const engine = new WasmTools();
     try {
       sessionDb ??= await SessionDb.open();
-      if (fresh) await newSession({ db: sessionDb, workspaceId: workspaceId(), now: Date.now() });
-      session = await openSession({ db: sessionDb, engine, workspaceId: workspaceId(), now: Date.now(), claim: claimSession });
+      let created: SessionInfo | undefined;
+      if (fresh) created = await newSession({ db: sessionDb, workspaceId: workspaceId(), now: Date.now() });
+      session = await openSession({ db: sessionDb, engine, workspaceId: workspaceId(), now: Date.now(), claim: claimSession, prefer: created });
       for (const [id, release] of releases) {
         if (id !== session.info.id) { release(); releases.delete(id); }
       }
@@ -447,20 +493,104 @@ function main() {
       }
     } catch (error) {
       sessionError = `Session storage unavailable: ${error instanceof Error ? error.message : String(error)}`;
+      releaseSessions();
     } finally {
       engine.dispose();
     }
     if (render) renderSession();
     else if (session?.status === 'open') sessionInfo.textContent = `Session · ${session.derived.turns.length} ${session.derived.turns.length === 1 ? 'turn' : 'turns'}`;
     else if (!session) sessionInfo.textContent = sessionError;
+    updateControls();
+    return session?.status === 'open';
   };
+  const contentText = (content: unknown): string => typeof content === 'string' ? content
+    : Array.isArray(content) ? content.flatMap((part) => part && typeof part === 'object' && (part as { type?: unknown }).type === 'text' ? [String((part as { text?: unknown }).text ?? '')] : []).join('\n')
+      : '';
+  const clipText = (value: string, limit = 500) => value.length > limit ? value.slice(0, limit) + '…' : value;
+  const describeEvent = (event: LogEvent): string => {
+    const data = event.data as Record<string, unknown>;
+    const message = data.message as Record<string, unknown> | undefined;
+    const text = message ? clipText(contentText(message.content).replace(/\s+/g, ' ').trim(), 400) : '';
+    switch (event.type) {
+      case 'session/start': return `format ${String(data.format ?? '?')} · workspace ${String(data.workspaceId ?? '?')}`;
+      case 'turn/start': return `${String(data.mode ?? '?')} · ${String(data.provider ?? '?')} · ${String(data.model ?? '?')}`;
+      case 'turn/end': return `reason: ${String(data.reason ?? '?')}`;
+      case 'system/message': return text;
+      case 'user/message': return text;
+      case 'assistant/message': return text || `[${Array.isArray(message?.content) ? message.content.length : 0} parts]`;
+      case 'assistant/attempt': return `${String(message?.stopReason ?? 'failed')}${text ? ` · ${text}` : ''}`;
+      case 'tool/call': return `${String(data.name ?? '?')}${data.toolCallId ? ` · ${String(data.toolCallId)}` : ''}`;
+      case 'tool/result': return `${String(message?.toolName ?? '?')}${message?.isError ? ' · error' : ''}${text ? ` · ${text}` : ''}`;
+      case 'approval/asked': return `${String(data.tool ?? '?')} · r${String(data.revision ?? '?')}`;
+      case 'approval/decided': return `${String(data.approvalId ?? '?')} → ${String(data.outcome ?? '?')}`;
+      case 'context/prune': return `${Array.isArray(data.seqs) ? data.seqs.length : 0} tool results pruned`;
+      case 'compaction/start': return `${String(data.reason ?? '?')} · ${String(data.firstSeq ?? '?')}..${String(data.lastSeq ?? '?')}`;
+      case 'compaction/end': return data.outcome === 'applied' ? `applied · ${clipText(String(data.summary ?? ''), 400)}` : String(data.outcome ?? 'cancelled');
+      case 'todo/write': return Array.isArray(data.items) ? `${data.items.length} items` : '';
+      case 'llm/retry': return `attempt ${String(data.attempt ?? '?')} · ${String(data.code ?? '?')} · ${String(data.delayMs ?? '?')} ms`;
+      default: return '';
+    }
+  };
+  async function showSessionHistory() {
+    if (!sessionDb || session?.status !== 'open') return;
+    sessionHistoryList.replaceChildren();
+    sessionHistoryNote.textContent = 'Loading…';
+    sessionDialog.showModal();
+    try {
+      const events = await sessionDb.loadEvents(session.info.id);
+      const shown = events.slice(-1000);
+      sessionHistoryNote.textContent = `${events.length} event${events.length === 1 ? '' : 's'} · API keys are redacted before writing${events.length > shown.length ? ` · showing the last ${shown.length}` : ''}`;
+      sessionHistoryList.replaceChildren(...shown.map((event) => {
+        const item = document.createElement('li');
+        const type = document.createElement('span');
+        type.className = 'event-type';
+        type.textContent = `#${event.seq} ${event.type}`;
+        const detail = document.createElement('span');
+        detail.className = 'event-detail';
+        const description = describeEvent(event);
+        detail.textContent = description ? ` — ${description}` : '';
+        item.append(type, detail);
+        return item;
+      }));
+    } catch (error) {
+      sessionHistoryNote.textContent = `Could not load session history: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
+  async function exportSessionLog() {
+    if (!sessionDb || session?.status !== 'open') return;
+    try {
+      const events = await sessionDb.loadEvents(session.info.id);
+      const payload = {
+        recording: 1,
+        name: `real-session-${session.info.id.slice(0, 8)}`,
+        description: 'Session exported from Coding Studio; workspaceBefore and expect must be supplied before native replay.',
+        workspaceId: session.info.workspaceId,
+        sessionId: session.info.id,
+        exportedAt: new Date().toISOString(),
+        events,
+      };
+      const json = redact(JSON.stringify(payload, null, 2));
+      const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `coding-studio-${payload.name}.json`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      sessionHistoryNote.textContent = `Exported ${events.length} events.`;
+    } catch (error) {
+      sessionHistoryNote.textContent = `Session export failed: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
+  historyButton.onclick = () => void showSessionHistory();
+  exportLogButton.onclick = () => void exportSessionLog();
+  closeSessionDialog.onclick = () => sessionDialog.close();
   newSessionButton.onclick = async () => {
     if (providerBusy || !selectedWorkspace) return;
     providerBusy = true;
     updateControls();
     try {
-      await loadSession(true);
-      setStatus('Ready');
+      const opened = await loadSession(true);
+      setStatus(opened ? 'Ready' : session?.status === 'refused' ? 'Session unavailable' : sessionError || 'Session unavailable');
     } finally {
       providerBusy = false;
       updateControls();
@@ -482,6 +612,8 @@ function main() {
     const spec = providerSpec(provider.value);
     providerBusy = true;
     remember();
+    routingToken++;
+    modelLoadToken++;
     shown = provider.value;
     const restored = saved.get(provider.value);
     keyInput.value = restored?.key ?? '';
@@ -494,7 +626,10 @@ function main() {
       fillModels(spec, modelIds, restored?.model ?? '');
       noteCustomModel();
       void refreshRouting(restored?.providers ?? []);
-      keyScope.textContent = `The key is sent only to ${spec.label}, and saved encrypted on this device so you do not retype it. ${spec.label} receives your request and tool results from the demo workspace.`;
+      const persistence = keyStore
+        ? 'and saved encrypted on this device so you do not retype it.'
+        : 'and kept only in this tab because encrypted storage is unavailable.';
+      keyScope.textContent = `The key is sent only to ${spec.label}, ${persistence} ${spec.label} receives your request and tool results from the demo workspace.`;
     }
     showSaved();
     updateConnection();
@@ -506,12 +641,17 @@ function main() {
     setStatus('Opening workspace…');
     void files.setActiveWorkspace(undefined);
     try {
-      selectedWorkspace = await openWorkspace(workspaceId());
-      await files.setActiveWorkspace(selectedWorkspace);
-      await loadSession(false);
-      setStatus('Ready');
+      const active = await openWorkspace(workspaceId());
+      selectedWorkspace = active.workspace;
+      selectedWorkspaceKind = active.kind;
+      await files.setActiveWorkspace(selectedWorkspace, selectedWorkspaceKind);
+      const opened = await loadSession(false);
+      setStatus(opened ? 'Ready' : session?.status === 'refused' ? 'Session unavailable' : sessionError || 'Session unavailable');
     } catch (error) {
       selectedWorkspace = undefined;
+      releaseSessions();
+      session = undefined;
+      sessionInfo.textContent = sessionError || 'Session unavailable';
       setStatus('Workspace unavailable');
       result.textContent = error instanceof Error ? error.message : String(error);
       outputEmpty.hidden = true;
@@ -535,14 +675,16 @@ function main() {
     const spec = providerSpec(provider.value);
     const key = keyInput.value.trim();
     if (!spec || !key) return;
+    const token = ++modelLoadToken;
     loadModelsButton.disabled = true;
     modelsStatus.textContent = 'Loading…';
     try {
       const { usable, unknown } = await loadModels(spec.id, key);
-      if (provider.value !== spec.id) return;
+      if (token !== modelLoadToken || provider.value !== spec.id || keyInput.value.trim() !== key) return;
       if (usable.length) { modelIds = usable; fillModels(spec, modelIds, modelBox.value); remember(); updateConnection(); void refreshRouting(routeBox.values); }
       modelsStatus.textContent = `${usable.length} models for this key${unknown ? ` · ${unknown} more cannot be used here` : ''}. Choose a vendor and model above.`;
     } catch (error) {
+      if (token !== modelLoadToken || provider.value !== spec.id || keyInput.value.trim() !== key) return;
       modelsStatus.textContent = error instanceof Error ? error.message : 'Could not load models.';
     } finally {
       updateControls();
@@ -555,7 +697,7 @@ function main() {
     keyInput.value = '';
     modelsStatus.textContent = 'Saved keys removed from this device.';
     showSaved();
-    updateControls();
+    updateConnection();
   };
   restoreExtraModels();
   KeyStore.open()
@@ -605,7 +747,7 @@ function main() {
       keyInput.focus();
       return;
     }
-    if ([...saved.values()].some((entry) => entry.key.trim() && request.includes(entry.key.trim()))) {
+    if (secretValues().some((secret) => request.includes(secret))) {
       setStatus('Remove the API key from your request');
       promptInput.focus();
       return;
@@ -635,9 +777,10 @@ function main() {
     let changeApplied = false;
     let keepDraft = false;
     let firstMessage = 0;
+    let stopped = false;
     const renderResponse = (text: string) => {
       const follow = output.scrollHeight - output.scrollTop - output.clientHeight < 24;
-      result.textContent = key ? text.replaceAll(key, '[redacted]') : text;
+      result.textContent = redact(text);
       if (follow) output.scrollTop = output.scrollHeight;
     };
     try {
@@ -645,16 +788,15 @@ function main() {
       const { models, model, opts } = selectedModel(provider.value, key, modelBox.value);
       // Companies the user restricted an OpenRouter request to; empty means OpenRouter chooses.
       const onlyProviders = spec?.id === 'openrouter' ? routeBox.values : [];
-      const recorder = makeRecorder(opened, sessionDb, () => key ? [key] : []);
+      const recorder = makeRecorder(opened, sessionDb, () => secretValues());
       logger = new PiEventLogger(recorder, { mode: mode as AgentMode, provider: provider.value, model: model.id });
       const log = logger;
       const limits = limitsOf(model);
       const policy = retryPolicy(!spec);
       let lastResponse: ResponseInfo | undefined;
       let timedOut = false;
-      const summarize = modelSummarizer(models, model, opts, limits.maxTokens);
+      const summarize = modelSummarizer(models, model, opts, limits.maxTokens, (payload) => routingPayload(payload, onlyProviders));
       const runAbort = new AbortController();
-      let stopped = false;
       let current: Agent | undefined;
       stop.onclick = () => {
         stopped = true;
@@ -672,6 +814,13 @@ function main() {
         });
         history = managed.derived;
         if (managed.compactions > 0) setStatus('Running…');
+      }
+      if (stopped) {
+        turnReason = 'aborted';
+        keepDraft = true;
+        setStatus('Stopped');
+        renderResponse('Stopped');
+        return;
       }
       const agent = new Agent({
         initialState: {
@@ -753,7 +902,7 @@ function main() {
         ? [{ role: 'system' as const, content: `Mode changed. ${modes[mode].instruction}`, timestamp: Date.now() }, userMessage]
         : [userMessage]);
       await workspace.refresh();
-      await files.setActiveWorkspace(workspace);
+      await files.setActiveWorkspace(workspace, selectedWorkspaceKind);
       // Failures: one mapper turns the last answer into a code; the engine decides whether and when to retry.
       const notes: string[] = [];
       let failure: LlmFailure | undefined;
@@ -811,7 +960,7 @@ function main() {
         setStatus('Running…');
         await agent.continue();
       }
-      const providerError = failure && failure.code !== 'ABORTED'
+      const providerError = !stopped && failure && failure.code !== 'ABORTED'
         ? (spec && agent.state.errorMessage ? requestError(spec.label, agent.state.errorMessage) : (agent.state.errorMessage ?? failure.message))
         : undefined;
       const lines = responseLines(agent.state.messages.slice(firstMessage));
@@ -828,10 +977,17 @@ function main() {
         setStatus(issue ?? 'Run finished');
       }
     } catch (error) {
-      setStatus(changeApplied ? 'Changes applied. Refresh files to reload.' : 'Run failed');
-      keepDraft = !changeApplied;
-      const message = error instanceof Error ? error.message : String(error);
-      renderResponse(message);
+      if (stopped) {
+        turnReason = 'aborted';
+        keepDraft = !changeApplied;
+        setStatus(changeApplied ? 'Changes applied. Stopped' : 'Stopped');
+        renderResponse('Stopped');
+      } else {
+        setStatus(changeApplied ? 'Changes applied. Refresh files to reload.' : 'Run failed');
+        keepDraft = !changeApplied;
+        const message = error instanceof Error ? error.message : String(error);
+        renderResponse(message);
+      }
     } finally {
       clearTimeout(idleTimer);
       worker.dispose();

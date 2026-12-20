@@ -1,0 +1,15 @@
+[package]
+name = "studio-contract"
+version = "0.1.0"
+edition = "2021"
+description = "Shared serde contract types between engine components and hosts"
+license = "MIT"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

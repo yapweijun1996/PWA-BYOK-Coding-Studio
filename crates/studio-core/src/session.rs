@@ -58,6 +58,8 @@ pub(crate) struct Scan {
     /// Range of an open compaction/start (first seq, last seq).
     open_compaction: Option<(u64, u64)>,
     compactions: u64,
+    /// Seq of the last context/prune that actually replaced tool output; older usage anchors are stale.
+    pub(crate) last_prune_seq: Option<u64>,
     turns: Vec<Map<String, Value>>,
     orphans: Vec<Orphan>,
     pending: Vec<Asked>,
@@ -114,6 +116,7 @@ pub(crate) fn scan(events_json: &str) -> Res<Scan> {
         msg_seqs: Vec::new(),
         open_compaction: None,
         compactions: 0,
+        last_prune_seq: None,
         turns: Vec::new(),
         orphans: Vec::new(),
         pending: Vec::new(),
@@ -283,10 +286,18 @@ pub(crate) fn scan(events_json: &str) -> Res<Scan> {
                         _ => return fail("BAD_EVENT", Some(seq), "context/prune: seqs must be earlier event numbers"),
                     };
                 }
+                let mut pruned = false;
                 for (i, m) in s.messages.iter_mut().enumerate() {
                     if m.get("role").and_then(Value::as_str) == Some("toolResult") && targets.contains(&s.msg_seqs[i]) {
-                        m["content"] = json!([{"type": "text", "text": PRUNED_TEXT}]);
+                        let placeholder = json!([{"type": "text", "text": PRUNED_TEXT}]);
+                        if m.get("content") != Some(&placeholder) {
+                            m["content"] = placeholder;
+                            pruned = true;
+                        }
                     }
+                }
+                if pruned {
+                    s.last_prune_seq = Some(seq);
                 }
             }
             "compaction/start" => {
@@ -306,18 +317,35 @@ pub(crate) fn scan(events_json: &str) -> Res<Scan> {
                 let (first, last) = s.open_compaction.take().unwrap_or((0, 0));
                 if outcome == "applied" {
                     let summary = require_str(data, "summary", ty, seq)?;
-                    let at = s.msg_seqs.iter().position(|q| *q >= first && *q <= last);
-                    let Some(at) = at else {
+                    let in_range: Vec<bool> = s.msg_seqs.iter().map(|q| *q >= first && *q <= last).collect();
+                    let Some(start_at) = in_range.iter().position(|hit| *hit) else {
                         return fail("BAD_EVENT", Some(seq), "compaction/end: the range holds no messages");
                     };
+                    // System messages (such as mode-change notes) stay in history in their original order.
+                    let removed: Vec<bool> = s.messages.iter().enumerate()
+                        .map(|(i, m)| in_range[i] && m.get("role").and_then(Value::as_str) != Some("system"))
+                        .collect();
+                    let first_removed = removed.iter().position(|hit| *hit);
+                    let insert_at = first_removed.unwrap_or(start_at);
+                    // Tag the summary with the first replaced seq so msg_seqs remains monotonic across compactions.
+                    let summary_seq = first_removed.map_or(s.msg_seqs[start_at], |i| s.msg_seqs[i]);
                     let time = obj.get("time").cloned().unwrap_or(json!(0));
-                    let keep: Vec<bool> = s.msg_seqs.iter().map(|q| !(*q >= first && *q <= last)).collect();
-                    let mut k = keep.iter();
-                    s.messages.retain(|_| *k.next().unwrap_or(&true));
-                    let mut k = keep.iter();
-                    s.msg_seqs.retain(|_| *k.next().unwrap_or(&true));
-                    s.messages.insert(at, json!({"role": "user", "content": format!("{SUMMARY_PREFIX}{summary}"), "timestamp": time}));
-                    s.msg_seqs.insert(at, seq);
+                    let summary_msg = json!({"role": "user", "content": format!("{SUMMARY_PREFIX}{summary}"), "timestamp": time});
+                    let mut messages = Vec::with_capacity(s.messages.len() + 1);
+                    let mut seqs = Vec::with_capacity(s.msg_seqs.len() + 1);
+                    for (i, m) in s.messages.into_iter().enumerate() {
+                        if i == insert_at {
+                            messages.push(summary_msg.clone());
+                            seqs.push(summary_seq);
+                        }
+                        if removed[i] {
+                            continue;
+                        }
+                        messages.push(m);
+                        seqs.push(s.msg_seqs[i]);
+                    }
+                    s.messages = messages;
+                    s.msg_seqs = seqs;
                     s.compactions += 1;
                 }
             }

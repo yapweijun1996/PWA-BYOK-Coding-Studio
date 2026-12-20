@@ -2,6 +2,7 @@
   "compilerOptions": {
     "target": "ES2022",
     "module": "ESNext",
+    "jsx": "react-jsx",
     "moduleResolution": "bundler",
     "lib": ["ES2022", "DOM", "DOM.Iterable", "DOM.AsyncIterable", "WebWorker"],
     "strict": true,
@@ -12,5 +13,5 @@
     "noUncheckedIndexedAccess": true,
     "types": []
   },
-  "include": ["src/vfs/**/*.ts", "src/tools/**/*.ts", "src/agent-workspace.ts", "src/workspace-files.ts", "src/vfs-test.ts", "src/multitab.ts"]
+  "include": ["src/**/*.ts", "src/**/*.tsx"]
 }

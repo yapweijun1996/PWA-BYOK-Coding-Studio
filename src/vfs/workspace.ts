@@ -48,6 +48,8 @@ interface CommitOptions {
   baseRevision?: number;
   signal?: AbortSignal;
   trackUndo?: boolean;
+  /** Paths that should survive; any other existing file is deleted first (used by replace imports). */
+  pruneTo?: ReadonlySet<string>;
 }
 export interface DirEntry {
   name: string;
@@ -61,6 +63,36 @@ const blobKey = (hash: string) => `blob/${hash.slice(0, 2)}/${hash}`;
 const copyFiles = (files?: Record<string, FileEntry>): Record<string, FileEntry> =>
   Object.assign(Object.create(null) as Record<string, FileEntry>, files);
 const snapKey = (rev: number) => `snap/${String(rev).padStart(10, '0')}`;
+const MANIFEST_PATH = '.byok-manifest.json';
+const manifestPathKey = collisionKey(MANIFEST_PATH);
+
+function parseFileMap(value: unknown, where: string): Record<string, FileEntry> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error(`${where} is not an object`);
+  const files = copyFiles();
+  for (const [path, raw] of Object.entries(value)) {
+    let canonical: string;
+    try { canonical = normalizePath(path); } catch { throw new Error(`${where} contains an invalid path`); }
+    if (canonical !== path) throw new Error(`${where} contains a non-canonical path`);
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error(`${where} has an invalid entry for ${path}`);
+    const { hash, size, mtime } = raw as Record<string, unknown>;
+    if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)
+      || typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0
+      || typeof mtime !== 'number' || !Number.isFinite(mtime)) {
+      throw new Error(`${where} has an invalid entry for ${path}`);
+    }
+    files[path] = { hash, size, mtime };
+  }
+  return files;
+}
+
+function parseSnapshot(value: unknown, where: string): SnapshotRecord {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error(`${where} is not an object`);
+  const { revision, label, createdAt, files } = value as Record<string, unknown>;
+  if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) throw new Error(`${where} has an invalid revision`);
+  if (typeof label !== 'string') throw new Error(`${where} has an invalid label`);
+  if (typeof createdAt !== 'number' || !Number.isFinite(createdAt)) throw new Error(`${where} has an invalid timestamp`);
+  return { revision, label, createdAt, files: parseFileMap(files, `${where} files`) };
+}
 
 /**
  * A workspace is a manifest (path -> content hash) over a content-addressed blob store (PRD FS-01, FS-03).
@@ -71,7 +103,6 @@ const snapKey = (rev: number) => `snap/${String(rev).padStart(10, '0')}`;
  */
 export class Workspace {
   private manifest: Manifest;
-  private blobs: Set<string>;
   private chain: Promise<unknown> = Promise.resolve();
   /** Hashes referenced by the manifest whose blob is missing from storage, found while opening. */
   readonly missingBlobs: string[] = [];
@@ -83,11 +114,9 @@ export class Workspace {
     readonly id: string,
     private readonly limits: Limits,
     manifest: Manifest,
-    blobs: Set<string>,
     recovered: number,
   ) {
     this.manifest = manifest;
-    this.blobs = blobs;
     this.recoveredOrphans = recovered;
   }
 
@@ -112,7 +141,7 @@ export class Workspace {
           removed++;
         }
       }
-      const ws = new Workspace(store, opts.workspaceId, limits, manifest, blobs, removed);
+      const ws = new Workspace(store, opts.workspaceId, limits, manifest, removed);
       ws.missingBlobs.push(...missing);
       return ws;
     };
@@ -124,15 +153,30 @@ export class Workspace {
     const raw = await store.get('manifest');
     if (!raw) return null;
     try {
-      const m = JSON.parse(dec.decode(raw)) as Manifest;
-      if (m.schema !== 1 || typeof m.revision !== 'number' || !m.files || typeof m.files !== 'object' || Array.isArray(m.files)) throw new Error('bad shape');
-      m.files = copyFiles(m.files);
-      if (m.undo !== undefined) {
-        if (!m.undo || !Number.isSafeInteger(m.undo.revision) || m.undo.revision < 0 || m.undo.revision >= m.revision
-          || !m.undo.files || typeof m.undo.files !== 'object' || Array.isArray(m.undo.files)) throw new Error('bad undo record');
-        m.undo.files = copyFiles(m.undo.files);
+      const parsed = JSON.parse(dec.decode(raw)) as unknown;
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('bad shape');
+      const record = parsed as Record<string, unknown>;
+      if (record.schema !== 1 || typeof record.workspaceId !== 'string'
+        || typeof record.revision !== 'number' || !Number.isSafeInteger(record.revision) || record.revision < 0) {
+        throw new Error('bad shape');
       }
-      return m;
+      const manifest: Manifest = {
+        schema: 1,
+        workspaceId: record.workspaceId,
+        revision: record.revision,
+        files: parseFileMap(record.files, 'manifest files'),
+      };
+      if (record.undo !== undefined) {
+        const undo = record.undo;
+        if (typeof undo !== 'object' || undo === null || Array.isArray(undo)) throw new Error('bad undo record');
+        const undoRecord = undo as Record<string, unknown>;
+        if (typeof undoRecord.revision !== 'number' || !Number.isSafeInteger(undoRecord.revision)
+          || undoRecord.revision < 0 || undoRecord.revision >= manifest.revision) {
+          throw new Error('bad undo record');
+        }
+        manifest.undo = { revision: undoRecord.revision, files: parseFileMap(undoRecord.files, 'manifest undo files') };
+      }
+      return manifest;
     } catch (e) {
       // Never overwrite a manifest we cannot parse: that would destroy the user's project.
       throw new VfsError('IO', `manifest is corrupt: ${(e as Error).message}`);
@@ -143,7 +187,12 @@ export class Workspace {
     const out: SnapshotRecord[] = [];
     for (const k of (await store.list('snap/')).sort()) {
       const raw = await store.get(k);
-      if (raw) out.push(JSON.parse(dec.decode(raw)) as SnapshotRecord);
+      if (!raw) continue;
+      try {
+        out.push(parseSnapshot(JSON.parse(dec.decode(raw)), `snapshot ${k}`));
+      } catch (e) {
+        throw new VfsError('IO', `snapshot ${k} is corrupt: ${(e as Error).message}`);
+      }
     }
     return out;
   }
@@ -168,7 +217,8 @@ export class Workspace {
   /** Re-read the manifest (another tab may have committed). Reads use the last loaded manifest until refreshed. */
   async refresh(): Promise<void> {
     const m = await Workspace.loadManifest(this.store);
-    if (m) this.manifest = m;
+    // Never move the in-memory manifest backwards if a slower read returns an older revision.
+    if (m && m.revision >= this.manifest.revision) this.manifest = m;
   }
 
   private exclusive<T>(fn: () => Promise<T>): Promise<T> {
@@ -228,12 +278,13 @@ export class Workspace {
 
   async readBytes(path: string): Promise<{ bytes: Uint8Array; hash: string; revision: number }> {
     const p = normalizePath(path);
+    const revision = this.manifest.revision;
     const entry = this.manifest.files[p];
     if (!entry) throw new VfsError('NOT_FOUND', `no such file: ${p}`);
     const bytes = await this.store.get(blobKey(entry.hash));
     if (!bytes) throw new VfsError('IO', `blob missing for ${p}`);
     if ((await sha256Hex(bytes)) !== entry.hash) throw new VfsError('IO', `content hash mismatch for ${p} (storage corrupt)`);
-    return { bytes, hash: entry.hash, revision: this.manifest.revision };
+    return { bytes, hash: entry.hash, revision };
   }
 
   async readText(path: string): Promise<{ text: string; hash: string; revision: number }> {
@@ -270,9 +321,19 @@ export class Workspace {
         changes.set(path, { path, before: prev ? prev.before : before, after });
       };
 
+      if (opts.pruneTo) {
+        for (const p of Object.keys(files)) {
+          if (opts.pruneTo.has(p)) continue;
+          const cur = files[p]!;
+          note(p, cur.hash, null);
+          delete files[p];
+        }
+      }
+
       for (const op of ops) {
         if (op.type === 'put') {
           const p = normalizePath(op.path);
+          if (collisionKey(p) === manifestPathKey) throw new VfsError('INVALID_PATH', `${p} is reserved for the ZIP manifest`);
           this.checkTreeShape(files, p);
           if (op.expectHash !== undefined) {
             const cur = files[p]?.hash ?? null;
@@ -284,7 +345,8 @@ export class Workspace {
           const hash = await sha256Hex(op.bytes);
           note(p, files[p]?.hash ?? null, hash);
           files[p] = { hash, size: op.bytes.byteLength, mtime: now };
-          if (!this.blobs.has(blobKey(hash))) newBlobs.set(hash, op.bytes);
+          // Always stage candidate bytes: another tab, reopen or gc may have removed an unreferenced blob.
+          newBlobs.set(hash, op.bytes);
         } else if (op.type === 'delete') {
           const p = normalizePath(op.path);
           const cur = files[p];
@@ -295,6 +357,7 @@ export class Workspace {
         } else {
           const from = normalizePath(op.from);
           const to = normalizePath(op.to);
+          if (collisionKey(to) === manifestPathKey) throw new VfsError('INVALID_PATH', `${to} is reserved for the ZIP manifest`);
           const src = files[from];
           if (!src) throw new VfsError('NOT_FOUND', `no such file: ${from}`);
           if (files[to]) throw new VfsError('CONFLICT', `destination exists: ${to}`);
@@ -312,10 +375,7 @@ export class Workspace {
       if (total > this.limits.maxWorkspaceBytes) throw new VfsError('LIMIT_EXCEEDED', `workspace would exceed ${this.limits.maxWorkspaceBytes} bytes`);
 
       // Step 1: blobs. Immutable and content-addressed, so a crash here only leaves unreferenced blobs.
-      for (const [hash, bytes] of newBlobs) {
-        await this.store.put(blobKey(hash), bytes);
-        this.blobs.add(blobKey(hash));
-      }
+      for (const [hash, bytes] of newBlobs) await this.store.put(blobKey(hash), bytes);
       // Step 2: the commit point. Atomic replace of the manifest.
       opts.signal?.throwIfAborted();
       return this.publish(files, [...changes.values()].filter((c) => c.before !== c.after), opts.trackUndo);
@@ -370,7 +430,15 @@ export class Workspace {
       this.checkRevision(opts.baseRevision);
       const raw = await this.store.get(snapKey(snapshotRevision));
       if (!raw) throw new VfsError('NOT_FOUND', `no snapshot at revision ${snapshotRevision}`);
-      const snap = JSON.parse(dec.decode(raw)) as SnapshotRecord;
+      let snap: SnapshotRecord;
+      try {
+        snap = parseSnapshot(JSON.parse(dec.decode(raw)), `snapshot ${snapshotRevision}`);
+      } catch (e) {
+        throw new VfsError('IO', `snapshot ${snapshotRevision} is corrupt: ${(e as Error).message}`);
+      }
+      if (snap.revision !== snapshotRevision) {
+        throw new VfsError('IO', `snapshot ${snapshotRevision} is corrupt: revision mismatch`);
+      }
       return this.restoreFiles(snap.files, opts.trackUndo);
     });
   }
@@ -411,11 +479,12 @@ export class Workspace {
     return this.exclusive(async () => {
       await this.refresh();
       const referenced = await Workspace.referencedKeys(this.store, this.manifest);
+      // List storage under the lock instead of trusting an in-memory cache, which other handles can invalidate.
+      const blobs = await this.store.list('blob/');
       let removed = 0;
-      for (const k of [...this.blobs]) {
+      for (const k of blobs) {
         if (!referenced.has(k)) {
           await this.store.delete(k);
-          this.blobs.delete(k);
           removed++;
         }
       }
@@ -434,11 +503,16 @@ export async function storageEstimate(): Promise<{ usage?: number; quota?: numbe
   return out;
 }
 
-/** Ask the browser not to evict this origin's storage. Not a guarantee; iOS behaviour is unconfirmed, so report the result honestly. */
+/** Ask the browser not to evict this origin's storage. Not a guarantee; iOS behaviour is unconfirmed, so report the result honestly.
+ * Some Firefox versions leave persist() pending while a permission prompt is unanswered, so the check is bounded. */
 export async function requestPersistence(): Promise<'granted' | 'denied' | 'unsupported'> {
   if (typeof navigator === 'undefined' || !navigator.storage?.persist) return 'unsupported';
-  if (navigator.storage.persisted && (await navigator.storage.persisted())) return 'granted';
-  return (await navigator.storage.persist()) ? 'granted' : 'denied';
+  const bounded = (promise: Promise<boolean>, ms = 1500): Promise<boolean> => new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms);
+    promise.then((value) => { clearTimeout(timer); resolve(value); }, () => { clearTimeout(timer); resolve(false); });
+  });
+  if (navigator.storage.persisted && (await bounded(navigator.storage.persisted()))) return 'granted';
+  return (await bounded(navigator.storage.persist())) ? 'granted' : 'denied';
 }
 
 export type QuotaLevel = 'ok' | 'warn' | 'critical' | 'unknown';

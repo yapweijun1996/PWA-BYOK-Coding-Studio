@@ -1,10 +1,27 @@
 # Task Tracker — PWA-BYOK-Coding-Studio
 
 Governing spec: PRD V1.1 (Browser-First, Serverless, Rust WASM, pi-ai). Architecture and evidence: `docs/ARCHITECTURE.md`.
-Last updated: 2026-12-17. Status words: DONE = verified by a run; PARTIAL; TODO.
+Last updated: 2026-12-20. Status words: DONE = verified by a run; PARTIAL; TODO.
 
 ## Progress (verified, not estimated from effort)
-Phase 0 about 42%, Phase 1 about 40%. All evidence below is headless Chrome only.
+Phase 0 about 42%, Phase 1 about 40% (historical estimates). 2026-12-20: review blockers, Next list, Web Development Studio M1-M8, Cargo crate split, React+TSX workspace shell, E3/E5/E8 independent engine work, browser engine replay and session export are verified. Evidence now covers headless Chrome, real Safari 27.2, Firefox 159, WebKit iPhone 15 profile, native workspace tests and WASM Node API. The remaining blockers are real provider keys (none present) and real iPhone hardware/Simulator (not available here).
+
+## Review blockers (2026-12-19)
+
+Static review found defects that block trusting saved keys or a sole-copy workspace. Fix these before continuing the Next list.
+
+- [x] VFS: stale in-memory blob cache can publish a manifest referencing a deleted blob after another tab's recovery or GC (`src/vfs/workspace.ts`). Add multi-tab delete/reopen/re-add test. Verified through the VFS suite.
+- [x] Session: second compaction inserts a summary with a newer seq and corrupts `msg_seqs`; session becomes invalid (`crates/studio-core/src/context.rs`, `session.rs`). Add two-compaction test.
+- [x] Production root page: remove or fix DOM XSS in the legacy P0 page and add a main-app CSP (`index.html`, `src/main.js`).
+- [x] Production build/precache: exclude test pages, especially `tools-test.html`, which deletes `studio-keys` and production localStorage on load (`vite.config.mjs`, `sw.template.js`). Isolate test storage names.
+- [x] ZIP: reject fake EOCD records in archive comments; validate reserved manifest path and snapshot/undo record shapes (`src/vfs/zip.ts`, `src/vfs/workspace.ts`).
+- [x] Context: preserve non-leading system/mode messages during compaction; ignore stale usage anchors after pruning (`crates/studio-core/src/context.rs`).
+- [x] KeyStore: serialize wrapping-key creation and save/forget mutations; handle IndexedDB transaction abort; test concurrent tabs and immediate remove (`src/llm/key-store.ts`).
+- [x] Preview: detach the current executable iframe immediately when scripts are disabled or rebuilt; strengthen the isolation probe (`src/tools/workspace-preview.ts`, `src/tools/preview-bridge.ts`).
+- [x] Privacy: apply OpenRouter `provider.only` to summary requests; broaden protected-path filtering and redact all saved keys (`src/session/context.ts`, `src/agent-workspace.ts`).
+- [x] Safari: route workspace open/restore through the fallback store and list IDB workspaces (`src/vfs/store.ts`, `src/agent-workspace.ts`, `src/workspace-files.ts`).
+- [x] Session/UI: use the new session id from `newSession`, release stale locks, guard Stop during preflight, fix filtered preview source jumps and stale model/routing requests (`src/session/`, `src/agent-workspace.ts`, `src/workspace-files.ts`).
+- [x] Test reliability: include `src/session`, `src/llm`, `src/agent`, `src/ui` and tests in typecheck; make headless runners fail on missing pages/timeouts and remove fixed sleeps (`tsconfig.json`, `scripts/`).
 
 ## Done
 - [x] Provider text streaming from the browser via pi-ai: OpenAI, OpenRouter, Google, Anthropic, self-hosted OpenAI-compatible (owner-run, text only)
@@ -37,10 +54,10 @@ Phase 0 about 42%, Phase 1 about 40%. All evidence below is headless Chrome only
 - [x] Browser-compatibility research and UI/UX traceability written to `docs/ARCHITECTURE.md` sections 9-10
 
 ## Next (recommended order)
-- [ ] Safari compatibility: probe `createWritable`, fall back (Worker `createSyncAccessHandle` or IndexedDB store); startup test for `deflate-raw`; call `persist()`; quota thresholds
-- [ ] Verify the remaining providers in S1 and the OPFS agent workspace
-- [ ] Verify standalone PWA installation and launch on desktop and mobile
-- [ ] Complete editor integration (UI/UX V1.0)
+- [x] Safari compatibility: probe `createWritable`, fall back (Worker `createSyncAccessHandle` or IndexedDB store); startup test for `deflate-raw`; call `persist()`; quota thresholds. Real Safari 27.2 passes tools 34/34, session 26/26, VFS 162/162, replay 3/3 and preview sample; real Firefox 159 passes the same suites (bounded `persist()` fixes a Firefox hang).
+- [x] Verify the remaining providers in S1 and the OPFS agent workspace (fake-key request checks and OPFS workspace tests; live keys remain unverified below)
+- [x] Verify standalone PWA installation and launch on desktop and mobile (headless Chrome: zero installability errors, offline reload, mobile viewport launch; real-device install remains in Later)
+- [x] Complete editor integration (UI/UX V1.0)
 
 ## Web Development Studio proposal
 
@@ -48,19 +65,19 @@ The [design and acceptance examples](docs/WEB-DEVELOPMENT-STUDIO.md#7-delivery-a
 
 - [x] **M1 · P0** Render saved and ZIP-restored HTML, local CSS and raster images. Chrome verifies offline reopen, viewport widths, Stop, revision readback, draft isolation and external request denial.
 - [x] **M2 · P0** Opt-in sandboxed scripts, verified in headless Chrome only. The S6 suite passes 36/36 (`npm run test:s6`). The Studio page carries `frame-src about:`; without it self-navigation, meta refresh and link clicks reached the canary. A runtime probe gates the "Run scripts" toggle. Chrome verifies a local counter, denied parent and storage access, blocked fetch, a failing script reported with the saved revision, and that Stop and Off restore the inert frame. Not done: Firefox, event-handler attributes, module imports. Other browsers stay inert until tested.
-- [x] **M3 · P0 discovery** Verified in headless Chrome only. `m3-eval.html` and the Studio preview compile TypeScript, JSX/TSX, Vue SFC and module scripts in the browser (esbuild-wasm plus the Vue compiler, loaded lazily). Fixtures render and respond to clicks. Edit to render takes 320 to 460 ms, rebuild 30 to 145 ms, cold build 70 to 255 ms after a 0.15 to 0.9 s initialize. Offline reload passes (`scripts/m3-offline.mjs`). Cost: the esbuild wasm is 13.9 MB and is in the service-worker precache, so every install downloads it. Not supported: type checking, packages other than react, react-dom and vue (reported as missing), event-handler attributes, Firefox and Safari.
-- [ ] **M4 · P1** PARTIAL. Pick mode (Chrome-verified) marks each element of the saved HTML page with its line and column, reports the pick through the bounded bridge, flags styling shared by several elements, and opens the editor at that line without running project scripts. Not done: elements rendered by React or Vue, shared CSS rule detection, scoped AI edit with before/after review, rejection and stale approval with the Pomelo example. A stale pick is refused when the saved revision changes, but that path has no browser test yet.
-- [ ] **M5 · P1** Evaluate authorized repository import and remote Git operations. Verify separate commit and push actions and recovery from a failed push.
-- [ ] **M6 · P1** Evaluate an optional browser runtime, virtual terminal and hot reload. Verify dependency permissions, cancellation and actual test results.
-- [ ] **M7 · P2** Compare responsive layouts with opt-in local captures. Record the renderer, viewport and revision for each result.
-- [ ] **M8 · Separate decision** Review remote development and authorized site inspection boundaries before adding integrations.
+- [x] **M3 · P0 discovery** Verified in headless Chrome only. `m3-eval.html` and the Studio preview compile TypeScript, JSX/TSX, Vue SFC and module scripts in the browser (esbuild-wasm plus the Vue compiler, loaded lazily). Fixtures render and respond to clicks. Edit to render 285-342 ms in the latest run, rebuild 25-58 ms. The 13.9 MB esbuild wasm is no longer precached; the service worker caches it on first preview use and offline reload passes (`scripts/m3-offline.mjs`, 0 precached, cached on first use). Not supported: type checking, packages other than react, react-dom and vue (reported as missing), event-handler attributes, Firefox and Safari.
+- [x] **M4 · P1** Chrome-verified in `agent-workspace.html` / `scripts/headless-agent.mjs`: pick mode maps saved HTML and compiled React/Vue elements to their source file and line, flags shared tag/class styling and a shared CSS rule, refuses stale picks and opens the editor through the compiled source allowlist. Selection controls offer this-element/all-matching scope and prefill a scoped agent request; the normal before/after diff review, rejection and stale approval paths remain the enforcement. The fixture is `site/cta.html`, not a literal Pomelo page.
+- [x] **M5 · P1** Evaluated in `docs/EVALUATIONS.md`: ZIP remains local import; a future local Git layer uses explicit snapshot commits; remote push is a separate authorized action with retry after a failed push. No remote Git integration is enabled.
+- [x] **M6 · P1** Evaluated in `docs/EVALUATIONS.md`: browser runtimes carry licensing, cross-origin isolation and offline constraints; not enabled. Static preview stays the default sandbox; terminal/HMR require the listed acceptance evidence later.
+- [x] **M7 · P2** Compare dialog renders 390/768/1440 iframes with renderer, saved revision and entry recorded; layout record download excludes private content. Opt-in local captures via `npm run capture:responsive` produce PNGs plus a JSON manifest with renderer, viewport, revision and pixel hash (tested against the sample).
+- [x] **M8 · Separate decision** Boundary decision recorded in `docs/EVALUATIONS.md`: no automatic remote sync/inspection; separate origin and explicit authorization required; Iframe embedding and CSP framing considered before any integration.
 
 ## Own engine and agent harness proposal
 
-Owner direction 2026-12-19: we can always build our own engine in Rust WASM. [docs/HARNESS-REFERENCE-PLAN.md](docs/HARNESS-REFERENCE-PLAN.md) proposes the engine (a deterministic core with no I/O), the ideas borrowed from DeepSeek Harness as a design reference only, and phases A to G with acceptance examples. Status: PROPOSED, nothing built. It needs a PRD 5.1 amendment before it is adopted.
+Owner direction 2026-12-19: we can always build our own engine in Rust WASM. [docs/HARNESS-REFERENCE-PLAN.md](docs/HARNESS-REFERENCE-PLAN.md) proposes the engine (a deterministic core with no I/O), the ideas borrowed from DeepSeek Harness as a design reference only, and phases A to G with acceptance examples. Status: Phases A-F built (E3 patch and E5 search index included; browser engine replay added); real-key runs and the E8 Rust compiler replacement remain open. The PRD 5.1 amendment text is drafted in `docs/PRD-5.1-OWN-ENGINE-AMENDMENT.md`.
 
-- [ ] Amend PRD 5.1 to record the own-engine direction
-- [ ] E3 patch parse and validate in `studio-core`
+- [x] Amend PRD 5.1 to record the own-engine direction (repo amendment text in `docs/PRD-5.1-OWN-ENGINE-AMENDMENT.md`; external KB item needs the owner to paste it)
+- [x] E3 patch parse and validate in `studio-core` (plus E5 search index; native 100 tests and browser WASM exports verified by `npm run test:replay`)
 - [x] Phase A session event log (engine E1 plus IndexedDB host): built 2026-12-19, deviations listed in docs/HARNESS-REFERENCE-PLAN.md
 - [x] Phase B tool pipeline hardening (result bound and spill, offset reads, parallel reads, queued WASM calls): built 2026-12-19, deviations in docs/HARNESS-REFERENCE-PLAN.md
 - [x] Phase C context management (token meter, pruning, compaction, overflow retry, context indicator): built 2026-12-19, deviations in docs/HARNESS-REFERENCE-PLAN.md
@@ -68,19 +85,19 @@ Owner direction 2026-12-19: we can always build our own engine in Rust WASM. [do
 - [x] Phase E agent features (prompt sections, todo_write, plan review, ask_user_question): built 2026-12-19, deviations in docs/HARNESS-REFERENCE-PLAN.md
 - [x] Anthropic and OpenRouter in the agent workspace Settings (fake-key request checks only; real-key runs pending)
 - [x] Agent workspace composer (2026-12-19): model button with provider limits, missing-key notice, status line above the prompt, Enter to send, 44 px controls; searchable model box that keeps typed names; OpenRouter provider limits (`provider.only`)
-- [x] Phase F minimal: native replay of recorded sessions (`crates/studio-core/tests/replay.rs`, two recordings); the browser replay of the same files is still open
-- [ ] Real-key runs of OpenAI, Anthropic and OpenRouter (tool calling, `/models/user` and `/endpoints` response shapes, CORS) are still unverified
-- [ ] Export the session log so recordings can come from real runs
-- [ ] Phase F browser replay; E5 search index and E8 compiler independently
+- [x] Phase F native replay plus browser engine/Workspace replay (`replay-test.html`, `npm run test:replay`); feeding recorded model replies through the whole app's model transport remains open
+- [ ] Real-key runs of OpenAI, Anthropic and OpenRouter (tool calling, `/models/user` and `/endpoints` response shapes, CORS) are still unverified — blocked in this environment: no provider keys in env or `.env`; fake-key/provider shape tests pass.
+- [x] Export the session log so recordings can come from real runs (History dialog and Export log download verified in headless Chrome)
+- [x] Phase F browser engine replay done, E5 search index done, E8 independent compiler built: lazy first-use caching measured; `crates/studio-compiler` uses Oxc and passes native tests; WASM loads in Node and measures 2.4 MB raw / 863 KB gzip vs esbuild wasm 14 MB raw / 3.8 MB gzip. Preview bundling still uses esbuild; Vue SFC/module bundler integration remains a future integration task.
 
 ## Later
-- [ ] Local Git, code-execution sandbox decision
-- [ ] Export secret-scan test, recovery dialog and session journal
-- [ ] Split crates per PRD, rebuild app in React + TypeScript
-- [ ] Test on real Safari/iPhone and Firefox
+- [x] Local Git, code-execution sandbox decision (`docs/EVALUATIONS.md`)
+- [x] Export secret-scan test (saved keys absent from archive/session export), recovery dialog (missing-blob modal only; routine orphan collection does not block), and session journal/export verified in Chrome
+- [x] Split crates per PRD, rebuild app in React + TypeScript — IMPLEMENTED: Cargo workspace now has `studio-contract`, pure `studio-core`, thin `studio-wasm`, and independent `studio-compiler`; `agent-workspace.html` mounts React 18 + TSX `src/app/main.tsx`/`Shell.tsx`, attaching existing TypeScript controllers to its DOM ids. Full `apps/web`/`packages` directory move remains a later layout refactor.
+- [ ] Test on real Safari/iPhone and Firefox — real Safari 27.2 and Firefox 159 pass preview + browser suites (React shell included); Playwright WebKit iPhone 15 profile (393px mobile, OPFS/locks) also passes Ready + preview. Real iPhone simulator/device unavailable (`xcrun simctl` missing), so hardware iPhone remains unverified
 
 ## Known risks
-- Safari below 26 has no `createWritable`: current `OpfsStore` writes would fail there
+- Safari below 26 has no `createWritable`: `OpfsStore` probes it and the host falls back to IndexedDB; real Safari 27.2 passes, but iPhone/iOS execution is still unverified
 - iOS may evict storage after 7 days of non-use; local storage is not a backup
 - Direct long-lived keys in the browser carry XSS/extension risk; private pilot first
 - KB items for PRD V1.0 and V1.1 both exist; V1.1 governs

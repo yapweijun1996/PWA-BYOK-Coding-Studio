@@ -2,6 +2,8 @@
 // The same code is exercised by the S6 suite (s6-isolation.html). See docs/WEB-DEVELOPMENT-STUDIO.md section 6.
 export const MAX_DATA = 4000;
 export const MAX_LOG = 200;
+export const MAX_RESULTS = 50;
+export const MAX_RESULT_BYTES = 64 * 1024;
 export const RATE_PER_SECOND = 100;
 /** Inert preview: no script may run at all. */
 export const INERT_CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
@@ -10,10 +12,10 @@ export const SCRIPT_CSP = "default-src 'none'; script-src 'unsafe-inline'; img-s
 /** The Studio page must carry this, or a sandboxed project can still navigate its own frame to an external address. */
 export const HOST_FRAME_POLICY = /frame-src\s+about:/;
 
-export type ElementPick = { src: string; tag: string; classes: string; same: number };
-// file:line:col | tag | classes | count. The frame is untrusted, so the text is matched strictly before it is used.
-// The path may contain ordinary spaces (workspace files can) but no other whitespace, control characters or '|'.
-const PICK = /^((?:[^|\s]| ){1,300}):(\d{1,6}):(\d{1,6})\|([a-z][a-z0-9-]{0,30})\|([^|]{0,200})\|(\d{1,5})$/;
+export type ElementPick = { src: string; tag: string; classes: string; same: number; rule?: string; ruleMatches?: number };
+// file:line:col | tag | classes | count [| ruleMatchCount~encodedSelector]. The frame is untrusted, so the text is
+// matched strictly before it is used. The path may contain ordinary spaces but no other whitespace, control characters or '|'.
+const PICK = /^((?:[^|\s]| ){1,300}):(\d{1,6}):(\d{1,6})\|([a-z][a-z0-9-]{0,30})\|([^|]{0,200})\|(\d{1,5})(?:\|(\d{1,5})~([^|]{1,400}))?$/;
 
 export type BridgeSession = {
   channel: string;
@@ -25,6 +27,8 @@ export type BridgeSession = {
   rejected: Record<string, number>;
   log: string[];
   results: string[];
+  /** UTF-16 code units times two, capped so results cannot grow without bound. */
+  resultBytes: number;
   windowStart: number;
   windowCount: number;
   win?: Window;
@@ -46,7 +50,7 @@ export class Bridge {
   create(gen: number): BridgeSession {
     return {
       channel: crypto.randomUUID(), nonce: crypto.randomUUID(), gen, active: true, lastSeq: 0,
-      accepted: 0, rejected: {}, log: [], results: [], windowStart: 0, windowCount: 0,
+      accepted: 0, rejected: {}, log: [], results: [], resultBytes: 0, windowStart: 0, windowCount: 0,
     };
   }
 
@@ -88,16 +92,32 @@ export class Bridge {
     if (message!.type === 'pick') {
       const match = PICK.exec(message!.data);
       if (!match) return reject('pick');
+      let rule: string | undefined;
+      if (match[7] && match[8]) {
+        try {
+          rule = decodeURIComponent(match[8]);
+        } catch {
+          return reject('pick');
+        }
+      }
       session.lastSeq = message!.seq;
       session.accepted++;
-      session.onPick?.({ src: `${match[1]}:${match[2]}:${match[3]}`, tag: match[4]!, classes: match[5]!, same: Number(match[6]) });
+      session.onPick?.({
+        src: `${match[1]}:${match[2]}:${match[3]}`, tag: match[4]!, classes: match[5]!, same: Number(match[6]),
+        ...(rule ? { rule, ruleMatches: Number(match[7]) } : {}),
+      });
       return;
     }
     if (message!.type !== 'log' && message!.type !== 'result') return reject('type');
+    if (message!.type === 'result'
+      && (session.results.length >= MAX_RESULTS || session.resultBytes + message!.data.length * 2 > MAX_RESULT_BYTES)) {
+      return reject('results');
+    }
     session.lastSeq = message!.seq;
     session.accepted++;
     if (message!.type === 'result') {
       session.results.push(message!.data);
+      session.resultBytes += message!.data.length * 2;
     } else if (session.log.length < MAX_LOG) {
       // The last slot holds a single notice, so the log never exceeds MAX_LOG and the cutoff is visible.
       const text = session.log.length === MAX_LOG - 1
@@ -148,7 +168,24 @@ document.addEventListener('click', (event) => {
   const tag = element.tagName.toLowerCase();
   const classes = (element.getAttribute('class') || '').trim().split(/\\s+/).filter(Boolean).slice(0, 6);
   const selector = tag + classes.map((name) => '.' + CSS.escape(name)).join('');
-  send('pick', element.getAttribute('data-studio-src') + '|' + tag + '|' + classes.join(' ') + '|' + document.querySelectorAll(selector).length);
+  const sharedRule = (() => {
+    let best;
+    const visit = (rules) => {
+      for (const rule of rules) {
+        if (rule.selectorText) {
+          let matches = 0;
+          let applies = false;
+          try { matches = document.querySelectorAll(rule.selectorText).length; applies = element.matches(rule.selectorText); } catch {}
+          if (matches > 1 && applies && (!best || matches > best.count)) best = { selector: rule.selectorText, count: matches };
+        }
+        if (rule.cssRules) visit(rule.cssRules);
+      }
+    };
+    for (const sheet of document.styleSheets) { try { visit(sheet.cssRules); } catch {} }
+    return best;
+  })();
+  send('pick', element.getAttribute('data-studio-src') + '|' + tag + '|' + classes.join(' ') + '|' + document.querySelectorAll(selector).length
+    + (sharedRule ? '|' + sharedRule.count + '~' + encodeURIComponent(sharedRule.selector) : ''));
 }, true);` : ''}
 send('log', 'ready');
 })();`;
@@ -173,7 +210,7 @@ export function probeScriptIsolation(): Promise<ScriptGate> {
       if (event.source !== frame.contentWindow || event.origin !== 'null') return;
       const report = event.data as Record<string, unknown> | null;
       const failed = report && typeof report === 'object'
-        ? ['parent', 'storage', 'popup'].filter((key) => report[key] !== 'denied') : ['report'];
+        ? ['parent', 'storage', 'popup', 'connect'].filter((key) => report[key] !== 'denied') : ['report'];
       done(failed.length ? { ok: false, reason: `Isolation probe failed: ${failed.join(', ')}.` } : { ok: true, reason: '' });
     };
     const timer = setTimeout(() => done({ ok: false, reason: 'The isolation probe did not answer.' }), 3000);
@@ -183,11 +220,26 @@ export function probeScriptIsolation(): Promise<ScriptGate> {
     frame.style.cssText = 'position:fixed;width:1px;height:1px;border:0;opacity:0;pointer-events:none';
     frame.srcdoc = `<!doctype html><meta http-equiv="Content-Security-Policy" content="${SCRIPT_CSP}"><script>
 const denied = (fn) => { try { fn(); return 'allowed'; } catch (error) { return 'denied'; } };
-parent.postMessage({
-  parent: denied(() => parent.document.body),
-  storage: denied(() => localStorage.length),
-  popup: window.open('about:blank') === null ? 'denied' : 'allowed',
-}, '*');
+(async () => {
+  // A local, connection-refused address: if the policy were absent this would stay on the machine but never succeed.
+  // The securitypolicyviolation event is the proof that CSP stopped the fetch before any traffic could be generated.
+  let directive = '';
+  const blocked = new Promise((resolve) => {
+    addEventListener('securitypolicyviolation', (event) => {
+      directive = event.effectiveDirective || event.violatedDirective || '';
+      resolve();
+    }, { once: true });
+    setTimeout(resolve, 250);
+  });
+  fetch('http://127.0.0.1:9/').catch(() => {});
+  await blocked;
+  parent.postMessage({
+    parent: denied(() => parent.document.body),
+    storage: denied(() => localStorage.length),
+    popup: window.open('about:blank') === null ? 'denied' : 'allowed',
+    connect: directive === 'connect-src' || directive === 'default-src' ? 'denied' : 'allowed',
+  }, '*');
+})();
 <\/script>`;
     document.body.append(frame);
   });

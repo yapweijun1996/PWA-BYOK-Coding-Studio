@@ -15,7 +15,11 @@ import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { buildSystemPrompt, promptSections } from './agent/prompt';
 import { interactiveTools, type AskAnswer, type AskSpec } from './agent/agent-tools';
 import { latestTodos, parseTodos } from './agent/todo';
-import type { Workspace } from './vfs/workspace';
+import { agentPathAllowed } from './agent/path-policy';
+import { modelSummarizer } from './session/context';
+import { MemoryStore } from './vfs/store';
+import { Workspace } from './vfs/workspace';
+import { exportZip } from './vfs/zip';
 
 // Key order is not part of JSON equality: the Rust engine writes object keys sorted.
 const canonical = (value: unknown) => JSON.stringify(value, (_key, v) => v && typeof v === 'object' && !Array.isArray(v)
@@ -429,8 +433,56 @@ test('providers: loading models keeps what the key can use and counts the rest',
   }
 });
 
-test('key store: keys round-trip, are ciphertext at rest and can be forgotten', async () => {
-  indexedDB.deleteDatabase('studio-keys');
+// These tests run in the same origin as the Studio. Redirect their storage to test-only names so they can never
+// read, overwrite or delete a real user's saved keys or learned models.
+async function withTestIndexedDB<T>(fn: () => Promise<T>): Promise<T> {
+  const real = globalThis.indexedDB;
+  const dbName = 'studio-keys-test-' + crypto.randomUUID();
+  const mapped = (name: string) => name === 'studio-keys' ? dbName : name;
+  const factory = new Proxy(real, {
+    get(target, property) {
+      if (property === 'open') {
+        return (name: string, version?: number) => version === undefined ? target.open(mapped(name)) : target.open(mapped(name), version);
+      }
+      if (property === 'deleteDatabase') return (name: string) => target.deleteDatabase(mapped(name));
+      const value = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  Object.defineProperty(globalThis, 'indexedDB', { value: factory, configurable: true });
+  try {
+    return await fn();
+  } finally {
+    Object.defineProperty(globalThis, 'indexedDB', { value: real, configurable: true });
+    await new Promise<void>((resolve) => {
+      const request = real.deleteDatabase(dbName);
+      request.onsuccess = request.onerror = request.onblocked = () => resolve();
+    });
+  }
+}
+
+async function withTestModelStorage<T>(fn: () => Promise<T>): Promise<T> {
+  const real = globalThis.localStorage;
+  const prefix = 'studio-extra-models-test-' + crypto.randomUUID() + ':';
+  const mapped = (key: string) => key === 'studio-extra-models' ? prefix + key : key;
+  const scoped = {
+    get length() { return real.length; },
+    clear() { real.removeItem(prefix + 'studio-extra-models'); },
+    getItem(key: string) { return real.getItem(mapped(key)); },
+    setItem(key: string, value: string) { real.setItem(mapped(key), String(value)); },
+    removeItem(key: string) { real.removeItem(mapped(key)); },
+    key(index: number) { return real.key(index); },
+  } as unknown as Storage;
+  Object.defineProperty(globalThis, 'localStorage', { value: scoped, configurable: true });
+  try {
+    return await fn();
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', { value: real, configurable: true });
+    real.removeItem(prefix + 'studio-extra-models');
+  }
+}
+
+test('key store: keys round-trip, are ciphertext at rest and can be forgotten', () => withTestIndexedDB(async () => {
   const store = (await KeyStore.open())!;
   ok(Boolean(store), 'IndexedDB and WebCrypto are available');
   await store.save('anthropic', { key: 'sk-ant-secret-1', model: 'claude-haiku-5-5' });
@@ -461,13 +513,70 @@ test('key store: keys round-trip, are ciphertext at rest and can be forgotten', 
   eq([...(await store.loadAll()).keys()], ['anthropic'], 'forget one');
   await store.forgetAll();
   eq((await store.loadAll()).size, 0, 'forget all');
-});
+}));
 
 const listing = (over: Record<string, unknown> = {}) => ({
   id: 'deepseek/deepseek-v9-test', name: 'DeepSeek: V9 Test', context_length: 1_050_000,
   pricing: { prompt: '0.00000002', completion: '0.0000001' }, top_provider: { max_completion_tokens: 65_536 },
   supported_parameters: ['tools', 'reasoning', 'temperature'], architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] }, ...over,
 });
+
+test('key store: concurrent opens share one wrapping key and mutations stay ordered', () => withTestIndexedDB(async () => {
+  const [first, second] = await Promise.all([KeyStore.open(), KeyStore.open()]);
+  ok(first && second, 'two handles open');
+  await first.save('openai', { key: 'sk-one', model: 'm' });
+  eq([...(await second.loadAll())].map(([id, entry]) => [id, entry.key]), [['openai', 'sk-one']], 'both handles share the wrapping key');
+  const pending = first.save('openai', { key: 'sk-stale', model: 'm' });
+  await first.forgetAll();
+  await pending;
+  eq((await first.loadAll()).size, 0, 'forgetAll wins over a queued save');
+  const loadedBefore = first.loadAll();
+  const saved = first.save('anthropic', { key: 'sk-two', model: '' });
+  eq([...(await loadedBefore).keys()], [], 'a load queued before the save sees the old state');
+  await saved;
+  eq([...(await first.loadAll()).keys()], ['anthropic'], 'the queued save lands after');
+  await first.forgetAll();
+}));
+
+test('path policy blocks common secret files and keeps ordinary source files', async () => {
+  for (const allowed of ['src/a.js', 'README.md', 'docs/format.md', 'src/keyboard.ts', 'public/logo.png']) {
+    ok(agentPathAllowed(allowed), `allowed: ${allowed}`);
+  }
+  for (const blocked of ['.env', '.env.local', 'conf/.env.production', 'secrets.json', 'credentials.yaml', 'config/credentials.json',
+    '.npmrc', '.netrc', '.pypirc', '.ssh/id_rsa', 'id_ecdsa', 'service-account.json', 'keys.json', 'cert.pem', 'server.key', 'app.p8']) {
+    ok(!agentPathAllowed(blocked), `blocked: ${blocked}`);
+  }
+});
+
+test('context: summary requests apply OpenRouter routing through onPayload', async () => {
+  let routed: unknown;
+  const models = {
+    completeSimple: async (
+      _model: 'm',
+      _context: { systemPrompt: string; messages: { role: 'user'; content: string; timestamp: number }[] },
+      options?: Record<string, unknown>,
+    ) => {
+      const hook = options?.onPayload;
+      if (typeof hook === 'function') routed = hook({ model: 'test' });
+      return { stopReason: 'stop', content: [{ type: 'text' as const, text: 'summary' }] };
+    },
+  };
+  const summarize = modelSummarizer(models, 'm' as const, { apiKey: 'k' }, 1500, (payload) => payload && typeof payload === 'object' ? { ...payload, routed: true } : payload);
+  eq(await summarize([{ role: 'user', content: 'hello', timestamp: 1 }]), 'summary', 'summary returned');
+  eq(routed, { model: 'test', routed: true }, 'routing hook ran on the summary request');
+});
+
+test('export: saved API keys never appear in a workspace ZIP', () => withTestIndexedDB(async () => {
+  const keys = (await KeyStore.open())!;
+  await keys.save('openai', { key: 'sk-export-secret-9', model: '' });
+  const workspace = await Workspace.open(new MemoryStore(), { workspaceId: 'export-secret-scan' });
+  await workspace.writeFile('src/a.js', new TextEncoder().encode('export const ok = true;\n'), { baseRevision: 0 });
+  const zip = await exportZip(workspace);
+  const raw = new TextDecoder('latin1').decode(zip);
+  ok(raw.includes('src/a.js'), 'workspace file is present');
+  ok(!raw.includes('sk-export-secret-9'), 'saved API key is absent from the archive');
+  await keys.forgetAll();
+}));
 
 test('providers: a model missing from the catalog is built from the provider listing', async () => {
   const m = modelFromListing(listing())!;
@@ -480,7 +589,7 @@ test('providers: a model missing from the catalog is built from the provider lis
   eq(modelFromListing(listing({ top_provider: { max_completion_tokens: null } }))!.maxTokens, 16_384, 'missing limit gets a default');
 });
 
-test('providers: Load models learns unlisted OpenRouter models and they can be used', async () => {
+test('providers: Load models learns unlisted OpenRouter models and they can be used', () => withTestModelStorage(async () => {
   const real = globalThis.fetch;
   const keep = catalogModelIds('openrouter')[0]!;
   globalThis.fetch = (async () => new Response(JSON.stringify({ data: [{ id: keep }, listing(), listing({ id: 'acme/no-tools', supported_parameters: [] })] }), { status: 200 })) as typeof fetch;
@@ -495,7 +604,7 @@ test('providers: Load models learns unlisted OpenRouter models and they can be u
     globalThis.fetch = real;
     localStorage.removeItem('studio-extra-models');
   }
-});
+}));
 
 const keydown = (el: HTMLElement, key: string) => el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
 const typeInto = (input: HTMLInputElement, text: string) => { input.value = text; input.dispatchEvent(new Event('input', { bubbles: true })); };

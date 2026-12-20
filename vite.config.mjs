@@ -10,15 +10,37 @@ function walk(dir) {
   });
 }
 
+// Product build entries. Test and demo pages are not part of the shipped application.
+const PRODUCT_INPUTS = {
+  main: 'index.html',
+  agentWorkspace: 'agent-workspace.html',
+};
+// Test pages stay available in dev (Vite serves them from the repository root) and in `vite build --mode test`.
+const TEST_PAGES = [
+  's1.html', 'wasm.html', 'bench.html', 'vfs-test.html', 'multitab.html',
+  's6-isolation.html', 'm3-eval.html', 'session-test.html', 'tools-test.html',
+];
+const TEST_INPUTS = {
+  ...PRODUCT_INPUTS,
+  ...Object.fromEntries(TEST_PAGES.map((page) => [page.replace(/[^a-z0-9]/gi, '_'), page])),
+};
+const TEST_PAGE_SET = new Set(TEST_PAGES);
+
 // Writes dist/sw.js from sw.template.js with the list of built files to precache.
 function pwaServiceWorker() {
   let outDir = 'dist';
+  let testBuild = false;
   return {
     name: 'pwa-service-worker',
     apply: 'build',
-    configResolved(c) { outDir = c.build.outDir; },
+    configResolved(c) {
+      outDir = c.build.outDir;
+      testBuild = c.mode === 'test';
+    },
     closeBundle() {
-      const files = walk(outDir).map((p) => relative(outDir, p).replaceAll(sep, '/')).filter((f) => f !== 'sw.js');
+      const files = walk(outDir).map((p) => relative(outDir, p).replaceAll(sep, '/'))
+        // The project compiler wasm is large and only used by the preview; cache it on first use instead of install.
+        .filter((f) => f !== 'sw.js' && !/^assets\/esbuild-.*\.wasm$/.test(f) && (testBuild || !TEST_PAGE_SET.has(f)));
       const hash = createHash('sha256');
       for (const f of files.sort()) hash.update(f).update(readFileSync(join(outDir, f)));
       const list = ['./', ...files.map((f) => './' + f)];
@@ -31,16 +53,15 @@ function pwaServiceWorker() {
   };
 }
 
-export default defineConfig({
-  base: './',
-  plugins: [pwaServiceWorker()],
-  build: {
-    rollupOptions: {
-      input: {
-        main: 'index.html', s1: 's1.html', agentWorkspace: 'agent-workspace.html',
-        wasm: 'wasm.html', bench: 'bench.html', vfsTest: 'vfs-test.html', multitab: 'multitab.html', s6: 's6-isolation.html', m3: 'm3-eval.html',
-        session: 'session-test.html', tools: 'tools-test.html',
+export default defineConfig(({ mode }) => {
+  const testBuild = mode === 'test';
+  return {
+    base: './',
+    plugins: [pwaServiceWorker()],
+    build: {
+      rollupOptions: {
+        input: testBuild ? TEST_INPUTS : PRODUCT_INPUTS,
       },
     },
-  },
+  };
 });

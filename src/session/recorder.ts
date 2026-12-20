@@ -2,6 +2,21 @@
 import { SessionLogError, type SessionDb } from './db';
 import type { LogEvent, NewEvent } from './types';
 
+function redactValue(value: unknown, secrets: readonly string[]): unknown {
+  if (typeof value === 'string') {
+    let out = value;
+    for (const secret of secrets) out = out.split(secret).join('[redacted]');
+    return out;
+  }
+  if (Array.isArray(value)) return value.map((item) => redactValue(item, secrets));
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value)) out[key] = redactValue(item, secrets);
+    return out;
+  }
+  return value;
+}
+
 export interface RecorderOptions {
   db: Pick<SessionDb, 'append'>;
   sessionId: string;
@@ -50,11 +65,8 @@ export class SessionRecorder {
   }
 
   private redact(event: LogEvent): LogEvent {
-    let json = JSON.stringify(event);
-    for (const secret of this.opts.secrets()) {
-      if (!secret) continue;
-      for (const form of new Set([secret, JSON.stringify(secret).slice(1, -1)])) json = json.split(form).join('[redacted]');
-    }
-    return JSON.parse(json) as LogEvent;
+    const secrets = [...new Set(this.opts.secrets().filter(Boolean))].sort((a, b) => b.length - a.length);
+    if (secrets.length === 0) return event;
+    return { ...event, data: redactValue(event.data, secrets) } as LogEvent;
   }
 }

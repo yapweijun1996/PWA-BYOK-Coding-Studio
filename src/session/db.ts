@@ -83,11 +83,11 @@ export class SessionDb {
     return info;
   }
 
-  /** Sessions of a workspace, newest first. */
+  /** Sessions of a workspace, newest first; the id breaks createdAt ties deterministically. */
   async sessionsOf(workspaceId: string): Promise<SessionInfo[]> {
     const tx = this.db.transaction('sessions', 'readonly');
     const all = await request<SessionInfo[]>(tx.objectStore('sessions').index('workspaceId').getAll(workspaceId));
-    return all.sort((a, b) => b.createdAt - a.createdAt);
+    return all.sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id));
   }
 
   async latestSession(workspaceId: string): Promise<SessionInfo | undefined> {

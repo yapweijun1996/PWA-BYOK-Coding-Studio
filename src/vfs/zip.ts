@@ -130,20 +130,54 @@ const SIG_EOCD = 0x06054b50;
 const SIG_CEN = 0x02014b50;
 const SIG_LOC = 0x04034b50;
 
+/** An EOCD candidate is only usable if its comment reaches the end of the file and its central directory parses exactly. */
+function validCentralDirectory(dv: DataView, total: number, cdSize: number, cdOffset: number, eocd: number): boolean {
+  if (cdOffset + cdSize > eocd) return false;
+  if (total === 0) return eocd === 0 && cdOffset === 0 && cdSize === 0;
+  if (cdSize < 46) return false;
+  let pos = cdOffset;
+  const end = cdOffset + cdSize;
+  for (let n = 0; n < total; n++) {
+    if (pos + 46 > end || dv.getUint32(pos, true) !== SIG_CEN) return false;
+    const nameLen = dv.getUint16(pos + 28, true);
+    const extraLen = dv.getUint16(pos + 30, true);
+    const commentLen = dv.getUint16(pos + 32, true);
+    pos += 46 + nameLen + extraLen + commentLen;
+    if (pos > end) return false;
+  }
+  return pos === end;
+}
+
 export async function readZip(bytes: Uint8Array, limits: ImportLimits = DEFAULT_IMPORT_LIMITS): Promise<{ path: string; bytes: Uint8Array }[]> {
   await requireDeflateRaw();
   if (bytes.byteLength > limits.maxArchiveBytes) throw new VfsError('LIMIT_EXCEEDED', `archive is ${bytes.byteLength} bytes; limit is ${limits.maxArchiveBytes}`);
   if (bytes.byteLength < 22) throw bad('not a zip file');
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
+  // Search every signature whose comment ends at EOF until a structurally valid EOCD is found.
+  // A signature in a comment or trailing bytes is skipped instead of being mistaken for the real record.
   let eocd = -1;
+  let fallback = -1;
   for (let i = bytes.byteLength - 22; i >= Math.max(0, bytes.byteLength - 22 - 65535); i--) {
-    if (dv.getUint32(i, true) === SIG_EOCD) {
+    if (dv.getUint32(i, true) !== SIG_EOCD) continue;
+    if (i + 22 + dv.getUint16(i + 20, true) !== bytes.byteLength) continue;
+    const disk = dv.getUint16(i + 4, true);
+    const cdDisk = dv.getUint16(i + 6, true);
+    const total = dv.getUint16(i + 10, true);
+    const cdSize = dv.getUint32(i + 12, true);
+    const cdOffset = dv.getUint32(i + 16, true);
+    if (disk !== 0 || cdDisk !== 0 || total === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+      // Keep the newest unsupported-format candidate as a fallback so it still gets its specific error.
+      if (fallback < 0) fallback = i;
+      continue;
+    }
+    if (validCentralDirectory(dv, total, cdSize, cdOffset, i)) {
       eocd = i;
       break;
     }
   }
-  if (eocd < 0) throw bad('not a zip file (no end-of-central-directory record)');
+  if (eocd < 0) eocd = fallback;
+  if (eocd < 0) throw bad('not a zip file (no valid end-of-central-directory record)');
   const disk = dv.getUint16(eocd + 4, true);
   const cdDisk = dv.getUint16(eocd + 6, true);
   const total = dv.getUint16(eocd + 10, true);
@@ -364,6 +398,11 @@ export async function planImport(zip: Uint8Array, limits: ImportLimits = DEFAULT
   const entries = await readZip(zip, limits);
   const manifestEntry = entries.find((e) => e.path === MANIFEST_NAME);
   const files = entries.filter((e) => e.path !== MANIFEST_NAME);
+  for (const file of files) {
+    if (collisionKey(file.path) === collisionKey(MANIFEST_NAME)) {
+      throw bad(`"${file.path}" is reserved for the ZIP manifest`);
+    }
+  }
   if (!manifestEntry) return { files, verified: false, excluded: null };
 
   let m: ExportManifest;
@@ -396,10 +435,8 @@ export async function importZip(
 ): Promise<CommitResult & { verified: boolean; imported: number }> {
   const plan = await planImport(zip, opts.limits ?? DEFAULT_IMPORT_LIMITS);
   const ops: Op[] = plan.files.map((f) => ({ type: 'put', path: f.path, bytes: f.bytes }));
-  if (opts.replace) {
-    const keep = new Set(plan.files.map((f) => f.path));
-    for (const p of ws.allPaths()) if (!keep.has(p)) ops.push({ type: 'delete', path: p });
-  }
-  const result = await ws.commit(ops);
+  const keep = new Set(plan.files.map((f) => f.path));
+  // Prune inside the commit lock so case-only replacements and paths deleted by another tab are handled atomically.
+  const result = await ws.commit(ops, opts.replace ? { pruneTo: keep } : {});
   return { ...result, verified: plan.verified, imported: plan.files.length };
 }

@@ -26,15 +26,17 @@ export interface OpenOptions {
    * or append, so two tabs on one workspace never share a log. Default: every session can be claimed.
    */
   claim?: (sessionId: string) => Promise<boolean>;
+  /** A freshly created session to open directly instead of racing on the newest createdAt. */
+  prefer?: SessionInfo;
 }
 
-export async function openSession({ db, engine, workspaceId, now, claim = async () => true }: OpenOptions): Promise<OpenedSession> {
-  // Only the latest session is a candidate: if another tab owns it, this tab starts its own rather than reviving an old one.
-  const latest = (await db.sessionsOf(workspaceId))[0];
+export async function openSession({ db, engine, workspaceId, now, claim = async () => true, prefer }: OpenOptions): Promise<OpenedSession> {
+  // Only the newest session is a candidate: if another tab owns it, this tab starts its own rather than reviving an old one.
+  const latest = prefer ?? (await db.sessionsOf(workspaceId))[0];
   let info: SessionInfo | undefined = latest && (await claim(latest.id)) ? latest : undefined;
   if (!info) {
     info = await db.createSession(workspaceId, now);
-    await claim(info.id);
+    if (!(await claim(info.id))) throw new Error('Could not claim the newly created session');
   }
   let events = await db.loadEvents(info.id);
   const valid = await engine.sessionValidate(events);

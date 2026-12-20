@@ -6,13 +6,19 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "vite build",
+    "build:test": "vite build --mode test",
     "preview": "vite preview --host 127.0.0.1",
     "typecheck": "tsc -p tsconfig.json",
-    "wasm:build": "wasm-pack build crates/studio-core --release --target web --out-dir ../../src/wasm",
+    "wasm:build": "wasm-pack build crates/studio-wasm --release --target web --out-dir ../../src/wasm --out-name studio_core",
+    "test:workspace": "cargo test --workspace",
     "test:s6": "node scripts/s6-run.mjs",
-    "test:session": "node scripts/headless-run.mjs http://127.0.0.1:4173/session-test.html 120000",
-    "test:tools": "node scripts/headless-run.mjs http://127.0.0.1:4173/tools-test.html 120000",
-    "test:browser": "node scripts/headless-run.mjs http://127.0.0.1:4173/vfs-test.html 180000"
+    "test:session": "node scripts/run-test-page.mjs session-test.html 120000",
+    "test:tools": "node scripts/run-test-page.mjs tools-test.html 120000",
+    "test:browser": "node scripts/run-test-page.mjs vfs-test.html 180000",
+    "test:cargo": "cargo test --manifest-path crates/studio-core/Cargo.toml",
+    "test:compiler": "cargo test --manifest-path crates/studio-compiler/Cargo.toml",
+    "test:replay": "node scripts/run-test-page.mjs replay-test.html 120000",
+    "capture:responsive": "node scripts/responsive-captures.mjs"
   },
   "repository": {
     "type": "git",
@@ -37,6 +43,8 @@
   },
   "devDependencies": {
     "@types/css-tree": "^2.3.11",
+    "@types/react": "^18.3.33",
+    "@types/react-dom": "^18.3.7",
     "diff": "^9.0.0",
     "esbuild-wasm": "^0.28.2",
     "react": "^18.3.1",

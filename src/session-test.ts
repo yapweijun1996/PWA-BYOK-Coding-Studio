@@ -36,9 +36,9 @@ const test = (name: string, fn: (c: Ctx) => Promise<void>) => tests.push({ name,
 const engineTest = (name: string, fn: (c: Ctx) => Promise<void>) => tests.push({ name: 'engine: ' + name, fn, engine: true });
 
 // ---------- helpers ----------
-const user = (text: string) => ({ role: 'user', content: text, timestamp: 1 });
-const asst = (content: unknown[], stopReason = 'stop') => ({ role: 'assistant', content, stopReason, timestamp: 2 });
-const toolResult = (id: string, text: string) => ({ role: 'toolResult', toolCallId: id, toolName: 'read_file', content: [{ type: 'text', text }], isError: false, timestamp: 3 });
+const user = (text: string) => ({ role: 'user' as const, content: text, timestamp: 1 });
+const asst = (content: unknown[], stopReason = 'stop') => ({ role: 'assistant' as const, content, stopReason, timestamp: 2 });
+const toolResult = (id: string, text: string) => ({ role: 'toolResult' as const, toolCallId: id, toolName: 'read_file', content: [{ type: 'text', text }], isError: false, timestamp: 3 });
 const newRecorder = (db: SessionDb, id: string, nextSeq = 2, secrets: string[] = []) => new SessionRecorder({ db, sessionId: id, nextSeq, secrets: () => secrets, now: () => 1000 });
 const ev = (e: unknown) => e as AgentEvent;
 const types = (events: LogEvent[]) => events.map((e) => e.type);
@@ -136,7 +136,10 @@ test('recorder: 50 concurrent record() calls are stored in call order', async ({
   const events = await db.loadEvents(info.id);
   eq(events.length, 51, 'count');
   eq(events.map((e) => e.seq), Array.from({ length: 51 }, (_, i) => i + 1), 'contiguous seq');
-  eq(events.slice(1).map((e) => (e.data as { message: { content: string } }).message.content), Array.from({ length: 50 }, (_, i) => 'm' + i), 'order');
+  eq(events.slice(1).map((event) => {
+    if (event.type !== 'user/message') throw new Error('expected user/message, got ' + event.type);
+    return event.data.message.content;
+  }), Array.from({ length: 50 }, (_, i) => 'm' + i), 'order');
   eq(rec.nextSeq, 52, 'nextSeq');
 });
 
@@ -168,8 +171,24 @@ test('recorder: secrets are redacted (plain, nested, quote and backslash)', asyn
   assert(!raw.includes('sk-plain-123'), 'plain secret stored');
   assert(!raw.includes('a"b'), 'quoted secret stored');
   assert(!raw.includes('a\\"b'), 'escaped secret stored');
-  eq((events[1].data as { message: { content: string } }).message.content, 'my key is [redacted] ok', 'user message otherwise unchanged');
-  eq(events[2].data, { message: { ...toolResult('c1', 'x'), content: [{ type: 'text', text: 'out: [redacted] and [redacted]' }], details: { nested: { deep: ['[redacted]'] } } } }, 'tool result otherwise unchanged');
+  const userEvent = events[1]!;
+  assert(userEvent.type === 'user/message', 'user event stored');
+  eq(userEvent.data.message.content, 'my key is [redacted] ok', 'user message otherwise unchanged');
+  const toolEvent = events[2]!;
+  assert(toolEvent.type === 'tool/result', 'tool result stored');
+  eq(toolEvent.data, { message: { ...toolResult('c1', 'x'), content: [{ type: 'text', text: 'out: [redacted] and [redacted]' }], details: { nested: { deep: ['[redacted]'] } } } }, 'tool result otherwise unchanged');
+});
+
+test('recorder: a numeric secret redacts string values without corrupting envelope fields', async ({ db, ws }) => {
+  const info = await db.createSession(ws, 1);
+  const rec = newRecorder(db, info.id, 2, ['1']);
+  await rec.record({ type: 'user/message', data: { message: user('value 1 and 1') } });
+  const event = (await db.loadEvents(info.id))[1]!;
+  eq(event.seq, 2, 'seq preserved');
+  eq(event.time, 1000, 'timestamp preserved');
+  assert(event.type === 'user/message', 'type preserved');
+  eq(event.data.message.content, 'value [redacted] and [redacted]', 'string content redacted');
+  eq(event.data.message.timestamp, 1, 'numeric message field preserved');
 });
 
 // ---------- PiEventLogger ----------
@@ -180,9 +199,9 @@ test('logger: a normal tool run maps to the expected events', async ({ db, ws })
   await logger.endTurn('completed');
   const events = await db.loadEvents(info.id);
   eq(types(events), ['session/start', 'turn/start', 'step/start', 'user/message', 'assistant/message', 'tool/call', 'tool/result', 'step/end', 'step/start', 'assistant/message', 'step/end', 'turn/end'], 'sequence');
-  eq(events[1].data, { mode: 'code', provider: 'p', model: 'm' }, 'turn/start data');
-  eq(events[5].data, { toolCallId: 'c1', name: 'read_file' }, 'tool/call data');
-  eq(events[11].data, { reason: 'completed' }, 'turn/end reason');
+  eq(events[1]!.data, { mode: 'code', provider: 'p', model: 'm' }, 'turn/start data');
+  eq(events[5]!.data, { toolCallId: 'c1', name: 'read_file' }, 'tool/call data');
+  eq(events[11]!.data, { reason: 'completed' }, 'turn/end reason');
 });
 
 test('logger: an assistant message with stopReason error or aborted is an attempt', async ({ db, ws }) => {
@@ -211,7 +230,7 @@ test('logger: endTurn closes an open step and turn, and is idempotent', async ({
   await logger.endTurn('error');
   const events = await db.loadEvents(info.id);
   eq(types(events), ['session/start', 'turn/start', 'step/start', 'step/end', 'turn/end'], 'closed once');
-  eq(events[4].data, { reason: 'aborted' }, 'first reason wins');
+  eq(events[4]!.data, { reason: 'aborted' }, 'first reason wins');
 });
 
 test('logger: approvals, leading system message and messages are plain JSON', async ({ db, ws }) => {
@@ -224,9 +243,9 @@ test('logger: approvals, leading system message and messages are plain JSON', as
   await logger.approvalDecided('ap1', 'allowed-once');
   const events = await db.loadEvents(info.id);
   eq(types(events), ['session/start', 'system/message', 'turn/start', 'step/start', 'approval/asked', 'approval/decided'], 'sequence');
-  eq(events[1].data, { message: { role: 'system', content: 'be good' } }, 'system message');
-  eq(events[4].data, { approvalId: 'ap1', tool: 'apply_patch', argsHash: 'h', revision: 4, summary: 's' }, 'asked');
-  eq(events[5].data, { approvalId: 'ap1', outcome: 'allowed-once' }, 'decided');
+  eq(events[1]!.data, { message: { role: 'system', content: 'be good' } }, 'system message');
+  eq(events[4]!.data, { approvalId: 'ap1', tool: 'apply_patch', argsHash: 'h', revision: 4, summary: 's' }, 'asked');
+  eq(events[5]!.data, { approvalId: 'ap1', outcome: 'allowed-once' }, 'decided');
 });
 
 // ---------- openSession with a stub engine ----------
@@ -256,7 +275,7 @@ test('open: a refused session writes nothing', async ({ db, ws }) => {
 test('open: repair events are appended in order and the log is reloaded', async ({ db, ws }) => {
   const info = await db.createSession(ws, 1);
   const engine = stubEngine({
-    repair: (events) => [
+    repair: (events): LogEvent[] => [
       { seq: events.length + 1, type: 'step/end', time: 5, data: {} },
       { seq: events.length + 2, type: 'turn/end', time: 5, data: { reason: 'interrupted' } },
     ],
@@ -291,7 +310,7 @@ const fixtureFiles = import.meta.glob('../crates/studio-core/tests/fixtures/sess
 for (const name of ['basic-turn', 'crashed-mid-tool', 'with-attempt-and-ignorable', 'compaction']) {
   engineTest(`fixture ${name}: WASM derive and repair equal the shared expected output`, async () => {
     const eng = engine();
-    const load = (suffix: string) => JSON.parse(fixtureFiles[`../crates/studio-core/tests/fixtures/session/${name}.${suffix}.json`]);
+    const load = (suffix: string) => JSON.parse(fixtureFiles[`../crates/studio-core/tests/fixtures/session/${name}.${suffix}.json`]!);
     const events = load('events');
     eq(await eng.sessionDerive(events), load('derive'), 'derive');
     eq(await eng.sessionRepair(events, 1766000000000), load('repair'), 'repair');
@@ -313,7 +332,7 @@ engineTest('a normal log derives to the messages that were run (attempts exclude
   assert(derived.ok, 'derive ok');
   eq(derived.messages, JSON.parse(JSON.stringify(messages)), 'derived messages');
   eq(derived.open, { turn: false, step: false }, 'closed');
-  eq(derived.turns[0].reason, 'completed', 'turn reason');
+  eq(derived.turns[0]!.reason, 'completed', 'turn reason');
 });
 
 engineTest('a crash mid-tool is repaired on open, once', async ({ db, ws }) => {
@@ -330,7 +349,7 @@ engineTest('a crash mid-tool is repaired on open, once', async ({ db, ws }) => {
 
   const opened = await openSession({ db, engine: eng, workspaceId: ws, now: 99 });
   assert(opened.status === 'open', 'open: ' + JSON.stringify(opened));
-  eq(opened.derived.turns[0].reason, 'interrupted', 'turn reason');
+  eq(opened.derived.turns[0]!.reason, 'interrupted', 'turn reason');
   eq(opened.derived.pendingApprovals, [], 'no pending approvals');
   eq(opened.derived.orphans, [], 'no orphans');
   const last = opened.derived.messages[opened.derived.messages.length - 1] as { role: string; toolCallId?: string; details?: { code?: string } };

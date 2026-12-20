@@ -103,11 +103,17 @@ async function main() {
   try {
     const r = await runAll();
     out.textContent = JSON.stringify(r, null, 2);
-    sum.innerHTML = `<b class="${r.passed ? 'ok' : 'bad'}">${r.passed ? 'PASS' : 'FAIL'}</b> ${r.ok}/${r.total} checks (${r.provider})`;
+    const verdict = document.createElement('b');
+    verdict.className = r.passed ? 'ok' : 'bad';
+    verdict.textContent = r.passed ? 'PASS' : 'FAIL';
+    sum.replaceChildren(verdict, ` ${r.ok}/${r.total} checks (${r.provider})`);
     document.title = 'S1 ' + (r.passed ? 'PASS' : 'FAIL');
   } catch (e) {
     out.textContent = 'EXCEPTION: ' + (e?.stack || e);
-    sum.innerHTML = '<b class="bad">EXCEPTION</b>';
+    const verdict = document.createElement('b');
+    verdict.className = 'bad';
+    verdict.textContent = 'EXCEPTION';
+    sum.replaceChildren(verdict);
     document.title = 'S1 EXCEPTION';
   }
 }

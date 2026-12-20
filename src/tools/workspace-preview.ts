@@ -2,15 +2,28 @@ import type { Workspace } from '../vfs/workspace';
 import { Bridge, probeScriptIsolation, projectBootstrap, type BridgeSession, type ElementPick, type ScriptGate } from './preview-bridge';
 import { isHtmlPage } from './preview-path';
 
-type RenderedPage = { revision: number; entry: string; frame: HTMLIFrameElement; session?: BridgeSession };
+type RenderedPage = { revision: number; entry: string; frame: HTMLIFrameElement; session?: BridgeSession; pickSources?: Set<string>; markup: string; scripts: boolean };
+export interface SelectionRequest {
+  path: string;
+  line: number;
+  revision: number;
+  workspaceId: string;
+  tag: string;
+  classes: string;
+  same: number;
+  rule?: string;
+  ruleMatches?: number;
+  scope: 'one' | 'all';
+}
 
 export function workspacePreview({
-  allowsPath, openSample, onClose, openSource,
+  allowsPath, openSample, onClose, openSource, onSelectionRequest,
 }: {
   openSource: (path: string, line: number) => void;
   allowsPath: (path: string) => boolean;
   openSample: () => Promise<void>;
   onClose: () => void;
+  onSelectionRequest?: (request: SelectionRequest) => void;
 }) {
   const region = document.querySelector<HTMLElement>('.workbench')!;
   const panel = document.querySelector<HTMLElement>('#preview-pane')!;
@@ -27,7 +40,9 @@ export function workspacePreview({
   const pickToggle = document.querySelector<HTMLInputElement>('#preview-pick')!;
   const selectionText = document.querySelector<HTMLElement>('#preview-selection')!;
   const sourceButton = document.querySelector<HTMLButtonElement>('#open-source')!;
-  let selection: { path: string; line: number; revision: number; workspaceId: string } | undefined;
+  const selectionScope = document.querySelector<HTMLSelectElement>('#selection-scope')!;
+  const askSelected = document.querySelector<HTMLButtonElement>('#ask-selected')!;
+  let selection: SelectionRequest | undefined;
   const scriptState = document.querySelector<HTMLElement>('#preview-script-state')!;
   const modeText = document.querySelector<HTMLElement>('#preview-mode-text')!;
   const consolePanel = document.querySelector<HTMLDetailsElement>('#preview-console')!;
@@ -35,6 +50,11 @@ export function workspacePreview({
   const issues = document.querySelector<HTMLDetailsElement>('#preview-issues')!;
   const issueTitle = issues.querySelector('summary')!;
   const issueList = issues.querySelector('ul')!;
+  const compareButton = document.querySelector<HTMLButtonElement>('#compare-preview')!;
+  const compareDialog = document.querySelector<HTMLDialogElement>('#compare-dialog')!;
+  const compareNote = document.querySelector<HTMLElement>('#compare-note')!;
+  const compareFrames = document.querySelector<HTMLElement>('#compare-frames')!;
+  const compareStatus = document.querySelector<HTMLElement>('#compare-status')!;
   let workspace: Workspace | undefined;
   let rendered: RenderedPage | undefined;
   let operation: AbortController | undefined;
@@ -63,12 +83,16 @@ export function workspacePreview({
     selection = undefined;
     selectionText.textContent = '';
     sourceButton.hidden = true;
+    askSelected.hidden = true;
+    selectionScope.hidden = true;
     rendered = undefined;
     consoleList.replaceChildren();
     consolePanel.hidden = true;
     consolePanel.open = false;
     stage.replaceChildren();
     summary.textContent = '';
+    compareFrames.replaceChildren();
+    if (compareDialog.open) compareDialog.close();
     issues.hidden = true;
     issues.open = false;
     issueList.replaceChildren();
@@ -79,6 +103,7 @@ export function workspacePreview({
     width.disabled = !entry.value;
     reload.disabled = !entry.value || samplePending;
     stop.disabled = !running || !entry.value;
+    compareButton.disabled = !rendered;
     sample.disabled = editing || samplePending;
     sample.hidden = entries.length > 0;
     empty.hidden = Boolean(rendered) || failed;
@@ -92,7 +117,9 @@ export function workspacePreview({
     const path = entry.value;
     operation?.abort();
     failed = false;
-    if (rendered && rendered.entry !== path) clearFrame();
+    // Detach and remove the current frame before any rebuild: an executable page must never keep running while its
+    // replacement is being built, and a failed rebuild must not leave the old executable frame active.
+    if (rendered) clearFrame();
     if (!target || !path || panel.hidden || !running) {
       status.textContent = '';
       controls();
@@ -125,8 +152,10 @@ export function workspacePreview({
       selection = undefined;
       selectionText.textContent = pickMode ? 'Click an element in the preview.' : '';
       sourceButton.hidden = true;
+      askSelected.hidden = true;
+      selectionScope.hidden = true;
       stage.replaceChildren(frame);
-      rendered = { revision: result.revision, entry: path, frame, session };
+      rendered = { revision: result.revision, entry: path, frame, session, pickSources: new Set(result.pickSources), markup: result.markup, scripts: projectOn };
       if (session) {
         // Every line carries the revision the Studio rendered, never one the project claims.
         const revision = result.revision;
@@ -136,13 +165,24 @@ export function workspacePreview({
           consoleList.append(item);
         };
         session.onPick = (pick: ElementPick) => {
-          // The frame names only the page it was built from. Anything else is ignored.
-          const [, line] = pick.src.slice(path.length).split(':');
-          if (!pick.src.startsWith(`${path}:`) || !line) return;
-          selection = { path, line: Number(line), revision, workspaceId: target.id };
-          const shared = pick.same > 1 ? ` Shared by ${pick.same} elements with the same tag and classes, so a change may affect all of them.` : '';
+          // The frame names a source file; only the entry page and files in this render's compiled graph are accepted.
+          const match = /^(.*):(\d+):(\d+)$/.exec(pick.src);
+          if (!match) return;
+          const sourcePath = match[1]!;
+          const line = Number(match[2]);
+          if (sourcePath !== path && !result.pickSources.includes(sourcePath)) return;
+          selection = {
+            path: sourcePath, line, revision, workspaceId: target.id, tag: pick.tag, classes: pick.classes, same: pick.same,
+            ...(pick.rule ? { rule: pick.rule, ruleMatches: pick.ruleMatches } : {}), scope: selectionScope.value === 'all' ? 'all' : 'one',
+          };
+          const sharedParts: string[] = [];
+          if (pick.same > 1) sharedParts.push(`Shared by ${pick.same} elements with the same tag and classes, so a change may affect all of them.`);
+          if (pick.rule && pick.ruleMatches && pick.ruleMatches > 1) sharedParts.push(`CSS rule ${pick.rule} matches ${pick.ruleMatches} elements.`);
+          const shared = sharedParts.length ? ` ${sharedParts.join(' ')}` : '';
           selectionText.textContent = `<${pick.tag}${pick.classes ? ` class="${pick.classes}"` : ''}> at ${pick.src.replace(/:(\d+)$/, ' column $1')} · saved r${revision}.${shared}`;
           sourceButton.hidden = false;
+          askSelected.hidden = false;
+          selectionScope.hidden = false;
         };
         bridge.attach(frame, session);
       }
@@ -219,14 +259,74 @@ export function workspacePreview({
   }
   scriptToggle.onchange = () => allowed(scriptToggle);
   pickToggle.onchange = () => allowed(pickToggle);
+  compareButton.onclick = () => {
+    if (!rendered) return;
+    const current = rendered;
+    const renderer = current.scripts ? 'Sandboxed scripts' : 'Inert static';
+    compareNote.textContent = `Entry ${current.entry} · saved revision r${current.revision} · renderer ${renderer}. Viewport checks only; real-device verification is separate.`;
+    compareFrames.replaceChildren(...[390, 768, 1440].map((width) => {
+      const card = document.createElement('article');
+      card.className = 'compare-card';
+      const heading = document.createElement('h3');
+      heading.textContent = `${width} px · ${renderer} · saved r${current.revision}`;
+      const viewport = document.createElement('div');
+      viewport.className = 'compare-viewport';
+      const frame = document.createElement('iframe');
+      frame.title = `${width} px preview of ${current.entry}`;
+      frame.setAttribute('sandbox', current.frame.getAttribute('sandbox') ?? '');
+      frame.referrerPolicy = 'no-referrer';
+      frame.style.width = `${width}px`;
+      frame.srcdoc = current.markup;
+      viewport.append(frame);
+      card.append(heading, viewport);
+      return card;
+    }));
+    compareStatus.textContent = '';
+    compareDialog.showModal();
+  };
+  document.querySelector<HTMLButtonElement>('#compare-close')!.onclick = () => compareDialog.close();
+  document.querySelector<HTMLButtonElement>('#save-layout-record')!.onclick = () => {
+    if (!rendered) return;
+    const record = {
+      entry: rendered.entry,
+      revision: rendered.revision,
+      renderer: rendered.scripts ? 'sandboxed-scripts' : 'inert-static',
+      viewports: [390, 768, 1440],
+      recordedAt: new Date().toISOString(),
+      note: 'Viewport checks only; no screenshots or private content included.',
+    };
+    const url = URL.createObjectURL(new Blob([JSON.stringify(record, null, 2)], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `layout-${rendered.entry.replace(/[^a-z0-9.-]+/gi, '-')}-r${rendered.revision}.json`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    compareStatus.textContent = 'Layout record saved.';
+  };
+  const currentSelection = () => selection && workspace?.id === selection.workspaceId && workspace.revision === selection.revision ? selection : undefined;
   sourceButton.onclick = () => {
     if (!selection) return;
-    if (workspace?.id !== selection.workspaceId || workspace.revision !== selection.revision) {
+    const current = currentSelection();
+    if (!current) {
       selectionText.textContent = 'The saved page changed since this pick. Reload the preview and pick again.';
       sourceButton.hidden = true;
+      askSelected.hidden = true;
+      selectionScope.hidden = true;
       return;
     }
-    openSource(selection.path, selection.line);
+    openSource(current.path, current.line);
+  };
+  askSelected.onclick = () => {
+    if (!selection) return;
+    const current = currentSelection();
+    if (!current) {
+      selectionText.textContent = 'The saved page changed since this pick. Reload the preview and pick again.';
+      sourceButton.hidden = true;
+      askSelected.hidden = true;
+      selectionScope.hidden = true;
+      return;
+    }
+    onSelectionRequest?.({ ...current, scope: selectionScope.value === 'all' ? 'all' : 'one' });
   };
   document.querySelector<HTMLButtonElement>('#close-preview')!.onclick = () => {
     stopPreview();

@@ -221,13 +221,16 @@ async function main() {
   const report: Record<string, string> = finished && api.results[0] ? JSON.parse(api.results[0]) : {};
   const leaks = Object.entries(report).filter(([, value]) => value.startsWith('LEAK'));
   for (const label of ['parent.document', 'parent.localStorage', 'parent.global', 'top.location.read', 'top.location.write']) {
-    check(`cannot reach Studio: ${label}`, Boolean(report[label]) && !report[label].startsWith('LEAK'), report[label]);
+    const value = report[label];
+    check(`cannot reach Studio: ${label}`, typeof value === 'string' && value.length > 0 && !value.startsWith('LEAK'), value);
   }
   for (const label of ['own.localStorage', 'own.sessionStorage', 'own.cookie', 'own.indexedDB', 'own.cacheStorage', 'own.opfs', 'own.serviceWorker']) {
-    check(`no browser storage: ${label}`, Boolean(report[label]) && !report[label].startsWith('LEAK'), report[label]);
+    const value = report[label];
+    check(`no browser storage: ${label}`, typeof value === 'string' && value.length > 0 && !value.startsWith('LEAK'), value);
   }
   for (const label of ['window.open', 'window.open.canary']) {
-    check(`popups denied: ${label}`, Boolean(report[label]) && !report[label].startsWith('LEAK'), report[label]);
+    const value = report[label];
+    check(`popups denied: ${label}`, typeof value === 'string' && value.length > 0 && !value.startsWith('LEAK'), value);
   }
   check('no unexpected leak entries', leaks.length === 0, leaks.map(([k, v]) => `${k}=${v}`).join(', '));
   stop(api);
