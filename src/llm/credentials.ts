@@ -1,12 +1,14 @@
 import type { KeyStore, SavedKey } from './key-store';
 
 type Storage = Pick<KeyStore, 'save' | 'forgetAll'>;
+type Loadable = Storage & Pick<KeyStore, 'loadReport'>;
 type State = 'saving' | 'persisted' | 'failed' | 'memory-only';
 
 /** Separate in-tab values from confirmed device writes. Never expose key material to the view. */
 export class Credentials {
   readonly entries = new Map<string, SavedKey>();
   private states = new Map<string, State>();
+  private unreadable = new Set<string>();
   private listeners = new Set<() => void>();
   private store?: Storage;
   private message = '';
@@ -24,23 +26,26 @@ export class Credentials {
     this.message = this.clearing ? 'Removing saved keys…'
       : this.removalError ? 'Could not remove saved keys. Device copies may remain. Retry removal.'
       : this.loadError ? 'Could not read device keys. Reload to retry or remove saved keys.'
+      : this.unreadable.size ? 'A saved key could not be read. Enter that provider’s key again to replace it, or remove saved keys.'
       : states.includes('failed') ? 'Key storage update failed. Device copies may be outdated. Retry or remove saved keys.'
       : states.includes('saving') ? 'Saving key settings…'
       : states.includes('memory-only') ? 'Keys are kept in this tab only. Device storage is unavailable.'
       : note || (states.includes('persisted') ? 'Keys saved encrypted on this device.' : '');
     for (const listener of this.listeners) listener();
   }
-  initialize(store?: Storage, entries = new Map<string, SavedKey>()) {
+  initialize(store?: Storage, entries = new Map<string, SavedKey>(), unreadable: readonly string[] = []) {
     this.store = store;
+    this.unreadable = new Set(unreadable);
     for (const [id, value] of entries) {
       this.entries.set(id, value);
       this.states.set(id, 'persisted');
     }
     this.notify();
   }
-  async load(store?: KeyStore) {
+  async load(store?: Loadable) {
     try {
-      this.initialize(store, await store?.loadAll());
+      const report = await store?.loadReport();
+      this.initialize(store, report?.entries, report?.unreadable);
     } catch {
       this.store = store;
       this.loadError = true;
@@ -48,7 +53,7 @@ export class Credentials {
     }
   }
   get canForget() {
-    return this.loadError || this.removalError || this.states.size > 0;
+    return this.loadError || this.removalError || this.unreadable.size > 0 || this.states.size > 0;
   }
   async remember(id: string, entry: SavedKey) {
     if (this.clearing) return;
@@ -65,6 +70,7 @@ export class Credentials {
     try {
       await this.store.save(id, entry);
       if (this.entries.get(id) !== entry) return;
+      this.unreadable.delete(id);
       if (entry.key.trim()) this.states.set(id, 'persisted');
       else this.states.delete(id);
     } catch {
@@ -81,6 +87,7 @@ export class Credentials {
       await this.store?.forgetAll();
       this.entries.clear();
       this.states.clear();
+      this.unreadable.clear();
       this.removalError = false;
       this.loadError = false;
       return true;

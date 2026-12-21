@@ -566,6 +566,38 @@ test('key store: keys round-trip, are ciphertext at rest and can be forgotten', 
   eq((await store.loadAll()).size, 0, 'forget all');
 }));
 
+test('key store: one undecryptable row is reported and kept without hiding the other keys', () => withTestIndexedDB(async () => {
+  const store = (await KeyStore.open())!;
+  await store.save('openai', { key: 'sk-good-1', model: 'm' });
+  await new Promise<void>((resolve, reject) => {
+    const open = indexedDB.open('studio-keys');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const tx = open.result.transaction('keys', 'readwrite');
+      tx.objectStore('keys').put({ iv: new Uint8Array(12), data: new Uint8Array(32).buffer, model: 'x', providers: [] }, 'anthropic');
+      tx.oncomplete = () => { open.result.close(); resolve(); };
+      tx.onerror = () => reject(tx.error);
+    };
+  });
+  const report = await store.loadReport();
+  eq([...report.entries.keys()], ['openai'], 'the readable key still loads');
+  eq(report.unreadable, ['anthropic'], 'the bad row is reported');
+  eq((await store.loadReport()).unreadable, ['anthropic'], 'reading does not delete the bad row');
+
+  const keys = new Credentials();
+  await keys.load(store);
+  ok(keys.entries.get('openai')?.key === 'sk-good-1' && !keys.entries.has('anthropic'), 'good key is usable');
+  ok(keys.status().includes('could not be read') && !keys.status().includes('sk-'), 'visible notice without secrets');
+  ok(keys.canForget, 'removal stays available');
+  await keys.remember('openai', { key: 'sk-good-2', model: 'm' });
+  eq((await store.loadAll()).get('openai')?.key, 'sk-good-2', 'saving another provider still persists');
+  ok(keys.status().includes('could not be read'), 'notice stays until the bad row is replaced');
+  await keys.remember('anthropic', { key: 'sk-new-3', model: 'm' });
+  eq([...(await store.loadReport()).unreadable], [], 'a new key replaces the bad row');
+  ok(!keys.status().includes('could not be read'), 'notice clears');
+  await store.forgetAll();
+}));
+
 const listing = (over: Record<string, unknown> = {}) => ({
   id: 'deepseek/deepseek-v9-test', name: 'DeepSeek: V9 Test', context_length: 1_050_000,
   pricing: { prompt: '0.00000002', completion: '0.0000001' }, top_provider: { max_completion_tokens: 65_536 },
