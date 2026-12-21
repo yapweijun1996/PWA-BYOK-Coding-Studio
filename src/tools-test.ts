@@ -9,6 +9,8 @@ import { SpillStore } from './tools/spill-store';
 import { WasmTools } from './tools/worker-client';
 import { Combobox } from './ui/combobox';
 import { KeyStore } from './llm/key-store';
+import { Credentials } from './llm/credentials';
+import { matchesPick, openWorkspace, selectionPrompt } from './agent/workspace-target';
 import { catalogModelIds, CUSTOM_LIMITS, isKnownModel, loadEndpoints, loadModels, modelChoices, modelFromListing, PROVIDERS, realModel, routingPayload, vendorOf } from './llm/providers';
 import { classifyFailure, retryAfterMs } from './llm/failure';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
@@ -17,7 +19,7 @@ import { interactiveTools, type AskAnswer, type AskSpec } from './agent/agent-to
 import { latestTodos, parseTodos } from './agent/todo';
 import { agentPathAllowed } from './agent/path-policy';
 import { modelSummarizer } from './session/context';
-import { MemoryStore } from './vfs/store';
+import { IdbStore, MemoryStore } from './vfs/store';
 import { Workspace } from './vfs/workspace';
 import { exportZip } from './vfs/zip';
 
@@ -36,6 +38,55 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const uuid = () => crypto.randomUUID();
 
 // ---------- result-bound ----------
+test('credentials: failed writes and removals stay visible and retryable', async () => {
+  const keys = new Credentials();
+  let fail = true;
+  const write = async () => { if (fail) throw new Error('transaction aborted'); };
+  keys.initialize({ save: write, forgetAll: write });
+  const entry = { key: 'example-secret', model: 'm' };
+  await keys.remember('provider', entry);
+  ok(keys.status().includes('failed') && !keys.status().includes(entry.key), 'save error without secret');
+  ok(!(await keys.forgetAll()) && keys.canForget && keys.entries.has('provider'), 'delete failure preserves retry');
+  ok(keys.status().includes('Could not remove'), 'no false deletion success');
+  fail = false;
+  ok(await keys.forgetAll(), 'deletion retried');
+  ok(!keys.canForget && !keys.entries.size && keys.status().includes('removed'), 'confirmed deletion');
+  const memory = new Credentials();
+  await memory.remember('provider', entry);
+  ok(memory.status().includes('tab only'), 'no device claim');
+  await memory.forgetAll();
+  ok(memory.status().includes('not verified'), 'memory-only removal');
+});
+
+test('workspace: a missing backend cannot silently seed a replacement', async () => {
+  const id = 'binding-' + crypto.randomUUID();
+  const db = await IdbStore.open(id);
+  try {
+    await Workspace.open(db, { workspaceId: id });
+    localStorage.setItem(`studio-backend:${id}`, 'opfs');
+    let failure = '';
+    try { await openWorkspace(id); } catch (error) { failure = String(error); }
+    ok(failure.includes('previous workspace storage backend'), 'switch blocked');
+    eq((await Workspace.open(db, { workspaceId: id })).revision, 0, 'no replacement seed');
+  } finally {
+    localStorage.removeItem(`studio-backend:${id}`);
+    await db.destroy();
+  }
+});
+
+test('pick: only the active workspace and exact saved revision can prepare a request', async () => {
+  const workspace = await Workspace.open(new MemoryStore(), { workspaceId: 'agent' });
+  const copy = await Workspace.open(new MemoryStore(), { workspaceId: 'copy' });
+  const target = { workspace, kind: 'idb' as const };
+  const pick = { workspaceId: workspace.id, revision: 0, path: 'index.html', line: 5, tag: 'button', classes: 'cta', same: 2, scope: 'one' as const, rule: '.cta', ruleMatches: 2 };
+  ok(matchesPick(target, workspace, pick), 'active selection');
+  ok(!matchesPick(target, copy, pick) && !matchesPick(target, workspace, { ...pick, workspaceId: copy.id }), 'wrong view or id');
+  const prompt = selectionPrompt(pick);
+  ok(prompt.includes('index.html at line 5') && prompt.includes('this element only') && prompt.includes('.cta matches 2'), 'scope and rule');
+  await workspace.writeFile('index.html', new Uint8Array([1]));
+  ok(!matchesPick(target, workspace, pick), 'stale selection');
+});
+
 test('bounds: head and tail never split a surrogate pair', async () => {
   const text = 'a'.repeat(9) + '😀' + 'b'.repeat(9) + '😀' + 'c'.repeat(9);
   for (let head = 1; head < 20; head++) {

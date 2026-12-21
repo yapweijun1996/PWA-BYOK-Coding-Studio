@@ -20,7 +20,11 @@ Pi CLI is not used. Not promised: native shell, Docker, native builds, backgroun
 - **Rust owns computation only:** `(bytes/text, args) -> result`, or for the proposed engine `(input, state) -> (effects, state)`. It never touches network, storage or keys, and it cannot grant or bypass any permission. The TypeScript host performs every effect. Patch handling means parse, validate and detect conflicts; the TypeScript dispatcher decides whether to write (PRD WA-05).
 - **API keys are saved only encrypted** (decision 2026-12-19, replacing the earlier memory-only rule of PRD BY-07 and SC-03 at the owner's request: end users must not be asked to remember or retype keys). `src/llm/key-store.ts` writes each key to its own IndexedDB database (`studio-keys`) as AES-GCM ciphertext; the wrapping key is a non-extractable `CryptoKey` in the same database, so no passphrase is involved. This protects a copied database file or backup. It does **not** protect against script running in this origin, which can ask the browser to decrypt: the key is exactly as exposed as while it is typed into the page. Keys are never written to OPFS, localStorage, sessionStorage, service-worker caches, exports, the session log (redacted before writing) or WASM. **Remove saved keys** in Settings deletes them. A passphrase vault is NOT planned.
 - **The agent never holds authority.** Every tool call goes through `beforeToolCall` and the dispatcher, which checks workspace, path, operation and revision. Prompts, repo files and tool output are untrusted data (SC-07).
-- The Service Worker caches the app shell only. It never handles cross-origin traffic or credentials.
+- The Service Worker precaches the app shell and caches the preview compiler WASM on first use. The Vite plugin emits the worker only after bundle output succeeds. Cross-origin provider requests are not cached.
+- The agent coordinator wires the UI to `src/agent/change-review.ts` (review panel and cancellation) and `src/llm/model-runtime.ts` (model selection, context limits and retry timing). The panel returns a decision only. The dispatcher still consumes the approval grant and checks the workspace revision before writing.
+- `src/llm/credentials.ts` owns in-tab values, pending device operations and their status. `KeyStore` serializes persistent operations. React subscribes to the status string only; its isolated status component owns that text. The static shell mounts once. TypeScript controllers own the remaining form fields, dialogs and editor contents; never update the same DOM property from both layers.
+- `src/agent/workspace-target.ts` owns the agent target and pick validation. Local samples and restored copies are not agent targets. A pick must match the viewed handle, workspace id and revision when composed and after refresh before dispatch. Clearing the composer or loading an example drops the binding. The dispatcher independently binds each approval to its workspace, arguments and revision.
+- `openWorkspaceStore` checks existing manifests before choosing a backend. Conflicting manifests block opening. A best-effort local storage hint can veto a backend change for an agent workspace when a browser API disappears. It does not replace the manifest or authorize migration. When storage metadata has been cleared, an inaccessible backend cannot be reliably detected.
 
 ## 3. Runtime layout
 
@@ -30,7 +34,7 @@ Main thread (trusted app origin)           Web Worker (Rust WASM)              I
  pi-ai + pi-agent-core (agent loop)         patch validate / search /           origin; no keys, no app storage
  tool dispatcher + policy + approvals       path normalize
  in-memory key adapter  --fetch-->  Provider APIs (OpenAI, Anthropic, Gemini, OpenRouter, LM Studio)
- workspace service --> OPFS (file blobs) + IndexedDB (manifest, sessions, event journal)
+ workspace service --> OPFS or IndexedDB (manifest, snapshots, file blobs); IndexedDB (sessions and event journal)
 ```
 
 ## 4. Target repository layout (PRD 5.3)
@@ -42,6 +46,10 @@ crates/              studio-core (pure logic), studio-wasm (wasm-bindgen facade)
 tests/               fixtures, e2e, security
 ```
 Status 2026-12-20: the Rust engine is a Cargo workspace with `crates/studio-contract` (shared serde types), `crates/studio-core` (pure logic, no wasm-bindgen), `crates/studio-wasm` (thin wasm-bindgen facade) and `crates/studio-compiler` (independent Oxc TypeScript/JSX compiler). The workspace page now mounts a React 18 + TypeScript shell (`src/app/main.tsx`, `src/app/Shell.tsx`) synchronously and attaches the existing TypeScript controllers to its DOM ids. The target `apps/web/` and `packages/` folder split is still a later move; VFS, dispatcher, preview and test pages remain under `src/`.
+
+### Production asset budgets and [runtime measurements](RUNTIME-PROFILE.md)
+
+`npm run test:budget` measures raw bytes from the production build, not network transfer, startup time or heap usage. The baseline is about 4.29 MB of precached files (root alias excluded), including 1.12 MB of engine WASM and 0.80 MB of Vue compiler JS. The 13.98 MB esbuild WASM must stay out of precache. Limits live in `scripts/check-budget.mjs`. Investigate growth before changing a limit. For runtime comparisons record browser, hardware, cache state, project fixture and median across repeated runs; do not infer mobile performance from asset sizes.
 
 ## 5. Evidence status
 
@@ -74,10 +82,10 @@ Start the loopback mock and Vite in separate terminals.
 
 ```powershell
 node scripts/mock-llm.mjs
-npx vite --host 127.0.0.1 --port 4178 --strictPort
+npm run dev -- --port 4178 --strictPort
 ```
 
-Open `http://127.0.0.1:4178/agent-workspace.html`. In the Agent side panel, select **Code**, open **Example requests**, choose **Change the answer and update the note**, and click **Send** to open a grouped review for `src/a.js` and `src/note.txt`. The page uses separate OPFS demo workspaces for the local mock and OpenAI on the current browser origin. It requires Web Locks. Files and revisions persist across visits. Pending approvals belong to the current run.
+Open `http://127.0.0.1:4178/agent-workspace.html`. In the Agent side panel, select **Code**, open **Example requests**, choose **Change the answer and update the note**, and click **Send** to open a grouped review for `src/a.js` and `src/note.txt`. The page uses distinct local workspaces for the mock and the shared real-provider target on the current browser origin. It requires Web Locks. Files and revisions persist across visits. Pending approvals belong to the current run.
 
 The `propose_patch` tool accepts up to 16 independent put, delete, or move operations. The dispatcher normalizes paths, checks scope, and rejects duplicates, case collisions within the patch, and ancestor/descendant overlaps. One approval binds the tool and ordered operations to their workspace and base revision. The review shows the per-file changes and accepts or rejects the entire group. Input is limited to UTF-8 text, up to 256,000 bytes per file side and 1,024,000 bytes across the preview. A pending review never holds the workspace lock. The dispatcher rechecks the approval and revision, then calls `Workspace.commit` once. Commit validates the full operation list and publishes one manifest under Web Locks.
 
@@ -135,7 +143,7 @@ The preview builder parses project HTML and CSS as data. It emits allowlisted ma
 - **Bridge.** `src/tools/preview-bridge.ts` is the only channel from a frame. Messages are bounded text with channel, nonce, generation and an increasing sequence number, and the sender must be the registered frame. Types are `log`, `result` and `pick`. Console lines are tagged with the revision the Studio rendered, never one the project claims.
 - **Gate.** The "Run scripts" and "Pick" toggles are off by default. Turning one on runs a small isolation probe first and stays off if it fails. The probe is necessary, not sufficient: only the S6 suite is evidence for a configuration.
 - **Compilation.** Module scripts and `.ts`, `.tsx`, `.jsx` and `.vue` sources bundle into one script with esbuild-wasm and the Vue SFC compiler, both loaded on first use. React 18 and Vue 3 runtimes ship in the app. Other packages are reported as missing. Types are stripped, not checked. The esbuild wasm is 13.9 MB and is cached by the service worker on first preview use rather than precached at install (`scripts/m3-offline.mjs` verifies both).
-- **Pick.** In pick mode each element of the saved HTML page or compiled React/Vue component carries its source file, line and column. A click reports tag, classes, source position, how many elements share that tag and class list, and the matching CSS rule when it styles more than one element. The frame names only the page it was built from; source paths are accepted only from that render's compiled graph. Open source jumps to that line in the editor and is refused if the saved revision changed. Selection controls can switch the scope to one element or all matching elements and prefill a scoped request for the agent; the review still uses the before/after diff and approval.
+- **Pick.** In pick mode each element of the saved HTML page or compiled React/Vue component carries its source file, line and column. A click reports tag, classes, source position, how many elements share that tag and class list, and the matching CSS rule when it styles more than one element. The frame names only the page it was built from; source paths are accepted only from that render's compiled graph. Open source jumps to that line in the editor and is refused if the saved revision changed. In the active agent workspace, selection controls can switch the scope to one element or all matching elements and prefill a scoped request for the agent; the review still uses the before/after diff and approval.
 - **Run.** `node scripts/s6-run.mjs` (S6), `node scripts/m3-offline.mjs <url>` (M3 offline reload on a production build), and `node scripts/headless-agent.mjs --preview` (compile, scripts and pick flows).
 
 Run `node scripts/headless-agent.mjs --preview http://127.0.0.1:5173/agent-workspace.html` to exercise the preview in an isolated Chrome profile. Add `--offline` and use a production preview URL to verify that the saved project and its static assets reopen offline.

@@ -284,6 +284,9 @@ export function workspacePreview({
     compareStatus.textContent = '';
     compareDialog.showModal();
   };
+  compareDialog.addEventListener('close', () => {
+    if (!compareDialog.open) compareFrames.replaceChildren();
+  });
   document.querySelector<HTMLButtonElement>('#compare-close')!.onclick = () => compareDialog.close();
   document.querySelector<HTMLButtonElement>('#save-layout-record')!.onclick = () => {
     if (!rendered) return;

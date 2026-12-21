@@ -209,7 +209,41 @@ export interface OpenedStore {
   reason?: string;
 }
 
-/** Pick the best durable store this browser can really use. Never silently falls back to memory. */
+/** Reopen the backend that owns the manifest. An unreadable store is not proof of absence. */
+export async function openWorkspaceStore(id: string): Promise<OpenedStore> {
+  let opfs = false;
+  if (navigator.storage?.getDirectory) {
+    const root = await navigator.storage.getDirectory();
+    try {
+      const dir = await root.getDirectoryHandle(id);
+      await dir.getFileHandle('manifest');
+      opfs = true;
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'NotFoundError')) throw error;
+    }
+  }
+  const databases = await globalThis.indexedDB?.databases?.();
+  if (globalThis.indexedDB && (!databases || databases.some((db) => db.name === `byok-vfs-${id}`))) {
+    const store = await IdbStore.open(id);
+    let selected = false;
+    try {
+      if (await store.get('manifest')) {
+        if (opfs) throw new VfsError('CONFLICT', 'Workspace exists in OPFS and IndexedDB. Back up both copies before choosing a version.');
+        selected = true;
+        return { store, kind: 'idb', reason: 'Existing IndexedDB workspace' };
+      }
+    } finally {
+      if (!selected) store.close();
+    }
+  }
+  if (opfs) {
+    if (!opfsWritesSupported()) throw new VfsError('IO', 'Existing OPFS workspace requires a browser with writable OPFS.');
+    return { store: await OpfsStore.open(id), kind: 'opfs' };
+  }
+  return openBestStore(id);
+}
+
+/** Choose storage for a new workspace only. Use openWorkspaceStore for a stable id. */
 export async function openBestStore(workspaceDir: string, opts: { forceIdb?: boolean } = {}): Promise<OpenedStore> {
   if (!opts.forceIdb && opfsWritesSupported()) {
     try {

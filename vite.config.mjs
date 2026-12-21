@@ -18,7 +18,7 @@ const PRODUCT_INPUTS = {
 // Test pages stay available in dev (Vite serves them from the repository root) and in `vite build --mode test`.
 const TEST_PAGES = [
   's1.html', 'wasm.html', 'bench.html', 'vfs-test.html', 'multitab.html',
-  's6-isolation.html', 'm3-eval.html', 'session-test.html', 'tools-test.html',
+  's6-isolation.html', 'm3-eval.html', 'session-test.html', 'tools-test.html', 'replay-test.html',
 ];
 const TEST_INPUTS = {
   ...PRODUCT_INPUTS,
@@ -37,7 +37,7 @@ function pwaServiceWorker() {
       outDir = c.build.outDir;
       testBuild = c.mode === 'test';
     },
-    closeBundle() {
+    writeBundle() {
       const files = walk(outDir).map((p) => relative(outDir, p).replaceAll(sep, '/'))
         // The project compiler wasm is large and only used by the preview; cache it on first use instead of install.
         .filter((f) => f !== 'sw.js' && !/^assets\/esbuild-.*\.wasm$/.test(f) && (testBuild || !TEST_PAGE_SET.has(f)));

@@ -1,5 +1,14 @@
 // Generated React shell for the Coding Studio workspace page.
 // The existing TypeScript controllers attach to these DOM ids after the first synchronous render.
+import { useSyncExternalStore } from 'react';
+import { credentials } from '../llm/credentials';
+
+// Only this status island re-renders. The one-shot shell leaves editor and form state to their controllers.
+function CredentialStatus() {
+  const status = useSyncExternalStore(credentials.subscribe, credentials.status);
+  return <p id="credential-status" role="status">{status}</p>;
+}
+
 export function Shell() {
   return (
     <>
@@ -457,6 +466,7 @@ export function Shell() {
             <p id="provider-scope">
 {"The key stays in this tab."}
             </p>
+            <CredentialStatus />
             <p id="provider-saved" />
             <button id="forget-keys" className="compact" type="button" hidden>
 {"Remove saved keys"}

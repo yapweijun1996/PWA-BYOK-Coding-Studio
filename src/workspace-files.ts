@@ -8,7 +8,7 @@ import { WasmTools } from './tools/worker-client';
 import { workspaceCheckpoints } from './tools/workspace-checkpoints';
 import { workspacePreview, type SelectionRequest } from './tools/workspace-preview';
 import { readWorkspace } from './vfs/read-lock';
-import { IdbStore, OpfsStore, openBestStore, opfsWritesSupported, type StoreKind } from './vfs/store';
+import { IdbStore, openWorkspaceStore, openBestStore, opfsWritesSupported, type StoreKind } from './vfs/store';
 import { Workspace } from './vfs/workspace';
 import { DEFAULT_IMPORT_LIMITS, exportZip, planImport, type ImportPlan } from './vfs/zip';
 
@@ -250,7 +250,6 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
   let activeWorkspaceKind: StoreKind | undefined;
   let viewedWorkspace: Workspace | undefined;
   let viewedKind: StoreKind | undefined;
-  const workspaceKinds = new Map<string, StoreKind>();
   const recoveryNotices = new Set<string>();
   let workspacePaths: string[] = [];
   let selectedFilePath = '';
@@ -298,11 +297,6 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
 
   let pendingLine: { path: string; line: number } | undefined;
   const sitePreview = workspacePreview({ allowsPath: allowsExport, openSample: openPreviewSample, onClose: onClosePreview, openSource, onSelectionRequest });
-  const openStoreForId = async (id: string, kind?: StoreKind) => {
-    if (kind === 'idb') return { store: await IdbStore.open(id), kind };
-    if (kind === 'opfs') return { store: await OpfsStore.open(id), kind };
-    return openBestStore(id);
-  };
   function publishWorkspace(workspace?: Workspace, kind?: StoreKind) {
     sitePreview.setWorkspace(workspace);
     onWorkspaceChange(workspace, kind);
@@ -425,8 +419,6 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     const ids = await localWorkspaceIds();
     if (request !== restoreListRequest) return;
     const selected = workspacePicker.value;
-    workspaceKinds.clear();
-    for (const { id, kind } of ids) workspaceKinds.set(id, kind);
     workspacePicker.replaceChildren(
       new Option('Current demo workspace', ''),
       ...ids.map(({ id }) => new Option(id === PREVIEW_SAMPLE_ID ? 'Preview sample' : `Restored workspace ${id.slice(RESTORE_PREFIX.length)}`, id)),
@@ -437,8 +429,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
   async function openPreviewSample() {
     if (editing || agentWriting || archiveWorking) return;
     const request = workspaceRequest;
-    const opened = await openStoreForId(PREVIEW_SAMPLE_ID, workspaceKinds.get(PREVIEW_SAMPLE_ID));
-    workspaceKinds.set(PREVIEW_SAMPLE_ID, opened.kind);
+    const opened = await openWorkspaceStore(PREVIEW_SAMPLE_ID);
     const sample = await Workspace.open(opened.store, { workspaceId: PREVIEW_SAMPLE_ID });
     if (sample.revision === 0) {
       try {
@@ -549,8 +540,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     syntax.update('');
     fileStatus.textContent = 'Loading files…';
     try {
-      const knownKind = id ? workspaceKinds.get(id) : activeWorkspaceKind;
-      const opened = id ? await openStoreForId(id, knownKind) : undefined;
+      const opened = id ? await openWorkspaceStore(id) : undefined;
       const workspace = opened ? await Workspace.open(opened.store, { workspaceId: id }) : activeWorkspace;
       const kind = opened?.kind ?? activeWorkspaceKind;
       const paths = workspace ? await readWorkspace(workspace, () => workspace.allPaths()) : [];
@@ -894,7 +884,6 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     try {
       if (!navigator.locks) throw new Error('ZIP restore requires Web Locks');
       const opened = await openBestStore(id);
-      workspaceKinds.set(id, opened.kind);
       const store = opened.store;
       const workspace = await Workspace.open(store, { workspaceId: id });
       if (workspace.revision !== 0) throw new Error('Restore destination already exists');
@@ -944,6 +933,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
   })();
   void refreshRestores().catch((error) => { archiveStatus.textContent = message(error); });
   return {
+    get viewed() { return viewedWorkspace; },
     openPreview() {
       sitePreview.open(selectedFilePath);
     },

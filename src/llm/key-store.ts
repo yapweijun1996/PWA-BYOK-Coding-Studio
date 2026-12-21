@@ -137,19 +137,16 @@ export class KeyStore {
     });
   }
 
-  /** Every saved provider; an entry that no longer decrypts is dropped. */
+  /** Reading must never delete stored credentials, even on transient transaction failures. */
   async loadAll(): Promise<Map<string, SavedKey>> {
     return this.enqueue(async () => {
       const out = new Map<string, SavedKey>();
       const names = await run<IDBValidKey[]>(this.db, KEYS, 'readonly', (s) => s.getAllKeys());
       for (const name of names) {
-        try {
-          const row = await run<{ iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer; model: string; providers?: string[] }>(this.db, KEYS, 'readonly', (s) => s.get(name));
-          const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: row.iv }, this.aes, row.data);
-          out.set(String(name), { key: new TextDecoder().decode(plain), model: row.model, providers: row.providers ?? [] });
-        } catch {
-          await this.deleteRow(String(name)).catch(() => undefined);
-        }
+        const row = await run<{ iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer; model: string; providers?: string[] } | undefined>(this.db, KEYS, 'readonly', (s) => s.get(name));
+        if (!row) continue;
+        const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: row.iv }, this.aes, row.data);
+        out.set(String(name), { key: new TextDecoder().decode(plain), model: row.model, providers: row.providers ?? [] });
       }
       return out;
     });

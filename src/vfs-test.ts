@@ -6,7 +6,7 @@ import { PATCH_LIMITS, ToolDispatcher, type FileOperation } from './tools/dispat
 import { WasmTools } from './tools/worker-client';
 import { VfsError, type VfsErrorCode } from './vfs/errors';
 import { normalizePath } from './vfs/path';
-import { IdbStore, MemoryStore, OpfsStore, openBestStore, opfsWritesSupported, type Store } from './vfs/store';
+import { IdbStore, MemoryStore, OpfsStore, openBestStore, openWorkspaceStore, opfsWritesSupported, type Store } from './vfs/store';
 import { quotaStatus, requestPersistence, storageEstimate, Workspace } from './vfs/workspace';
 import { DEFAULT_IMPORT_LIMITS, MANIFEST_NAME, deflateRaw, exportZip, importZip, planImport, readZip, supportsDeflateRaw, writeZip } from './vfs/zip';
 import { buildRawZip, type RawEntry } from './vfs/zip-test-util';
@@ -624,6 +624,30 @@ test('tools: approved patch failure leaves every file at the old revision', asyn
 test('compat: capability probes report this browser honestly', async () => {
   eq(typeof opfsWritesSupported(), 'boolean', 'opfs probe is boolean');
   eq(await supportsDeflateRaw(), true, 'Chrome supports deflate-raw');
+}, 'memory');
+
+test('store: keep the existing backend and refuse two manifests without altering either', async () => {
+  const id = 'sticky-' + crypto.randomUUID();
+  const db = await IdbStore.open(id);
+  let opfs: OpfsStore | undefined;
+  try {
+    const original = await Workspace.open(db, { workspaceId: id });
+    await original.writeFile('old.txt', bytes('original'));
+    const opened = await openWorkspaceStore(id);
+    eq(opened.kind, 'idb', 'upgrade keeps IndexedDB');
+    if (opened.store instanceof IdbStore) opened.store.close();
+    await rejectsWith('IO', Workspace.open(db, { workspaceId: 'other' }), 'wrong identity');
+    if (!opfsWritesSupported()) return;
+    opfs = await OpfsStore.open(id);
+    const second = await Workspace.open(opfs, { workspaceId: id });
+    await second.writeFile('new.txt', bytes('second'));
+    await rejectsWith('CONFLICT', openWorkspaceStore(id), 'no silent choice');
+    eq((await original.readText('old.txt')).text, 'original', 'original preserved');
+    eq((await second.readText('new.txt')).text, 'second', 'second preserved');
+  } finally {
+    await db.destroy();
+    await opfs?.destroy();
+  }
 }, 'memory');
 
 test('compat: openBestStore uses OPFS here, and IndexedDB when forced (the Safari < 26 path)', async () => {

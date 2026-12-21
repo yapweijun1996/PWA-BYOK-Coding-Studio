@@ -1,20 +1,19 @@
 import { Agent, type AgentMessage } from '@earendil-works/pi-agent-core';
-import { createModels } from '@earendil-works/pi-ai';
 import { Combobox } from './ui/combobox';
 import { KeyStore } from './llm/key-store';
-import { CUSTOM_LIMITS, isKnownModel, isValidModelId, loadEndpoints, loadModels, modelChoices, restoreExtraModels, routingPayload, PROVIDERS, providerSpec, realModel, type RealProviderId } from './llm/providers';
+import { CUSTOM_LIMITS, isKnownModel, isValidModelId, loadEndpoints, loadModels, modelChoices, restoreExtraModels, routingPayload, PROVIDERS, providerSpec } from './llm/providers';
 import './register-service-worker';
 import { SessionDb, type SessionInfo } from './session/db';
 import { makeRecorder, newSession, openSession, type OpenedSession } from './session/open';
 import { PiEventLogger } from './session/pi-events';
 import type { AgentMode, LogEvent, TurnEndReason } from './session/types';
-import { workspaceTools, type ChangePreview } from './tools/agent-adapter';
+import { workspaceTools } from './tools/agent-adapter';
 import { ApprovalStore } from './tools/approvals';
-import { renderUnifiedDiff } from './tools/diff-view';
+import { createChangeReview } from './agent/change-review';
 import { ToolDispatcher } from './tools/dispatcher';
-import { mockModel } from './tools/mock-model';
+import { displayLimits, limitsOf, pause, requestError, retryPolicy, selectedModel } from './llm/model-runtime';
 import { SpillStore } from './tools/spill-store';
-import { estimateTokens, manageContext, modelSummarizer, type ModelLimits } from './session/context';
+import { estimateTokens, manageContext, modelSummarizer } from './session/context';
 import { agentPathAllowed } from './agent/path-policy';
 import { buildSystemPrompt } from './agent/prompt';
 import { interactiveTools, type PlanDecision } from './agent/agent-tools';
@@ -22,8 +21,10 @@ import { createInteraction } from './agent/interaction';
 import { latestTodos, type TodoItem } from './agent/todo';
 import { classifyFailure, type LlmFailure, type ResponseInfo } from './llm/failure';
 import { WasmTools } from './tools/worker-client';
-import { VfsError } from './vfs/errors';
-import { openBestStore, type StoreKind } from './vfs/store';
+import { credentials } from './llm/credentials';
+import { matchesPick, openWorkspace, selectionPrompt, type AgentTarget } from './agent/workspace-target';
+import { redactValue } from './session/recorder';
+import type { StoreKind } from './vfs/store';
 import { Workspace } from './vfs/workspace';
 import type { SelectionRequest } from './tools/workspace-preview';
 import { workspaceFiles } from './workspace-files';
@@ -54,9 +55,6 @@ const hint = document.querySelector<HTMLElement>('#agent-hint')!;
 const task = document.querySelector<HTMLSelectElement>('#task')!;
 const run = document.querySelector<HTMLButtonElement>('#run')!;
 const stop = document.querySelector<HTMLButtonElement>('#stop')!;
-const approve = document.querySelector<HTMLButtonElement>('#approve')!;
-const reject = document.querySelector<HTMLButtonElement>('#reject')!;
-const panel = document.querySelector<HTMLElement>('#review')!;
 const status = document.querySelector<HTMLElement>('#status')!;
 const connection = document.querySelector<HTMLElement>('#connection')!;
 const result = document.querySelector<HTMLElement>('#result')!;
@@ -158,115 +156,14 @@ function userText(message: AgentMessage): string {
     : message.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('\n');
 }
 
-function review(preview: ChangePreview, signal?: AbortSignal): Promise<boolean> {
-  signal?.throwIfAborted();
-  document.querySelector('#proposal')!.textContent =
-    `${preview.summary} · revision ${preview.revision} · +${preview.added} −${preview.removed}`;
-  const files = preview.files.map((file) => {
-    const article = document.createElement('article');
-    const title = document.createElement('h3');
-    const diff = document.createElement('pre');
-    title.textContent = file.title;
-    renderUnifiedDiff(diff, file.diff || 'No textual changes.');
-    article.append(title, diff);
-    return article;
-  });
-  document.querySelector('#diff')!.replaceChildren(...files);
-  panel.hidden = false;
-  setStatus('Waiting for approval');
-  showPanel('editor');
-  document.querySelector<HTMLElement>('#review-heading')!.focus();
-
-  return new Promise((resolve, rejectReview) => {
-    const clear = () => {
-      approve.onclick = reject.onclick = null;
-      signal?.removeEventListener('abort', abort);
-      panel.hidden = true;
-    };
-    const abort = () => {
-      clear();
-      rejectReview(signal?.reason);
-    };
-    approve.onclick = () => {
-      clear();
-      setStatus('Applying changes…');
-      resolve(true);
-    };
-    reject.onclick = () => {
-      clear();
-      setStatus('Change rejected');
-      resolve(false);
-    };
-    signal?.addEventListener('abort', abort, { once: true });
-  });
-}
-
-async function openWorkspace(id: string): Promise<{ workspace: Workspace; kind: StoreKind }> {
-  if (!navigator.locks) throw new Error('This demo requires Web Locks for safe workspace writes.');
-  const opened = await openBestStore(id);
-  const workspace = await Workspace.open(opened.store, { workspaceId: id });
-  if (workspace.revision === 0) {
-    try {
-      await workspace.writeFile('src/a.js', new TextEncoder().encode('export const answer = 42;\n'), { baseRevision: 0 });
-    } catch (error) {
-      // Another tab can seed the same empty workspace while this tab waits for the lock.
-      if (!(error instanceof VfsError) || error.code !== 'CONFLICT') throw error;
-      await workspace.refresh();
-    }
-  }
-  return { workspace, kind: opened.kind };
-}
-
-/** The model for the selected provider: the scripted mock, or a real provider with the user's key. */
-function selectedModel(providerId: string, apiKey: string, modelId: string) {
-  return providerSpec(providerId) ? realModel(providerId as RealProviderId, apiKey, modelId) : mockModel('http://127.0.0.1:1234/v1', mockLimits());
-}
-
-/** The mock's window can be shrunk from the page address (?mockWindow=2000&mockMaxTokens=300) for tests. */
-function mockLimits(): { contextWindow?: number; maxTokens?: number } {
-  const query = new URLSearchParams(location.search);
-  const number = (name: string) => { const n = Number(query.get(name)); return Number.isFinite(n) && n > 0 ? n : undefined; };
-  return { contextWindow: number('mockWindow'), maxTokens: number('mockMaxTokens') };
-}
-
 function formatTokens(n: number): string {
   return n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n);
 }
 
-/** Idle watchdog and backoff base. Defaults are starting values to tune; the mock page can shorten them for tests. */
-function retryPolicy(mock: boolean): { idleMs: number; baseDelayMs: number } {
-  const query = new URLSearchParams(location.search);
-  const number = (name: string) => { const n = Number(query.get(name)); return mock && Number.isFinite(n) && n > 0 ? n : undefined; };
-  return { idleMs: number('mockIdleMs') ?? 60_000, baseDelayMs: number('mockRetryMs') ?? 1000 };
-}
-
-/** A sleep that Stop can cut short. */
-function pause(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) return reject(signal.reason);
-    const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve(); }, ms);
-    const onAbort = () => { clearTimeout(timer); reject(signal.reason); };
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
-}
-
-/** The limits shown in the context indicator; a half-typed model id falls back to the provider's default instead of failing. */
-function limitsModel(providerId: string, modelId: string) {
-  try { return selectedModel(providerId, '', modelId).model; } catch { return selectedModel(providerId, '', '').model; }
-}
-
-function limitsOf(model: { contextWindow: number; maxTokens: number }): ModelLimits {
-  return { window: model.contextWindow, maxTokens: model.maxTokens };
-}
-
-function requestError(label: string, message: string): string {
-  const code = message.match(/\b(?:400|401|403|404|429|500|502|503)\b/)?.[0];
-  return code ? `${label} request failed (HTTP ${code}).` : `${label} request failed.`;
-}
-
 function main() {
-  let selectedWorkspace: Workspace | undefined;
-  let selectedWorkspaceKind: StoreKind | undefined;
+  const review = createChangeReview(setStatus, () => showPanel('editor'));
+  let target: AgentTarget | undefined;
+  let picked: SelectionRequest | undefined;
   let providerBusy = true;
   let fileEditing = false;
   let sessionDb: SessionDb | undefined;
@@ -286,8 +183,9 @@ function main() {
   };
   const updateControls = () => {
     const real = provider.value !== 'mock';
-    const available = !providerBusy && Boolean(selectedWorkspace) && session?.status === 'open';
-    newSessionButton.disabled = providerBusy || !selectedWorkspace;
+    const available = !providerBusy && !!target && session?.status === 'open';
+    newSessionButton.disabled = providerBusy || !target;
+    forgetButton.disabled = providerBusy || credentials.clearing;
     historyButton.disabled = exportLogButton.disabled = providerBusy || session?.status !== 'open';
     const online = navigator.onLine;
     const mode = selectedMode();
@@ -355,12 +253,13 @@ function main() {
         setStatus('Save or cancel the draft before asking AI');
         return;
       }
-      const selector = `<${request.tag}${request.classes ? ` class="${request.classes}"` : ''}>`;
-      const scope = request.scope === 'all' ? 'all matching elements' : 'this element only';
-      const rule = request.rule && request.ruleMatches && request.ruleMatches > 1
-        ? ` Shared CSS rule: ${request.rule} matches ${request.ruleMatches} elements.` : '';
+      if (providerBusy || !matchesPick(target, files.viewed, request)) {
+        setStatus('Ask AI requires the active agent workspace. Samples and restored copies are local only.');
+        return;
+      }
+      picked = request;
       modePicker.value = 'code';
-      promptInput.value = `Edit only ${selector} in ${request.path} at line ${request.line} from saved revision ${request.revision}. Scope: ${scope}.${rule} Keep unrelated elements, focus styles and reduced motion unchanged.`;
+      promptInput.value = selectionPrompt(request);
       updateControls();
       showPanel('agent', true);
       promptInput.focus();
@@ -370,8 +269,7 @@ function main() {
   const currentModelId = (spec: { defaultModel: string }) => modelBox.value.trim() || spec.defaultModel;
   // Every provider's key and model are kept so switching providers loses nothing. They also persist on this device,
   // encrypted (see llm/key-store.ts), so the user is not asked to retype them after a reload.
-  const saved = new Map<string, { key: string; model: string; providers?: string[] }>();
-  let keyStore: KeyStore | undefined;
+  const saved = credentials.entries;
   let shown = '';
   const secretValues = () => {
     const values = new Set<string>();
@@ -436,14 +334,14 @@ function main() {
   const remember = () => {
     if (!shown || !providerSpec(shown)) return;
     const entry = { key: keyInput.value, model: modelBox.value, providers: routeBox.values };
-    saved.set(shown, entry);
-    void keyStore?.save(shown, entry).catch(() => undefined);
+    void credentials.remember(shown, entry);
   };
   const showSaved = () => {
     const others = PROVIDERS.filter((p) => p.id !== provider.value && saved.get(p.id)?.key.trim()).map((p) => p.label);
-    savedNote.textContent = others.length ? `Keys also saved on this device: ${others.join(', ')}.` : '';
-    forgetButton.hidden = ![...saved.values()].some((e) => e.key.trim());
+    savedNote.textContent = others.length ? `Keys also available in this tab: ${others.join(', ')}.` : '';
+    forgetButton.hidden = !credentials.canForget;
   };
+  credentials.subscribe(showSaved);
   const renderSession = () => {
     sentPrompt.textContent = '';
     sentPrompt.hidden = true;
@@ -484,7 +382,7 @@ function main() {
       contextInfo.textContent = '';
       renderTodos(session.status === 'open' ? latestTodos(session.events) : []);
       if (session.status === 'open') {
-        const limits = limitsOf(limitsModel(provider.value, modelBox.value));
+        const limits = displayLimits(provider.value, modelBox.value);
         const plan = await engine.sessionPlan(session.events, limits);
         if (plan.ok) {
           const compacted = session.derived.compactions ? ` · compacted ${session.derived.compactions}×` : '';
@@ -569,7 +467,7 @@ function main() {
         exportedAt: new Date().toISOString(),
         events,
       };
-      const json = redact(JSON.stringify(payload, null, 2));
+      const json = JSON.stringify(redactValue(payload, secretValues()), null, 2);
       const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
       const link = document.createElement('a');
       link.href = url;
@@ -585,7 +483,7 @@ function main() {
   exportLogButton.onclick = () => void exportSessionLog();
   closeSessionDialog.onclick = () => sessionDialog.close();
   newSessionButton.onclick = async () => {
-    if (providerBusy || !selectedWorkspace) return;
+    if (providerBusy || !target) return;
     providerBusy = true;
     updateControls();
     try {
@@ -611,7 +509,6 @@ function main() {
   const selectWorkspace = async () => {
     const spec = providerSpec(provider.value);
     providerBusy = true;
-    remember();
     routingToken++;
     modelLoadToken++;
     shown = provider.value;
@@ -626,10 +523,7 @@ function main() {
       fillModels(spec, modelIds, restored?.model ?? '');
       noteCustomModel();
       void refreshRouting(restored?.providers ?? []);
-      const persistence = keyStore
-        ? 'and saved encrypted on this device so you do not retype it.'
-        : 'and kept only in this tab because encrypted storage is unavailable.';
-      keyScope.textContent = `The key is sent only to ${spec.label}, ${persistence} ${spec.label} receives your request and tool results from the demo workspace.`;
+      keyScope.textContent = `The key is sent only to ${spec.label}. ${spec.label} receives your request and tool results from the demo workspace. Device storage uses encryption when available.`;
     }
     showSaved();
     updateConnection();
@@ -642,13 +536,12 @@ function main() {
     void files.setActiveWorkspace(undefined);
     try {
       const active = await openWorkspace(workspaceId());
-      selectedWorkspace = active.workspace;
-      selectedWorkspaceKind = active.kind;
-      await files.setActiveWorkspace(selectedWorkspace, selectedWorkspaceKind);
+      target = active;
+      await files.setActiveWorkspace(active.workspace, active.kind);
       const opened = await loadSession(false);
       setStatus(opened ? 'Ready' : session?.status === 'refused' ? 'Session unavailable' : sessionError || 'Session unavailable');
     } catch (error) {
-      selectedWorkspace = undefined;
+      target = undefined;
       releaseSessions();
       session = undefined;
       sessionInfo.textContent = sessionError || 'Session unavailable';
@@ -692,23 +585,28 @@ function main() {
   };
   retryWorkspace.onclick = () => void selectWorkspace();
   forgetButton.onclick = async () => {
-    await keyStore?.forgetAll().catch(() => undefined);
-    saved.clear();
-    keyInput.value = '';
-    modelsStatus.textContent = 'Saved keys removed from this device.';
-    showSaved();
-    updateConnection();
+    if (providerBusy) return;
+    providerBusy = true;
+    modelLoadToken++;
+    routingToken++;
+    updateControls();
+    try {
+      if (await credentials.forgetAll()) {
+        keyInput.value = '';
+        modelsStatus.textContent = '';
+      }
+    } finally {
+      providerBusy = false;
+      updateConnection();
+    }
   };
   restoreExtraModels();
   KeyStore.open()
-    .then(async (store) => {
-      keyStore = store;
-      for (const [id, entry] of (await store?.loadAll()) ?? []) if (providerSpec(id)) saved.set(id, entry);
-    })
-    .catch(() => undefined)
+    .then((store) => credentials.load(store))
     .finally(() => void selectWorkspace());
 
   promptInput.oninput = () => {
+    if (!promptInput.value.trim()) picked = undefined;
     task.value = '';
     run.textContent = 'Send';
     updateControls();
@@ -716,6 +614,7 @@ function main() {
   task.onchange = () => {
     const example = prompts[task.value];
     if (!example) return;
+    picked = undefined;
     promptInput.value = example;
     run.textContent = 'Send';
     updateControls();
@@ -734,7 +633,7 @@ function main() {
 
   form.onsubmit = async (event) => {
     event.preventDefault();
-    const workspace = selectedWorkspace;
+    const workspace = target?.workspace;
     const request = promptInput.value;
     const mode = selectedMode();
     const allowWrites = mode === 'code';
@@ -755,6 +654,27 @@ function main() {
     if (!sessionDb || session?.status !== 'open') {
       setStatus('Start a new session first');
       return;
+    }
+    if (!target || session.info.workspaceId !== workspace.id || workspaceId() !== workspace.id) {
+      setStatus('Workspace and session differ. Reopen the workspace.');
+      return;
+    }
+    if (picked) {
+      providerBusy = true;
+      updateControls();
+      try {
+        await workspace.refresh();
+        if (!matchesPick(target, files.viewed, picked) || (allowWrites && fileEditing)) {
+          setStatus('Workspace changed. Pick again or clear the draft.');
+          return;
+        }
+      } catch {
+        setStatus('Could not verify the selected workspace. Request not sent.');
+        return;
+      } finally {
+        providerBusy = false;
+        updateControls();
+      }
     }
     stop.disabled = false;
     providerBusy = true;
@@ -902,7 +822,7 @@ function main() {
         ? [{ role: 'system' as const, content: `Mode changed. ${modes[mode].instruction}`, timestamp: Date.now() }, userMessage]
         : [userMessage]);
       await workspace.refresh();
-      await files.setActiveWorkspace(workspace, selectedWorkspaceKind);
+      await files.setActiveWorkspace(workspace, target.kind);
       // Failures: one mapper turns the last answer into a code; the engine decides whether and when to retry.
       const notes: string[] = [];
       let failure: LlmFailure | undefined;
@@ -1001,6 +921,7 @@ function main() {
       stop.disabled = true;
       // An approved plan ends the run in Plan mode; the user applies it in Code mode, which is only selected here, never by the model.
       const planApproved = planDecision === 'approved';
+      if (!keepDraft) picked = undefined;
       if (keepDraft) promptInput.value = request;
       if (planApproved) {
         modePicker.value = 'code';

@@ -1063,7 +1063,20 @@ async function runProviders() {
   assert.equal(await evaluate(tab, "document.querySelector('#provider-key').value"), 'sk-fake-openrouter');
   await sendText(tab, 'Echo sk-fake-openai please', 'ask');
   assert.equal((await finished(tab)).status, 'Remove the API key from your request', 'restored keys are still guarded');
+  await evaluate(tab, `{
+    const clear = IDBObjectStore.prototype.clear;
+    IDBObjectStore.prototype.clear = function () {
+      if (this.name !== 'keys') return clear.call(this);
+      IDBObjectStore.prototype.clear = clear;
+      this.transaction.abort();
+      throw new Error('Injected transaction failure');
+    };
+  }`);
   await click(tab, '#forget-keys');
+  await waitFor('failed deletion is visible', () => evaluate(tab, "document.querySelector('#credential-status').textContent.includes('Could not remove') && !document.querySelector('#forget-keys').disabled"));
+  assert.equal(await evaluate(tab, "document.querySelector('#provider-key').value"), 'sk-fake-openrouter');
+  await click(tab, '#forget-keys');
+  await waitFor('device deletion confirmed', () => evaluate(tab, "document.querySelector('#credential-status').textContent.includes('removed from this device')"));
   assert.equal(await evaluate(tab, "document.querySelector('#provider-key').value"), '');
   await reloadReady(tab);
   await installStub();
@@ -1637,7 +1650,11 @@ async function runStaticPreview() {
       && document.querySelector('#compare-note').textContent.includes('Inert static');
   })()`));
   await click(tab, '#compare-close');
-  assert.equal(await evaluate(tab, "document.querySelector('#compare-dialog').open"), false);
+  await waitFor('comparison frames released', () => evaluate(tab, "!document.querySelector('#compare-dialog').open && !document.querySelector('#compare-frames iframe')"));
+  await click(tab, '#compare-preview');
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, tab);
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }, tab);
+  await waitFor('Escape releases comparison frames', () => evaluate(tab, "!document.querySelector('#compare-dialog').open && !document.querySelector('#compare-frames iframe')"));
   assert.equal(await evaluate(tab, `(() => {
     const iframe = document.querySelector('#preview-stage iframe');
     return iframe.getAttribute('sandbox') === '' && iframe.contentDocument === null
@@ -1865,14 +1882,10 @@ console.log(_);`).toString('base64'),
       return text.includes('<button class="cta primary"> at site/cta.html:5') && text.includes('Shared by 2 elements')
         && text.includes('CSS rule .cta matches 2 elements');
     })()`));
+    const priorDraft = await evaluate(tab, "document.querySelector('#agent-prompt').value");
     await click(tab, '#ask-selected');
-    await waitFor('scoped selection prepares a code request', () => evaluate(tab, `(() => {
-      const prompt = document.querySelector('#agent-prompt').value;
-      return document.querySelector('#agent-mode').value === 'code'
-        && prompt.includes('<button class="cta primary"> in site/cta.html at line 5')
-        && prompt.includes('Scope: this element only')
-        && prompt.includes('Shared CSS rule: .cta matches 2 elements');
-    })()`));
+    await waitFor('sample cannot target agent workspace', () => evaluate(tab, "document.querySelector('#status').textContent.includes('active agent workspace')"));
+    assert.equal(await evaluate(tab, "document.querySelector('#agent-prompt').value"), priorDraft);
     await click(tab, '#open-source');
     await waitFor('editor opens the picked line', () => evaluate(tab, `(() => {
       const editor = document.querySelector('#file-preview');
@@ -2153,7 +2166,10 @@ try {
       resolve(reply);
     }
   });
-  if (useOpenAI) await runOpenAI();
+  if (args.includes('--profile')) {
+    const { runtimeProfile } = await import('./runtime-profile.mjs');
+    await runtimeProfile({ send, evaluate, waitFor, url });
+  } else if (useOpenAI) await runOpenAI();
   else if (previewOnly) await runStaticPreview();
   else if (sessionOnly) await runSession();
   else if (toolsOnly) await runTools();

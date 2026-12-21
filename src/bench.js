@@ -30,10 +30,14 @@ async function benchDiff(n, rate) {
   const a = makeLines(n, 7); const b = mutate(a, rate, 9);
   const oldT = a.join(''), newT = b.join('');
   const js = await timed(async () => jsCounts(diffLines(oldT, newT)), 3);
-  let computeMs = 0;
-  const wasm = await timed(async () => { const d = await call('diff', { old: oldT, new: newT, context: 3 }); computeMs = d.computeMs; return d.result; }, 3);
+  const computeMs = [];
+  const wasm = await timed(async () => {
+    const d = await call('diff', { old: oldT, new: newT, context: 3 });
+    computeMs.push(d.computeMs);
+    return d.result;
+  }, 3);
   const parity = js.last.added === wasm.last.added && js.last.removed === wasm.last.removed && wasm.last.added + wasm.last.removed > 0;
-  return { case: `${n} lines, ${rate * 100}% edited (${(oldT.length / 1048576).toFixed(2)} MB)`, parity, changes: wasm.last.added + wasm.last.removed, jsdiffMs: r1(js.ms), wasmRoundTripMs: r1(wasm.ms), wasmComputeOnlyMs: r1(computeMs), winner: js.ms <= wasm.ms ? 'jsdiff' : 'wasm' };
+  return { case: `${n} lines, ${rate * 100}% edited (${(oldT.length / 1048576).toFixed(2)} MB)`, parity, changes: wasm.last.added + wasm.last.removed, jsdiffMs: r1(js.ms), wasmRoundTripMs: r1(wasm.ms), wasmComputeOnlyMs: r1(median(computeMs)), winner: js.ms <= wasm.ms ? 'jsdiff' : 'wasm' };
 }
 
 (async () => {

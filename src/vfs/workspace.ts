@@ -126,6 +126,7 @@ export class Workspace {
     const lockName = `byok-ws:${opts.workspaceId}`;
     const run = async () => {
       let manifest = await Workspace.loadManifest(store);
+      if (manifest && manifest.workspaceId !== opts.workspaceId) throw new VfsError('IO', 'Manifest belongs to another workspace');
       if (!manifest) {
         manifest = { schema: 1, workspaceId: opts.workspaceId, revision: 0, files: copyFiles() };
         await store.put('manifest', enc.encode(JSON.stringify(manifest)));
@@ -218,7 +219,8 @@ export class Workspace {
   async refresh(): Promise<void> {
     const m = await Workspace.loadManifest(this.store);
     // Never move the in-memory manifest backwards if a slower read returns an older revision.
-    if (m && m.revision >= this.manifest.revision) this.manifest = m;
+    if (!m || m.workspaceId !== this.id) throw new VfsError('IO', 'Workspace manifest missing or mismatched');
+    if (m.revision >= this.manifest.revision) this.manifest = m;
   }
 
   private exclusive<T>(fn: () => Promise<T>): Promise<T> {

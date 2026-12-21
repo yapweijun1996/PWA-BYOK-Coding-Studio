@@ -4,8 +4,8 @@ import type { AgentEvent } from '@earendil-works/pi-agent-core';
 import { SessionDb, SessionLogError } from './session/db';
 import { makeRecorder, newSession, openSession, type SessionEngine } from './session/open';
 import { PiEventLogger } from './session/pi-events';
-import { SessionRecorder } from './session/recorder';
-import { SESSION_FORMAT_VERSION, type DeriveResult, type LogEvent, type NewEvent, type RepairResult, type ValidateResult } from './session/types';
+import { redactValue, SessionRecorder } from './session/recorder';
+import { SESSION_FORMAT_VERSION, type DeriveResult, type LogEvent, type RepairResult, type ValidateResult } from './session/types';
 import { WasmTools } from './tools/worker-client';
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -177,6 +177,13 @@ test('recorder: secrets are redacted (plain, nested, quote and backslash)', asyn
   const toolEvent = events[2]!;
   assert(toolEvent.type === 'tool/result', 'tool result stored');
   eq(toolEvent.data, { message: { ...toolResult('c1', 'x'), content: [{ type: 'text', text: 'out: [redacted] and [redacted]' }], details: { nested: { deep: ['[redacted]'] } } } }, 'tool result otherwise unchanged');
+});
+
+test('export: redaction preserves numeric fields and valid JSON', async () => {
+  const payload = { seq: 123, time: 1234, nested: ['key 123', 'a"b'] };
+  const json = JSON.stringify(redactValue(payload, ['123', 'a"b']));
+  eq(JSON.parse(json), { seq: 123, time: 1234, nested: ['key [redacted]', '[redacted]'] }, 'export round trip');
+  eq(payload.nested[0], 'key 123', 'source untouched');
 });
 
 test('recorder: a numeric secret redacts string values without corrupting envelope fields', async ({ db, ws }) => {

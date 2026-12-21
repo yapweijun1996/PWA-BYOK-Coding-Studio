@@ -2,7 +2,7 @@
 import { SessionLogError, type SessionDb } from './db';
 import type { LogEvent, NewEvent } from './types';
 
-function redactValue(value: unknown, secrets: readonly string[]): unknown {
+export function redactValue(value: unknown, secrets: readonly string[]): unknown {
   if (typeof value === 'string') {
     let out = value;
     for (const secret of secrets) out = out.split(secret).join('[redacted]');
@@ -10,7 +10,7 @@ function redactValue(value: unknown, secrets: readonly string[]): unknown {
   }
   if (Array.isArray(value)) return value.map((item) => redactValue(item, secrets));
   if (value && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
+    const out: Record<string, unknown> = Object.create(null);
     for (const [key, item] of Object.entries(value)) out[key] = redactValue(item, secrets);
     return out;
   }
