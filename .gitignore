@@ -3,3 +3,4 @@ dist
 target
 src/wasm
 /.env
+.pi-glla/
