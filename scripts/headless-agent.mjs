@@ -444,6 +444,13 @@ async function pressSaveShortcut(tab, modifier) {
   await send('Input.dispatchKeyEvent', { type: 'keyUp', ...key }, tab);
 }
 
+async function pressKey(tab, key, code, windowsVirtualKeyCode, modifiers = 0, text) {
+  const event = { key, code, windowsVirtualKeyCode, modifiers };
+  // Implicit form submission needs a keyDown that carries text.
+  await send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...event, ...(text ? { text } : {}) }, tab);
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event }, tab);
+}
+
 async function runManualEditing() {
   const first = await open();
   const second = await open();
@@ -461,10 +468,26 @@ async function runManualEditing() {
   assert.equal((await state(first)).revision, originalRevision);
   await setFilter(first, '#file-preview', Array.from({ length: 80 }, (_, i) => `Line ${i + 1}`).join('\n'));
   assert.match(await evaluate(first, "document.querySelector('#file-line-numbers').textContent"), /^1\n2\n3\n/);
-  await evaluate(first, `{
-    document.querySelector('#file-line-input').value = '35';
-    document.querySelector('#file-line-form').requestSubmit();
-  }`);
+  const lineForm = () => evaluate(first, `({
+    hidden: document.querySelector('#file-line-form').hidden,
+    expanded: document.querySelector('#open-line-form').getAttribute('aria-expanded'),
+    focus: document.activeElement.id,
+  })`);
+  const closed = { hidden: true, expanded: 'false', focus: 'file-preview' };
+  const opened = { hidden: false, expanded: 'true', focus: 'file-line-input' };
+  await evaluate(first, "document.querySelector('#file-preview').focus()");
+  assert.deepEqual(await lineForm(), closed, 'the line form starts hidden');
+  await pressKey(first, 'g', 'KeyG', 71, 4);
+  assert.deepEqual(await lineForm(), closed, 'Cmd+G is left to the browser');
+  await pressKey(first, 'g', 'KeyG', 71, 2);
+  assert.deepEqual(await lineForm(), opened);
+  await pressKey(first, 'Escape', 'Escape', 27);
+  assert.deepEqual(await lineForm(), closed);
+  await click(first, '#open-line-form');
+  assert.deepEqual(await lineForm(), opened);
+  await send('Input.insertText', { text: '35' }, first);
+  await pressKey(first, 'Enter', 'Enter', 13, 0, '\r');
+  assert.deepEqual(await lineForm(), closed, 'Enter jumps and hides the form');
   assert.equal(await evaluate(first, `(() => {
     const editor = document.querySelector('#file-preview');
     return document.activeElement === editor && editor.selectionStart === editor.value.indexOf('Line 35')

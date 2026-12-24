@@ -7,6 +7,7 @@ import { WasmTools } from './tools/worker-client';
 import { VfsError, type VfsErrorCode } from './vfs/errors';
 import { normalizePath } from './vfs/path';
 import { IdbStore, MemoryStore, OpfsStore, openBestStore, openWorkspaceStore, opfsWritesSupported, type Store } from './vfs/store';
+import { formatStorageSize, storageSummary } from './tools/storage-summary';
 import { quotaStatus, requestPersistence, storageEstimate, Workspace } from './vfs/workspace';
 import { DEFAULT_IMPORT_LIMITS, MANIFEST_NAME, deflateRaw, exportZip, importZip, planImport, readZip, supportsDeflateRaw, writeZip } from './vfs/zip';
 import { buildRawZip, type RawEntry } from './vfs/zip-test-util';
@@ -664,6 +665,21 @@ test('compat: openBestStore uses OPFS here, and IndexedDB when forced (the Safar
   eq((await again.readText('a.txt')).text, 'through IndexedDB', 'persisted through the fallback');
   await forced.store.destroy();
 }, 'memory');
+
+test('status bar: storage sizes are readable and never round up to 1000 of a unit', async () => {
+  const cases: [number, string][] = [
+    [0, '0 B'], [1, '1 B'], [999, '999 B'], [1000, '1 KB'], [1536, '1.54 KB'],
+    [999_499, '999 KB'], [999_500, '1 MB'], [803_249_956, '803 MB'], [11_540_668_196, '11.5 GB'],
+    [999_999_999_999, '1 TB'], [5e15, '5000 TB'], [-1, '0 B'], [Number.NaN, '0 B'],
+  ];
+  for (const [bytes, text] of cases) eq(formatStorageSize(bytes), text, `${bytes} bytes`);
+  const open = storageSummary(803_249_956, 11_540_668_196, false);
+  eq(open.text, '803 MB of 11.5 GB used · Browser may clear storage', 'unprotected text');
+  assert(open.title.includes('803,249,956 of 11,540,668,196 bytes used (7%). Not persisted'), 'exact figures and meaning');
+  const kept = storageSummary(0, 0, true);
+  eq(kept.text, '0 B of 0 B used · Storage protected', 'protected text');
+  assert(kept.percent === 0 && kept.title.includes('Persisted:'), 'empty quota');
+});
 
 test('compat: persistence request and quota levels', async () => {
   const p = await requestPersistence();

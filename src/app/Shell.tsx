@@ -28,29 +28,34 @@ export function Shell() {
       <main className="workbench">
         <nav className="panel-links" aria-label="Workspace panels">
           <button type="button" data-panel="files" aria-controls="files-pane" title="Files">
-            <span className="activity-files" aria-hidden="true" />
+            <svg className="activity-icon activity-files" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+            </svg>
             <span className="activity-label">
 {"Files"}
             </span>
           </button>
           <button type="button" data-panel="editor" aria-controls="editor-pane" aria-current="true" title="Editor">
-            <span className="activity-editor" aria-hidden="true">
-{"</>"}
-            </span>
+            <svg className="activity-icon activity-editor" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="m8 7-5 5 5 5M16 7l5 5-5 5M14 5l-4 14" />
+            </svg>
             <span className="activity-label">
 {"Editor"}
             </span>
           </button>
           <button type="button" data-panel="preview" aria-controls="preview-pane" title="Preview">
-            <span className="activity-preview" aria-hidden="true" />
+            <svg className="activity-icon activity-preview" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
             <span className="activity-label">
 {"Preview"}
             </span>
           </button>
           <button type="button" data-panel="agent" aria-controls="agent-pane" title="Agent">
-            <span className="activity-agent" aria-hidden="true">
-{"✦"}
-            </span>
+            <svg className="activity-icon activity-agent" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M11 4l2 6 6 2-6 2-2 6-2-6-6-2 6-2zM19 3v4M17 5h4" />
+            </svg>
             <span className="activity-label">
 {"Agent"}
             </span>
@@ -76,7 +81,7 @@ export function Shell() {
             </label>
             <select id="file-workspace">
               <option value="">
-{"Current demo workspace"}
+{"My workspace"}
               </option>
             </select>
             <label className="sr-only" htmlFor="file-filter">
@@ -133,13 +138,13 @@ export function Shell() {
             </p>
           </div>
           <div id="file-editor" hidden>
-            <form id="file-line-form">
+            <form id="file-line-form" hidden>
               <label htmlFor="file-line-input">
-{"Line"}
+{"Line number"}
               </label>
               <input id="file-line-input" type="number" inputMode="numeric" min="1" step="1" required />
               <button className="compact" type="submit">
-{"Go to line"}
+{"Go"}
               </button>
             </form>
             <div id="file-gutter" aria-hidden="true">
@@ -175,7 +180,12 @@ export function Shell() {
             </div>
             <div id="diff" />
           </section>
-          <p id="file-status" className="editor-status" role="status" />
+          <div className="editor-status">
+            <p id="file-status" role="status" />
+            <button id="open-line-form" className="compact" type="button" aria-controls="file-line-form" aria-expanded="false" aria-keyshortcuts="Control+G" title="Go to line (Ctrl+G)">
+{"Go to line"}
+            </button>
+          </div>
         </section>
         <section id="preview-pane" className="pane preview-pane" aria-labelledby="preview-heading" hidden>
           <div className="pane-heading">
