@@ -2363,6 +2363,60 @@ async function runPaneResize() {
   console.log('PASS pane separators drag, persist, reset, follow the keyboard, keep limits and hide when stacked');
 }
 
+// Appearance: System follows the OS, an explicit choice wins and is set before the app runs, and the chrome colour follows.
+async function runTheme() {
+  const { browserContextId } = await send('Target.createBrowserContext', {});
+  const emulate = (tab, scheme) => send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] }, tab);
+  const look = (tab) => evaluate(tab, `(() => {
+    const header = getComputedStyle(document.querySelector('.studio-bar')).backgroundColor.match(/\\d+/g).map(Number);
+    return {
+      theme: document.documentElement.dataset.theme,
+      choice: document.querySelector('#theme').value,
+      scheme: getComputedStyle(document.documentElement).colorScheme,
+      matches: document.querySelector('meta[name="theme-color"]').content === '#' + header.map((v) => v.toString(16).padStart(2, '0')).join(''),
+    };
+  })()`);
+  const becomes = async (tab, theme, choice) => {
+    await waitFor(`${choice} showing ${theme}`, async () => (await look(tab)).theme === theme && (await look(tab)).choice === choice);
+    assert.deepEqual(await look(tab), { theme, choice, scheme: theme, matches: true });
+  };
+  const choose = (tab, value) => evaluate(tab, `{ const t = document.querySelector('#theme'); t.value = ${JSON.stringify(value)}; t.dispatchEvent(new Event('change')); }`);
+  const tab = await open(url.href, NEEDS_KEY, browserContextId);
+  await emulate(tab, 'dark');
+  await becomes(tab, 'dark', 'system');
+  await emulate(tab, 'light');
+  await becomes(tab, 'light', 'system');
+
+  const other = await open(url.href, NEEDS_KEY, browserContextId);
+  await emulate(other, 'light');
+  await choose(tab, 'dark');
+  await becomes(tab, 'dark', 'dark');
+  await becomes(other, 'dark', 'dark');
+  await emulate(tab, 'dark');
+  await emulate(tab, 'light');
+  await becomes(tab, 'dark', 'dark');
+
+  // Recorded as <body> appears, before any module has run. The choice is the opposite of the emulated system.
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `new MutationObserver((_, observer) => {
+    if (!document.body) return;
+    window.__firstPaint = [document.documentElement.dataset.theme, document.querySelector('meta[name="theme-color"]').content,
+      document.querySelector('#root')?.childElementCount ?? 0];
+    observer.disconnect();
+  }).observe(document, { childList: true, subtree: true });` }, tab);
+  await reloadReady(tab, NEEDS_KEY);
+  assert.deepEqual(await evaluate(tab, 'window.__firstPaint'), ['dark', '#191c25', 0], 'the saved theme is set before the app renders');
+  await becomes(tab, 'dark', 'dark');
+  await choose(tab, 'light');
+  await emulate(tab, 'dark');
+  await reloadReady(tab, NEEDS_KEY);
+  assert.deepEqual((await evaluate(tab, 'window.__firstPaint')).slice(0, 2), ['light', '#f4f5f9']);
+  await becomes(tab, 'light', 'light');
+  await choose(tab, 'system');
+  await becomes(tab, 'dark', 'system');
+  await send('Target.disposeBrowserContext', { browserContextId });
+  console.log('PASS theme follows the system or the saved choice across tabs and reloads, with no flash and a matching theme-color');
+}
+
 async function runFull() {
   if (testOfflineReload) await runOfflineReload();
   await runComposer();
@@ -2555,7 +2609,10 @@ try {
   else if (contextOnly) await runContext();
   else if (llmOnly) await runLlm();
   else if (featuresOnly) await runFeatures();
-  else if (providersOnly) await runProviders();
+  else if (providersOnly) {
+    await runProviders();
+    await runTheme();
+  }
   else await runFull();
   assert.deepEqual(unexpected, [], 'no unexpected provider request');
 } finally {

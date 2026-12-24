@@ -9,6 +9,9 @@ import { SpillStore } from './tools/spill-store';
 import { WasmTools } from './tools/worker-client';
 import { Combobox } from './ui/combobox';
 import { layoutPanes, PANE_STORAGE_KEY, readPaneWidths, savePaneWidths } from './ui/pane-resize';
+import { initTheme, readTheme, THEME_STORAGE_KEY } from './ui/theme';
+import workspaceCss from './agent-workspace.css?raw';
+import workspaceHtml from '../agent-workspace.html?raw';
 import { KeyStore } from './llm/key-store';
 import { Credentials } from './llm/credentials';
 import { matchesPick, openWorkspace, selectionPrompt } from './agent/workspace-target';
@@ -839,6 +842,121 @@ test('pane resize: corrupt, out-of-range and blocked storage are ignored', async
     Object.defineProperty(globalThis, 'localStorage', { value: real, configurable: true });
     if (before === null) real.removeItem(PANE_STORAGE_KEY);
     else real.setItem(PANE_STORAGE_KEY, before);
+  }
+});
+
+// ---------- theme ----------
+// Resolves the real custom properties of one theme in an isolated document, so this page keeps its own style.
+async function palette(theme: 'light' | 'dark') {
+  const frame = document.createElement('iframe');
+  frame.hidden = true;
+  document.body.append(frame);
+  const page = frame.contentDocument!;
+  page.documentElement.dataset.theme = theme;
+  const style = page.createElement('style');
+  // ?raw keeps the file's byte order mark, which would spoil the first rule.
+  style.textContent = workspaceCss.replace(/^\uFEFF/, '');
+  page.head.append(style);
+  const probe = page.createElement('div');
+  page.body.append(probe);
+  const color = (name: string) => {
+    ok(frame.contentWindow!.getComputedStyle(page.documentElement).getPropertyValue(`--${name}`).trim(), `--${name} is defined`);
+    probe.style.color = `var(--${name})`;
+    const [r, g, b, a = 1] = frame.contentWindow!.getComputedStyle(probe).color.match(/[\d.]+/g)!.map(Number);
+    return { r: r!, g: g!, b: b!, a };
+  };
+  return { color, remove: () => frame.remove() };
+}
+type Rgba = { r: number; g: number; b: number; a: number };
+const over = (top: Rgba, under: Rgba, alpha = top.a): Rgba => ({
+  r: top.r * alpha + under.r * (1 - alpha), g: top.g * alpha + under.g * (1 - alpha), b: top.b * alpha + under.b * (1 - alpha), a: 1,
+});
+function contrast(a: Rgba, b: Rgba) {
+  const luminance = ({ r, g, b }: Rgba) => [r, g, b]
+    .map((v) => v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)
+    .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i]!, 0);
+  const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (high! + 0.05) / (low! + 0.05);
+}
+const SURFACES = ['background', 'panel', 'panel-muted', 'editor', 'button-hover'];
+// [foreground, backgrounds, minimum ratio]: 4.5 for text, 3 for input borders and focus indicators (WCAG AA).
+const PAIRS: [string, string[], number][] = [
+  ['text', [...SURFACES, 'stage', 'code-selection'], 4.5],
+  ['muted', [...SURFACES, 'stage'], 4.5],
+  ['accent', ['background', 'panel', 'panel-muted', 'editor'], 4.5],
+  ['success', ['panel', 'editor'], 4.5],
+  ['warning', ['panel', 'editor'], 4.5],
+  ['error', ['panel', 'editor'], 4.5],
+  ['ink', ['accent', 'accent-strong'], 4.5],
+  ['brand-text', ['brand-bg'], 4.5],
+  ['selected-text', ['selected-bg', 'selected-hover-bg'], 4.5],
+  ...['keyword', 'number', 'string', 'title', 'comment', 'builtin']
+    .map((token): [string, string[], number] => [`syntax-${token}`, ['editor'], 4.5]),
+  ['line-number', ['editor'], 4.5],
+  ['diff-added-text', ['diff-added-bg'], 4.5],
+  ['diff-removed-text', ['diff-removed-bg'], 4.5],
+  ['control-border', ['panel', 'panel-muted', 'editor'], 3],
+  ['accent', SURFACES, 3],
+  ['editor-focus', ['editor'], 3],
+  ['panel-focus', ['panel'], 3],
+];
+
+for (const theme of ['dark', 'light'] as const) {
+  test(`theme: ${theme} palette meets WCAG AA contrast`, async () => {
+    const { color, remove } = await palette(theme);
+    try {
+      const low: string[] = [];
+      const check = (label: string, ratio: number, minimum: number) => { if (ratio < minimum) low.push(`${label} ${ratio.toFixed(2)} < ${minimum}`); };
+      for (const [front, backs, minimum] of PAIRS) {
+        for (const back of backs) check(`${front} on ${back}`, contrast(color(front), color(back)), minimum);
+      }
+      // The highlighted combo row is translucent over the list; finished todos are drawn at .7 opacity.
+      check('text on accent-soft', contrast(color('text'), over(color('accent-soft'), color('panel'))), 4.5);
+      check('completed todo', contrast(over(color('text'), color('panel'), 0.7), color('panel')), 4.5);
+      eq(low, [], theme);
+    } finally { remove(); }
+  });
+}
+
+test('theme: colours live only in the two palettes, and the pre-paint script matches the header', async () => {
+  const rules = workspaceCss.replace(/\/\*[\s\S]*?\*\//g, '').replace(/:root(\[data-theme="light"\])? \{[^}]*\}/g, '')
+    .replace(/var\(--backdrop, #[0-9a-f]+\)/g, '');
+  const values = [...rules.matchAll(/:\s*([^;{}]+)[;}]/g)].map((match) => match[1]!);
+  eq(values.filter((value) => /#[0-9a-f]{3,8}\b|\b(rgba?|hsla?)\(|\b(white|black)\b(?!-)/i.test(value)), [], 'literal colours');
+  for (const theme of ['dark', 'light'] as const) {
+    const { color, remove } = await palette(theme);
+    const { r, g, b } = color('panel');
+    remove();
+    const hex = '#' + [r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('');
+    ok(workspaceHtml.includes(`'${hex}'`), `${theme} theme-color ${hex} is in agent-workspace.html`);
+  }
+});
+
+test('theme: corrupt and blocked storage fall back to System, and a blocked choice still applies', async () => {
+  const before = localStorage.getItem(THEME_STORAGE_KEY);
+  const themeBefore = document.documentElement.dataset.theme;
+  const real = globalThis.localStorage;
+  const control = document.createElement('select');
+  control.innerHTML = '<option value="system"></option><option value="light"></option><option value="dark"></option>';
+  try {
+    for (const raw of ['', 'Light', 'null', '{"theme":"dark"}']) {
+      real.setItem(THEME_STORAGE_KEY, raw);
+      eq(readTheme(), 'system', raw);
+    }
+    real.setItem(THEME_STORAGE_KEY, 'light');
+    eq(readTheme(), 'light', 'stored choice');
+    Object.defineProperty(globalThis, 'localStorage', { get() { throw new Error('blocked'); }, configurable: true });
+    eq(readTheme(), 'system', 'blocked read');
+    initTheme(control);
+    control.value = 'dark';
+    control.dispatchEvent(new Event('change'));
+    eq([control.value, document.documentElement.dataset.theme], ['dark', 'dark'], 'applied without storage');
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', { value: real, configurable: true });
+    if (before === null) real.removeItem(THEME_STORAGE_KEY);
+    else real.setItem(THEME_STORAGE_KEY, before);
+    if (themeBefore === undefined) delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = themeBefore;
   }
 });
 

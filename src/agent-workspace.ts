@@ -29,6 +29,7 @@ import { Workspace } from './vfs/workspace';
 import type { SelectionRequest } from './tools/workspace-preview';
 import { workspaceFiles } from './workspace-files';
 import { initPaneResize } from './ui/pane-resize';
+import { initTheme } from './ui/theme';
 import { EXAMPLES, type Example } from './agent/examples';
 
 // One workspace serves every real provider (the id keeps its first name so existing browsers keep their files).
@@ -163,6 +164,7 @@ function formatTokens(n: number): string {
 
 function main() {
   initPaneResize(document.querySelector<HTMLElement>('.workbench')!);
+  initTheme(document.querySelector<HTMLSelectElement>('#theme')!);
   const review = createChangeReview(setStatus, () => showPanel('editor'));
   let target: AgentTarget | undefined;
   let picked: SelectionRequest | undefined;

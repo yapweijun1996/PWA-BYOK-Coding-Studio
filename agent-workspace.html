@@ -4,6 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#191c25">
+  <script>
+    (function () {
+      var theme;
+      try { theme = localStorage.getItem('studio-theme'); } catch (error) { /* blocked storage: follow the system */ }
+      if (theme !== 'light' && theme !== 'dark') theme = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+      document.documentElement.dataset.theme = theme;
+      document.querySelector('meta[name="theme-color"]').content = theme === 'light' ? '#f4f5f9' : '#191c25';
+    })();
+  </script>
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://api.openai.com https://api.anthropic.com https://openrouter.ai ws://127.0.0.1:* ws://localhost:*; worker-src 'self' blob:; frame-src about:; manifest-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
   <title>Coding Studio &middot; Workspace</title>
   <link rel="manifest" href="./manifest.webmanifest">

@@ -460,6 +460,22 @@ export function Shell() {
 {"Remove saved keys"}
             </button>
           </div>
+          <div id="appearance-fields">
+            <label htmlFor="theme">
+{"Appearance"}
+            </label>
+            <select id="theme">
+              <option value="system">
+{"System"}
+              </option>
+              <option value="light">
+{"Light"}
+              </option>
+              <option value="dark">
+{"Dark"}
+              </option>
+            </select>
+          </div>
         </div>
       </dialog>
       <dialog id="checkpoints-dialog" aria-labelledby="checkpoints-heading">
