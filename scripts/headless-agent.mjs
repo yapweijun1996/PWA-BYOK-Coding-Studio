@@ -1696,7 +1696,23 @@ async function runFeatures() {
   await viewportOf(tab, 1280, 720);
   await reloadReady(tab);
   assert.deepEqual(await layout(), expectedLayout, 'a reload shows the same layout');
-  console.log('PASS an answer is laid out from Markdown, stays inert and fits the pane, also after a reload');
+  // Code has colours, and Copy takes exactly the code; without clipboard access the code is selected instead.
+  await waitFor('coloured code', () => evaluate(tab, "document.querySelector('.agent-code .hljs-keyword')?.textContent === 'const'"));
+  const colours = await evaluate(tab, "['.hljs-keyword', '.hljs-comment'].map((s) => getComputedStyle(document.querySelector('.agent-code ' + s)).color)");
+  assert.equal(new Set([...colours, await evaluate(tab, "getComputedStyle(document.querySelector('.agent-code code')).color")]).size, 3, 'each kind has its own colour');
+  await evaluate(tab, "window.__copied = []; Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: async (text) => { window.__copied.push(text); } })");
+  const copyLabel = () => evaluate(tab, "document.querySelector('.agent-code button').textContent");
+  assert.equal(await copyLabel(), 'Copy');
+  await click(tab, '.agent-code button');
+  await waitFor('copied', async () => (await copyLabel()) === 'Copied');
+  const [copied] = await evaluate(tab, 'window.__copied');
+  assert.match(copied, /^const answer = 42;.*\nif \(answer < 43 && answer > 41\) console\.log\("<b>kept as text<\/b>"\);$/);
+  await waitFor('the label returns', async () => (await copyLabel()) === 'Copy');
+  await evaluate(tab, "Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: () => Promise.reject(new Error('Clipboard unavailable')) })");
+  await click(tab, '.agent-code button');
+  await waitFor('selected', async () => /Selected/.test(await copyLabel()));
+  assert.equal(await evaluate(tab, 'getSelection().toString()'), copied, 'the code is selected');
+  console.log('PASS an answer is laid out from Markdown with coloured, copyable code, stays inert and fits the pane, also after a reload');
 
   // 3. Plan review: revision, dismissal and approval. Approval selects Code mode for the user; it never grants a write.
   await sendText(tab, 'Please submit the plan.', 'plan');

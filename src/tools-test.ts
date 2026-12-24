@@ -23,7 +23,8 @@ import { buildSystemPrompt, promptSections } from './agent/prompt';
 import { interactiveTools, MAX_OPTIONS, type AskAnswer, type AskSpec } from './agent/agent-tools';
 import { latestTodos, parseTodos } from './agent/todo';
 import { outputItems, renderOutput } from './ui/agent-output';
-import { renderMarkdown } from './ui/markdown';
+import { updateMarkdown } from './ui/markdown';
+import { highlightBlock } from './tools/code-highlight';
 import { agentPathAllowed } from './agent/path-policy';
 import { modelSummarizer } from './session/context';
 import { IdbStore, MemoryStore } from './vfs/store';
@@ -31,7 +32,7 @@ import { Workspace } from './vfs/workspace';
 import { exportZip } from './vfs/zip';
 import { normalizePath } from './vfs/path';
 import { VfsError } from './vfs/errors';
-import { DICTIONARIES, errorText, matchLocale, readPreference, LANGUAGE_STORAGE_KEY, type Key, type Message } from './i18n';
+import { DICTIONARIES, errorText, locale, matchLocale, readPreference, LANGUAGE_STORAGE_KEY, type Key, type Message } from './i18n';
 import shellSource from './app/Shell.tsx?raw';
 import { applyUpdate, autoBlocker, planUpdate, readPlace, type Busy } from './pwa/updates';
 
@@ -430,6 +431,11 @@ test('agent output: tool data becomes questions and short steps', async () => {
   eq(target.childNodes.length, 0, 'nothing to show leaves the box empty');
 });
 
+function renderMarkdown(source: string, target = document.createElement('div')) {
+  updateMarkdown(target, source);
+  return target;
+}
+
 test('markdown: each kind of layout becomes its own elements', async () => {
   const html = (source: string) => renderMarkdown(source).innerHTML;
   eq(html('a **b** *c* ~~d~~ `e < f && g`'), '<p>a <strong>b</strong> <em>c</em> <del>d</del> <code>e &lt; f &amp;&amp; g</code></p>', 'inline');
@@ -439,7 +445,7 @@ test('markdown: each kind of layout becomes its own elements', async () => {
   eq(html('3. x\n   - y'), '<ol start="3"><li>x<ul><li>y</li></ul></li></ol>', 'nested lists and the first number');
   eq(html('- [x] a\n- [ ] b'), '<ul><li class="task">☑ a</li><li class="task">☐ b</li></ul>', 'tasks');
   eq(html('| a |\n|--:|\n| 1<br>2 |'), '<div class="agent-table"><table><thead><tr><th style="text-align: right;">a</th></tr></thead><tbody><tr><td style="text-align: right;">1<br>2</td></tr></tbody></table></div>', 'table');
-  eq(html('```js\na\n\n  b < c\n```\n> q\n\n---'), '<pre><code>a\n\n  b &lt; c</code></pre><blockquote><p>q</p></blockquote><hr>', 'code, quote, rule');
+  eq(html('```js\na\n\n  b < c\n```\n> q\n\n---'), '<div class="agent-code"><div class="agent-code-bar"><span>js</span><button class="compact" type="button">' + DICTIONARIES[locale]['code.copy'] + '</button></div><pre><code>a\n\n  b &lt; c</code></pre></div><blockquote><p>q</p></blockquote><hr>', 'code, quote, rule');
 });
 
 test('markdown: an answer cannot run, load or link to anything unexpected', async () => {
@@ -449,11 +455,11 @@ test('markdown: an answer cannot run, load or link to anything unexpected', asyn
     '[x](src/a.js)', '[x](//e.co/a)', '[x](#top)', '<javascript:alert(1)>', '[r]\n\n[r]: javascript:alert(1)', '&lt;img src=x onerror=alert(1)&gt;',
     '| <img src=x onerror=alert(1)> |\n|---|\n| [x](javascript:alert(1)) |', '```"><img src=x onerror=alert(1)>\ncode\n```', '[x](https://e.co/"onclick="alert(1))',
   ];
-  const allowed = new Set(['DIV', 'P', 'A', 'CODE', 'PRE', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'BR']);
+  const allowed = new Set(['DIV', 'P', 'A', 'CODE', 'PRE', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'BR', 'SPAN', 'BUTTON']);
   for (const source of hostile) {
     for (const element of renderMarkdown(source).querySelectorAll('*')) {
       ok(allowed.has(element.tagName), `${element.tagName} from ${source}`);
-      for (const { name } of element.attributes) ok(['class', 'href', 'title', 'target', 'rel'].includes(name), `${name} from ${source}`);
+      for (const { name } of element.attributes) ok(['class', 'href', 'title', 'target', 'rel', ...(element.tagName === 'BUTTON' ? ['type'] : [])].includes(name), `${name} from ${source}`);
       if (element instanceof HTMLAnchorElement) ok(/^https:\/\/e\.co\//.test(element.href) && element.rel === 'noopener noreferrer', `${element.href} from ${source}`);
     }
   }
@@ -471,13 +477,48 @@ test('markdown: streaming, notices, keys and unchanged parts', async () => {
   ok(!target.innerHTML.includes('sk_a_b_c') && target.innerHTML.includes('redacted'), 'no key in a link');
   const [first, second] = target.children;
   renderOutput(target, [{ kind: 'notice', text: '**x** <b>' }, { kind: 'text', text: 'one two' }], redact);
-  ok(target.children[0] === first && target.children[1] !== second && target.children.length === 2, 'only the changed part is replaced');
+  ok(target.children[0] === first && target.children[1] === second && second!.textContent === 'one two', 'a growing answer is extended in place');
+  renderOutput(target, [{ kind: 'text', text: 'other' }], redact);
+  eq([...target.children].map((child) => child.textContent), ['other'], 'what is gone is removed');
   const long = `${sample}\n\n`.repeat(Math.ceil(30_000 / sample.length));
   const started = performance.now();
   for (let i = 0; i < 5; i++) renderMarkdown(long);
   const each = (performance.now() - started) / 5;
   console.log(`markdown: 30 KB in ${each.toFixed(1)} ms`);
   ok(each < 200, `a 30 KB answer is laid out in ${each.toFixed(1)} ms`);
+});
+
+test('markdown: finished blocks keep their nodes while an answer grows', async () => {
+  const target = renderMarkdown('intro [r]\n\n```js\nlet a;\n```\n\nhal');
+  const [intro, code] = target.children;
+  renderMarkdown('intro [r]\n\n```js\nlet a;\n```\n\nhalf *done*\n\n- x', target);
+  ok(target.children[0] === intro && target.children[1] === code, 'the finished blocks are the same nodes');
+  eq([target.children.length, target.children[2]!.innerHTML], [4, 'half <em>done</em>'], 'the last block is new');
+  renderMarkdown('intro [r]\n\n```js\nlet a;\n```\n\n[r]: https://e.co/r', target);
+  eq([target.children.length, target.querySelector('a')?.href], [2, 'https://e.co/r'], 'a later link target reaches an earlier block');
+  renderMarkdown('', target);
+  eq(target.childNodes.length, 0, 'empty');
+});
+
+test('markdown: code is coloured without letting it become markup', async () => {
+  const colour = async (source: string, name: string) => {
+    const code = document.createElement('code');
+    code.textContent = source;
+    await highlightBlock(code, name);
+    return code;
+  };
+  for (const [name, source] of [['js', 'const a = 1;'], ['TypeScript', 'const a: number = 1;'], ['python', 'def f(): return 1'], ['bash', 'if true; then echo "x"; fi'], ['sql', 'SELECT 1 FROM t'], ['json', '{"a": true}'], ['css', 'a { color: red; }'], ['html', '<b>x</b>'], ['yaml', 'a: 1']] as const) {
+    const code = await colour(source, name);
+    ok(code.querySelector('[class^="hljs-"]'), `${name} has colours`);
+    eq(code.textContent, source, `${name} keeps its text`);
+  }
+  for (const name of ['js', 'html', 'python', 'bash', 'sql', 'md', 'css', 'json', 'yaml']) {
+    const source = '</code><img src=x onerror=alert(1)><script>alert(1)</script> "<b>" `<i>` # <u>\n// <a href="javascript:1">';
+    const code = await colour(source, name);
+    ok([...code.querySelectorAll('*')].every((element) => element.tagName === 'SPAN' && element.getAttributeNames().join() === 'class'), `${name} only adds spans`);
+    eq(code.textContent, source, `${name} keeps hostile text as text`);
+  }
+  eq((await colour('x = 1', 'nosuch')).innerHTML, 'x = 1', 'an unknown language stays plain');
 });
 
 test('agent tools: a question accepts eight options', async () => {

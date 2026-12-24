@@ -1,7 +1,10 @@
 // Markdown from the model, turned into DOM nodes. The text is untrusted: it can repeat anything a file or a web page said, and
 // this page holds API keys. So `marked` only splits the text into tokens, every node is created here from an allowed set, and no
 // HTML string is ever parsed: HTML in an answer is shown as text, images are never loaded, and links leave through http(s) or mailto.
+// The one exception is the colouring of code: highlight.js writes its own markup around source text that it escapes.
 import { Lexer, type MarkedToken, type Token, type Tokens } from 'marked';
+import { t } from '../i18n';
+import { highlightBlock } from '../tools/code-highlight';
 
 type Child = Node | string;
 
@@ -30,6 +33,29 @@ function link(href: string, children: Child[]): Child[] {
   anchor.target = '_blank';
   anchor.rel = 'noopener noreferrer';
   return [anchor];
+}
+
+function codeBlock(token: Tokens.Code): Child {
+  const name = token.lang?.trim().split(/\s/)[0] ?? '';
+  const code = el('code', [token.text]);
+  void highlightBlock(code, name);
+  const copy = el('button', [t('code.copy')], 'compact');
+  copy.type = 'button';
+  let reset: ReturnType<typeof setTimeout> | undefined;
+  copy.onclick = async () => {
+    let outcome: string;
+    try {
+      await navigator.clipboard.writeText(token.text);
+      outcome = t('code.copied');
+    } catch {
+      getSelection()?.selectAllChildren(code); // the user can still use the copy shortcut
+      outcome = t('code.selected');
+    }
+    copy.textContent = outcome;
+    clearTimeout(reset);
+    reset = setTimeout(() => { copy.textContent = t('code.copy'); }, 2000);
+  };
+  return el('div', [el('div', [el('span', [name]), copy], 'agent-code-bar'), el('pre', [code])], 'agent-code');
 }
 
 function table(token: Tokens.Table): Child {
@@ -63,7 +89,7 @@ function node(generic: Token): Child[] {
     case 'list': return [list(token)];
     case 'checkbox': return [token.checked ? '☑ ' : '☐ '];
     case 'blockquote': return [el('blockquote', nodes(token.tokens))];
-    case 'code': return [el('pre', [el('code', [token.text])])];
+    case 'code': return [codeBlock(token)];
     case 'table': return [table(token)];
     case 'hr': return [el('hr', [])];
     case 'strong': return [el('strong', nodes(token.tokens))];
@@ -84,12 +110,32 @@ function node(generic: Token): Child[] {
 
 const nodes = (tokens: readonly Token[]): Child[] => tokens.flatMap(node);
 
-/** Never throws: text that cannot be laid out is shown as it came. A single line break is kept, as in the plain text. */
-export function renderMarkdown(source: string): HTMLElement {
+/** The blocks an answer shows now: the token each came from, and its nodes. */
+const blocks = new WeakMap<HTMLElement, { key: string; nodes: Node[] }[]>();
+
+/**
+ * Lays out `source` in `target`, which nothing else may change. An answer grows while it streams, so finished blocks keep their
+ * nodes: a code block stays scrolled, selected and clickable. Never throws: text that cannot be laid out is shown as it came.
+ */
+export function updateMarkdown(target: HTMLElement, source: string): void {
   try {
-    return el('div', nodes(new Lexer({ gfm: true, breaks: true }).lex(source)), 'agent-text');
+    const before = blocks.get(target) ?? [];
+    const tokens = new Lexer({ gfm: true, breaks: true }).lex(source); // a single line break is kept, as in the plain text
+    const keys = tokens.map((token) => JSON.stringify(token));
+    let same = 0;
+    while (same < keys.length && keys[same] === before[same]?.key) same++;
+    const added = tokens.slice(same).map((token, index) => ({
+      key: keys[same + index]!,
+      nodes: node(token).map((child) => typeof child === 'string' ? document.createTextNode(child) : child),
+    }));
+    for (const block of before.slice(same)) for (const old of block.nodes) target.removeChild(old);
+    target.append(...added.flatMap((block) => block.nodes));
+    target.className = 'agent-text';
+    blocks.set(target, [...before.slice(0, same), ...added]);
   } catch (error) {
     console.warn('Answer shown without layout', error);
-    return el('div', [source], 'agent-text agent-plain');
+    blocks.delete(target);
+    target.replaceChildren(source);
+    target.className = 'agent-text agent-plain';
   }
 }

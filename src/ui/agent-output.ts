@@ -2,7 +2,7 @@
 // A tool result is data for the model and is never shown here; Session history keeps it in full.
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { t } from '../i18n';
-import { renderMarkdown } from './markdown';
+import { updateMarkdown } from './markdown';
 
 export type OutputItem =
   /** The model's own words, laid out as Markdown. */
@@ -76,7 +76,11 @@ const line = (className: string, text: string) => {
 
 function renderItem(item: OutputItem): HTMLElement {
   switch (item.kind) {
-    case 'text': return renderMarkdown(item.text);
+    case 'text': {
+      const answer = document.createElement('div');
+      updateMarkdown(answer, item.text);
+      return answer;
+    }
     case 'notice': return line('agent-plain', item.text);
     case 'step': {
       const step = line('agent-step', item.problem ? `${item.text} · ${item.problem}` : item.text);
@@ -96,7 +100,7 @@ function renderItem(item: OutputItem): HTMLElement {
 }
 
 /** What each box shows now, one entry per child. Nothing else may change the content of a box. */
-const shown = new WeakMap<HTMLElement, string[]>();
+const shown = new WeakMap<HTMLElement, OutputItem[]>();
 
 /**
  * Called for every streamed piece of an answer, so items that did not change keep their nodes, and with them the selection and
@@ -106,11 +110,13 @@ export function renderOutput(target: HTMLElement, items: readonly OutputItem[], 
   const safe = items.map((item) => Object.fromEntries(
     Object.entries(item).map(([key, value]) => [key, key === 'kind' ? value : redact(value)]),
   ) as unknown as OutputItem);
-  const next = safe.map((item) => JSON.stringify(item));
   const before = shown.get(target) ?? [];
   let same = 0;
-  while (same < next.length && next[same] === before[same]) same++;
-  for (const old of [...target.childNodes].slice(same)) old.remove();
+  while (same < safe.length && JSON.stringify(safe[same]) === JSON.stringify(before[same])) same++;
+  // The answer that is still being written is extended in place.
+  const [old, item] = [before[same], safe[same]];
+  if (old?.kind === 'text' && item?.kind === 'text') updateMarkdown(target.children[same++] as HTMLElement, item.text);
+  for (const stale of [...target.children].slice(same)) stale.remove();
   target.append(...safe.slice(same).map(renderItem));
-  shown.set(target, next);
+  shown.set(target, safe);
 }
