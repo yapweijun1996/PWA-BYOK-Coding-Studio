@@ -29,7 +29,7 @@ npm run preview
 
 `dev`, `build` and `build:test` first rebuild the locked WASM package under `src/wasm`. Run `npm run wasm:build` after editing Rust while the dev server is running. Production output is `dist/`. The service worker precaches the shell, and an installed copy updates itself when it is idle (the version is in `package.json`; Settings shows it); the large preview compiler needs a successful online first use before it is cached.
 
-Install Chrome or Chromium (set `CHROME_PATH` if needed). Keep loopback ports 4173 and 4178 free. From a clean checkout after `npm ci` and Rust setup, run:
+Install Chrome or Chromium (set `CHROME_PATH` if needed). Keep loopback ports 4173, 4178 and 4185 free. From a clean checkout after `npm ci` and Rust setup, run:
 
 ```sh
 npm run verify

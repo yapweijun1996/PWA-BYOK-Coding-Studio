@@ -32,7 +32,7 @@ const browserError = new Promise((resolve) => {
 const sleepRace = (ms) => Promise.race([sleep(ms), browserError.then((error) => { throw error; })]);
 
 async function getTarget() {
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 150; i++) {
     try {
       const list = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
       const page = list.find((target) => target.type === 'page');
