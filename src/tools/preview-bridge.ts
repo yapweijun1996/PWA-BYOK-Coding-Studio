@@ -1,5 +1,7 @@
 // The only channel from a project frame to the Studio. It carries bounded text and nothing else.
 // The same code is exercised by the S6 suite (s6-isolation.html). See docs/WEB-DEVELOPMENT-STUDIO.md section 6.
+import { t } from '../i18n';
+
 export const MAX_DATA = 4000;
 export const MAX_LOG = 200;
 export const MAX_RESULTS = 50;
@@ -197,7 +199,7 @@ export type ScriptGate = { ok: boolean; reason: string };
 export function probeScriptIsolation(): Promise<ScriptGate> {
   const hosted = [...document.querySelectorAll<HTMLMetaElement>('meta[http-equiv]')]
     .some((meta) => meta.httpEquiv.toLowerCase() === 'content-security-policy' && HOST_FRAME_POLICY.test(meta.content));
-  if (!hosted) return Promise.resolve({ ok: false, reason: 'This page has no frame-src policy, so a project could navigate away.' });
+  if (!hosted) return Promise.resolve({ ok: false, reason: t('preview.noFramePolicy') });
   return new Promise((resolve) => {
     const frame = document.createElement('iframe');
     const done = (gate: ScriptGate) => {
@@ -211,9 +213,9 @@ export function probeScriptIsolation(): Promise<ScriptGate> {
       const report = event.data as Record<string, unknown> | null;
       const failed = report && typeof report === 'object'
         ? ['parent', 'storage', 'popup', 'connect'].filter((key) => report[key] !== 'denied') : ['report'];
-      done(failed.length ? { ok: false, reason: `Isolation probe failed: ${failed.join(', ')}.` } : { ok: true, reason: '' });
+      done(failed.length ? { ok: false, reason: t('preview.probeFailed', { checks: failed.join(', ') }) } : { ok: true, reason: '' });
     };
-    const timer = setTimeout(() => done({ ok: false, reason: 'The isolation probe did not answer.' }), 3000);
+    const timer = setTimeout(() => done({ ok: false, reason: t('preview.probeSilent') }), 3000);
     window.addEventListener('message', listen);
     frame.setAttribute('sandbox', 'allow-scripts');
     frame.referrerPolicy = 'no-referrer';

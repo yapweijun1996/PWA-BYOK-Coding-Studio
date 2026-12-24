@@ -132,11 +132,16 @@ async function answerProvider({ requestId, request }, tab) {
   return send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, tab);
 }
 
-async function open(address = url.href, expected = 'Ready', browserContextId) {
+async function open(address = url.href, expected = 'Ready', browserContextId, acceptLanguage) {
   const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId });
   const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
   if (!useOpenAI) await send('Fetch.enable', { patterns: PROVIDER_HOSTS.map((host) => ({ urlPattern: `https://${host}/*` })) }, sessionId);
   await send('Page.enable', {}, sessionId);
+  if (acceptLanguage) {
+    // Changes navigator.languages, which is what the app reads; the override lasts across reloads.
+    const { userAgent } = await send('Browser.getVersion', {});
+    await send('Emulation.setUserAgentOverride', { userAgent, acceptLanguage }, sessionId);
+  }
   if (llmOnly) {
     // Shorten only the app's 60 s idle watchdog, so a stalled stream ends quickly (with room for a loaded machine).
     await send('Page.addScriptToEvaluateOnNewDocument', { source: `{
@@ -1348,6 +1353,49 @@ async function runProviders() {
   assert.equal((await body()).model, 'claude-next-9');
   console.log('PASS a typed model name that no list knows is kept, requested and saved');
   await runFirstRun();
+  await runLanguage();
+}
+
+// A browser that asks for Chinese starts in Chinese; a choice made in Settings wins from then on.
+async function runLanguage() {
+  const { browserContextId } = await send('Target.createBrowserContext', {});
+  const needsKeyInChinese = '添加 API key 即可开始';
+  const tab = await open(url.href, needsKeyInChinese, browserContextId, 'zh-CN');
+  const page = () => evaluate(tab, `({
+    lang: document.documentElement.lang, title: document.title, status: document.querySelector('#status')?.textContent,
+    picker: document.querySelector('#language')?.value, note: document.querySelector('#language-note')?.textContent,
+    sameDocument: Boolean(window.beforeLanguageChange),
+  })`);
+  const choose = (value) => evaluate(tab, `{ window.beforeLanguageChange = true; const p = document.querySelector('#language'); p.value = ${JSON.stringify(value)}; p.dispatchEvent(new Event('change')); }`);
+  const loaded = (lang, status) => waitFor(`the app in ${lang}`, async () => {
+    const now = await page().catch(() => undefined); // The page is between documents while it reloads.
+    return now && !now.sameDocument && now.lang === lang && now.status === status;
+  });
+
+  assert.equal(await evaluate(tab, 'navigator.languages[0]'), 'zh-CN');
+  assert.deepEqual(await page(), { lang: 'zh-CN', title: 'Coding Studio · 工作区', status: needsKeyInChinese, picker: 'system', note: '', sameDocument: false });
+
+  // Not reloadReady: the old document already shows the expected status.
+  const reload = async (lang, status) => {
+    await evaluate(tab, 'window.beforeLanguageChange = true');
+    await send('Page.reload', {}, tab);
+    await loaded(lang, status);
+  };
+  await choose('en');
+  await loaded('en', NEEDS_KEY);
+  await reload('en', NEEDS_KEY);
+  assert.deepEqual(await page(), { lang: 'en', title: 'Coding Studio · Workspace', status: NEEDS_KEY, picker: 'en', note: '', sameDocument: false });
+
+  await setFilter(tab, '#agent-prompt', 'Not sent yet');
+  await choose('zh-CN');
+  await sleep(500);
+  const kept = await page();
+  assert.equal(kept.sameDocument, true, 'unsent text is not thrown away by a reload');
+  assert.equal(kept.lang, 'en');
+  assert.match(kept.note, /unsent text.*next time/);
+  assert.equal(await evaluate(tab, "document.querySelector('#agent-prompt').value"), 'Not sent yet');
+  await reload('zh-CN', needsKeyInChinese); // The choice applies on the next load.
+  console.log('PASS the language follows the browser, the choice persists, and a reload never drops unsent text');
 }
 
 const viewportOf = (tab, width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }, tab);

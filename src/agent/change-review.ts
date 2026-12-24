@@ -1,8 +1,9 @@
+import { t } from '../i18n';
 import type { ChangePreview } from '../tools/agent-adapter';
 import { renderUnifiedDiff } from '../tools/diff-view';
 
 /** Own the review panel, not the approval grant or the workspace write. */
-export function createChangeReview(setStatus: (text: string) => void, showEditor: () => void) {
+export function createChangeReview(setStatus: (text: string, state?: 'error') => void, showEditor: () => void) {
   const panel = document.querySelector<HTMLElement>('#review')!;
   const approve = document.querySelector<HTMLButtonElement>('#approve')!;
   const reject = document.querySelector<HTMLButtonElement>('#reject')!;
@@ -13,18 +14,18 @@ export function createChangeReview(setStatus: (text: string) => void, showEditor
   return async (preview: ChangePreview, signal?: AbortSignal): Promise<boolean> => {
     signal?.throwIfAborted();
     if (!panel.hidden) throw new Error('Another change is already under review');
-    proposal.textContent = `${preview.summary} · revision ${preview.revision} · +${preview.added} −${preview.removed}`;
+    proposal.textContent = t('review.proposal', { summary: preview.summary, revision: preview.revision, added: preview.added, removed: preview.removed });
     diff.replaceChildren(...preview.files.map((file) => {
       const article = document.createElement('article');
       const title = document.createElement('h3');
       const body = document.createElement('pre');
       title.textContent = file.title;
-      renderUnifiedDiff(body, file.diff || 'No textual changes.');
+      renderUnifiedDiff(body, file.diff || t('review.noTextChanges'));
       article.append(title, body);
       return article;
     }));
     panel.hidden = false;
-    setStatus('Waiting for approval');
+    setStatus(t('status.waitingApproval'));
     showEditor();
     heading.focus();
     return new Promise<boolean>((resolve, cancel) => {
@@ -39,7 +40,8 @@ export function createChangeReview(setStatus: (text: string) => void, showEditor
       };
       const decide = (accepted: boolean) => {
         clear();
-        setStatus(accepted ? 'Applying changes…' : 'Change rejected');
+        if (accepted) setStatus(t('status.applying'));
+        else setStatus(t('status.changeRejected'), 'error');
         resolve(accepted);
       };
       approve.onclick = () => decide(true);

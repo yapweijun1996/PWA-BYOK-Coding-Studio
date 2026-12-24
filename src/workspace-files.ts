@@ -1,3 +1,4 @@
+import { errorText, intlLocale, t } from './i18n';
 import { VfsError } from './vfs/errors';
 import { deflateRawSupported, quotaState, requestPersistence, storageEstimate } from './vfs/capabilities';
 import { codeHighlight } from './tools/code-highlight';
@@ -17,7 +18,7 @@ const RESTORE_PREFIX = 'byok-agent-restored-';
 const RESTORED_ID = /^byok-agent-restored-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const IDB_VFS_PREFIX = 'byok-vfs-';
 const PREVIEW_LIMIT = 256_000;
-const formatBytes = new Intl.NumberFormat('en-US');
+const formatBytes = new Intl.NumberFormat(intlLocale);
 const comparePaths = new Intl.Collator('en-US', { numeric: true }).compare;
 
 type ArchiveSort = { column: 'path' | 'size'; direction: 'ascending' | 'descending' };
@@ -34,8 +35,8 @@ interface OpenFile {
 }
 
 async function editedBytes(file: OpenFile, draft: string): Promise<Uint8Array> {
-  if (draft.includes('\0')) throw new Error('Text files cannot contain null bytes.');
-  const limitMessage = `The edited file exceeds ${formatBytes.format(PREVIEW_LIMIT)} bytes.`;
+  if (draft.includes('\0')) throw new Error(t('editor.nullBytes'));
+  const limitMessage = t('editor.editTooLarge', { limit: formatBytes.format(PREVIEW_LIMIT) });
   if (draft.length > PREVIEW_LIMIT) throw new Error(limitMessage);
   const endings = file.text.match(/\r\n|[\r\n]/g) ?? [];
   const firstEnding = endings[0] ?? '\n';
@@ -46,7 +47,7 @@ async function editedBytes(file: OpenFile, draft: string): Promise<Uint8Array> {
     // Textareas normalize all line endings. Recover the original bytes of unchanged lines.
     const { diffLines } = await import('diff');
     const changes = diffLines(normalizeLineEndings(file.text), draft, { timeout: 500 });
-    if (!changes) throw new Error('Could not preserve mixed line endings in this edit. Try a smaller change.');
+    if (!changes) throw new Error(t('editor.lineEndings'));
     let originalLine = 0;
     text = changes.map((change) => {
       if (change.removed) {
@@ -146,7 +147,7 @@ function renderArchivePreview(plan?: ImportPlan, filter = '', sort = DEFAULT_ARC
   const query = searchText(filter.trim());
   const matchingFiles = query ? plan.files.filter((file) => searchText(file.path).includes(query)) : plan.files;
   if (query) {
-    filterStatus.textContent = `Showing ${matchingFiles.length} of ${plan.files.length} files`;
+    filterStatus.textContent = t('files.showing', { shown: matchingFiles.length, total: plan.files.length });
     filterStatus.hidden = false;
   }
   const direction = sort.direction === 'ascending' ? 1 : -1;
@@ -166,22 +167,22 @@ function renderArchivePreview(plan?: ImportPlan, filter = '', sort = DEFAULT_ARC
     const row = document.createElement('tr');
     const cell = row.insertCell();
     cell.colSpan = 2;
-    cell.textContent = plan.files.length ? 'No files match the path filter.' : 'This archive has no files to restore.';
+    cell.textContent = plan.files.length ? t('archive.noMatch') : t('archive.nothing');
     rows.append(row);
   }
   files.append(rows);
 
   if (plan.excluded === null) {
-    status.textContent = 'No usable exclusion list was supplied.';
+    status.textContent = t('archive.noExclusionList');
   } else if (plan.excluded.length === 0) {
-    status.textContent = 'The workspace manifest declares no exclusions.';
+    status.textContent = t('archive.noExclusions');
   } else {
     const matchingExclusions = query ? plan.excluded.filter((path) => searchText(path).includes(query)) : plan.excluded;
     if (matchingExclusions.length === 0) {
-      status.textContent = 'No declared exclusions match the path filter.';
+      status.textContent = t('archive.noMatchingExclusions');
       return;
     }
-    status.textContent = 'Exclusions declared by the workspace manifest';
+    status.textContent = t('archive.exclusions');
     const items = document.createDocumentFragment();
     for (const path of matchingExclusions) {
       const item = document.createElement('li');
@@ -275,9 +276,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
   let deflateSupported = false;
   const expandedFolders = new Map<string, Set<string>>();
 
-  const message = (error: unknown) => error instanceof Error ? error.message : String(error);
-
-  async function updateStorageStatus() {
+    async function updateStorageStatus() {
     const estimate = await storageEstimate();
     if (!estimate) {
       storageStatus.textContent = '';
@@ -288,8 +287,8 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     const state = quotaState(estimate.usage, estimate.quota);
     const summary = storageSummary(estimate.usage, estimate.quota, Boolean(persisted));
     storageStatus.dataset.state = state === 'ok' ? (persisted ? 'ready' : '') : state;
-    storageStatus.textContent = state === 'critical' ? `Storage ${summary.percent}% full · export a ZIP now`
-      : state === 'warning' ? `Storage ${summary.percent}% full · export a backup`
+    storageStatus.textContent = state === 'critical' ? t('storage.critical', { percent: summary.percent })
+      : state === 'warning' ? t('storage.warning', { percent: summary.percent })
       : summary.text;
     storageStatus.title = summary.title;
   }
@@ -307,7 +306,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
 
   workspaceCheckpoints(
     () => viewedWorkspace,
-    () => workspacePicker.selectedOptions[0]?.textContent ?? 'Workspace',
+    () => workspacePicker.selectedOptions[0]?.textContent ?? t('files.workspace'),
     async (workspace) => { if (workspace === viewedWorkspace) await showWorkspace(); },
   );
 
@@ -386,12 +385,12 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     if (diffPanel.hidden || !file) return;
     const draft = preview.value;
     if (draft === editBaseline) {
-      diffStatus.textContent = 'No draft changes.';
+      diffStatus.textContent = t('editor.noDraftChanges');
       return;
     }
     const request = new AbortController();
     diffRequest = request;
-    diffStatus.textContent = 'Comparing draft…';
+    diffStatus.textContent = t('editor.comparing');
     diffTimer = window.setTimeout(async () => {
       try {
         const bytes = await editedBytes(file, draft);
@@ -401,18 +400,18 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
         const diff = await diffWorker.diff(before, after, request.signal);
         if (request.signal.aborted) return;
         if (diff.error) throw new Error(diff.error);
-        diffStatus.textContent = `Draft diff from revision ${file.revision} · +${diff.added} −${diff.removed}`;
+        diffStatus.textContent = t('editor.diffSummary', { revision: file.revision, added: diff.added, removed: diff.removed });
         renderUnifiedDiff(diffText, diff.unified);
         diffText.hidden = !diff.unified;
       } catch (error) {
-        if (!request.signal.aborted) diffStatus.textContent = `Diff unavailable. ${message(error)}`;
+        if (!request.signal.aborted) diffStatus.textContent = t('editor.diffUnavailable', { message: errorText(error) });
       }
     }, 150);
   }
 
   function setDiffOpen(open: boolean) {
     diffPanel.hidden = !open;
-    diffButton.textContent = open ? 'Hide Diff' : 'Preview Diff';
+    diffButton.textContent = open ? t('editor.hideDiff') : t('editor.previewDiff');
     diffButton.setAttribute('aria-expanded', String(open));
     updateDiff();
     if (!open) diffWorker.dispose();
@@ -435,9 +434,9 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     }
     renderFileTree(fileList, paths, selectedFilePath, expanded, Boolean(query));
     fileListEmpty.hidden = paths.length > 0;
-    fileListEmpty.textContent = query ? 'No matching files.' : 'This workspace is empty.';
+    fileListEmpty.textContent = query ? t('files.noMatch') : t('files.empty');
     fileFilterStatus.hidden = !query || workspacePaths.length === 0;
-    fileFilterStatus.textContent = fileFilterStatus.hidden ? '' : `Showing ${paths.length} of ${workspacePaths.length} files`;
+    fileFilterStatus.textContent = fileFilterStatus.hidden ? '' : t('files.showing', { shown: paths.length, total: workspacePaths.length });
   }
 
   async function refreshRestores() {
@@ -446,8 +445,8 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     if (request !== restoreListRequest) return;
     const selected = workspacePicker.value;
     workspacePicker.replaceChildren(
-      new Option('My workspace', ''),
-      ...ids.map(({ id }) => new Option(id === PREVIEW_SAMPLE_ID ? 'Preview sample' : `Restored workspace ${id.slice(RESTORE_PREFIX.length)}`, id)),
+      new Option(t('files.myWorkspace'), ''),
+      ...ids.map(({ id }) => new Option(id === PREVIEW_SAMPLE_ID ? t('files.previewSample') : t('files.restoredWorkspace', { id: id.slice(RESTORE_PREFIX.length) }), id)),
     );
     if (ids.some(({ id }) => id === selected)) workspacePicker.value = selected;
   }
@@ -484,8 +483,8 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     editor.hidden = true;
     setLineFormOpen(false);
     editorEmpty.hidden = false;
-    fileEmpty.textContent = path ? 'Loading file…' : 'Open a file from the sidebar.';
-    fileName.textContent = path || 'No file open';
+    fileEmpty.textContent = path ? t('editor.loadingFile') : t('editor.openFromSidebar');
+    fileName.textContent = path || t('editor.noFile');
     fileName.title = path;
     preview.value = '';
     syntax.update('');
@@ -493,21 +492,21 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     try {
       const info = await readWorkspace(workspace, async () => {
         const rev = workspace.revision;
-        if (!path) return { status: `Revision ${rev} · ${workspace.allPaths().length} files`, file: undefined };
+        if (!path) return { status: t('editor.revisionFiles', { revision: rev, count: workspace.allPaths().length }), file: undefined };
         const entry = workspace.stat(path);
-        if (!entry || entry.type !== 'file') throw new Error('File is no longer available. Refresh the list.');
-        const label = `${path} · revision ${rev} · ${entry.size} bytes`;
-        if (entry.size > PREVIEW_LIMIT) return { status: `${label} · file exceeds the preview limit`, file: undefined };
+        if (!entry || entry.type !== 'file') throw new Error(t('editor.fileGone'));
+        const label = t('editor.fileLabel', { path, revision: rev, size: entry.size });
+        if (entry.size > PREVIEW_LIMIT) return { status: t('editor.tooLarge', { label }), file: undefined };
         const { bytes, hash, revision } = await workspace.readBytes(path);
-        if (bytes.includes(0)) return { status: `${label} · binary file`, file: undefined };
+        if (bytes.includes(0)) return { status: t('editor.binary', { label }), file: undefined };
         try {
           const decoded = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
           const hasBom = decoded.startsWith('\uFEFF');
           const text = hasBom ? decoded.slice(1) : decoded;
-          return { status: `Read-only · ${label}`, file: { workspace, path, revision, hash, text, hasBom } };
+          return { status: t('editor.readOnly', { label }), file: { workspace, path, revision, hash, text, hasBom } };
         } catch (error) {
           if (error instanceof TypeError) {
-            return { status: `${label} · binary or non-UTF-8 file`, file: undefined };
+            return { status: t('editor.notUtf8', { label }), file: undefined };
           }
           throw error;
         }
@@ -529,11 +528,11 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
         pendingLine = jump;
         applyPendingLine();
         pendingLine = undefined;
-      } else if (path) fileEmpty.textContent = 'Text preview unavailable.';
+      } else if (path) fileEmpty.textContent = t('editor.unavailable');
     } catch (error) {
       if (request === fileRequest) {
-        fileStatus.textContent = message(error);
-        fileEmpty.textContent = 'Could not read this file.';
+        fileStatus.textContent = errorText(error);
+        fileEmpty.textContent = t('editor.readFailed');
       }
     }
   }
@@ -556,17 +555,17 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     selectedFilePath = '';
     fileList.replaceChildren();
     fileListEmpty.hidden = false;
-    fileListEmpty.textContent = 'Loading files…';
+    fileListEmpty.textContent = t('files.loading');
     exportButton.disabled = true;
     editor.hidden = true;
     setLineFormOpen(false);
     editorEmpty.hidden = false;
-    fileEmpty.textContent = 'Loading workspace…';
-    fileName.textContent = 'No file open';
+    fileEmpty.textContent = t('editor.loadingWorkspace');
+    fileName.textContent = t('editor.noFile');
     fileName.title = '';
     preview.value = '';
     syntax.update('');
-    fileStatus.textContent = 'Loading files…';
+    fileStatus.textContent = t('files.loading');
     try {
       const opened = id ? await openWorkspaceStore(id) : undefined;
       const workspace = opened ? await Workspace.open(opened.store, { workspaceId: id }) : activeWorkspace;
@@ -588,7 +587,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
             if (!entry || entry.type !== 'file') return false;
             return missing.has(entry.hash);
           });
-          recoveryNote.textContent = `Saved revision ${workspace.revision} references data that is missing from local storage. ${missingPaths.length || workspace.missingBlobs.length} file${missingPaths.length === 1 ? '' : 's'} cannot open; restore a ZIP backup. Edits to other files can continue.`;
+          recoveryNote.textContent = t('recovery.note', { revision: workspace.revision, count: missingPaths.length || workspace.missingBlobs.length });
           recoveryList.replaceChildren(...missingPaths.map((path) => {
             const item = document.createElement('li');
             item.textContent = path;
@@ -605,15 +604,15 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
       if (workspace) await showFile();
       else {
         fileStatus.textContent = '';
-        fileEmpty.textContent = 'Open a workspace to view its files.';
+        fileEmpty.textContent = t('editor.openWorkspace');
       }
       void updateStorageStatus();
     } catch (error) {
       if (request === workspaceRequest) {
         publishWorkspace();
-        fileStatus.textContent = message(error);
-        fileListEmpty.textContent = 'Could not load workspace files.';
-        fileEmpty.textContent = 'Could not open the workspace.';
+        fileStatus.textContent = errorText(error);
+        fileListEmpty.textContent = t('files.loadFailed');
+        fileEmpty.textContent = t('editor.openFailed');
       }
     }
   }
@@ -636,11 +635,11 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
 
   function openSource(path: string, line: number) {
     if (editing) {
-      fileStatus.textContent = 'Finish or cancel the current edit before opening another location.';
+      fileStatus.textContent = t('editor.finishFirst');
       return;
     }
     if (!workspacePaths.includes(path)) {
-      fileStatus.textContent = 'That file is no longer available. Refresh the list.';
+      fileStatus.textContent = t('editor.thatFileGone');
       return;
     }
     if (fileFilter.value) fileFilter.value = '';
@@ -701,7 +700,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     if (!openedFile || editing || archiveWorking || agentWriting) return;
     editBaseline = preview.value;
     setEditing(true);
-    fileStatus.textContent = `Editing ${openedFile.path} · revision ${openedFile.revision}`;
+    fileStatus.textContent = t('editor.editing', { path: openedFile.path, revision: openedFile.revision });
     preview.focus();
   };
   diffButton.onclick = () => setDiffOpen(diffPanel.hidden === true);
@@ -727,38 +726,39 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
   conflictCopy.onclick = async () => {
     try {
       await navigator.clipboard.writeText(conflictDraft.textContent ?? '');
-      conflictCopyStatus.textContent = 'Copied.';
+      conflictCopyStatus.textContent = t('conflict.copied');
     } catch {
       const selection = window.getSelection();
       const range = document.createRange();
       range.selectNodeContents(conflictDraft);
       selection?.removeAllRanges();
       selection?.addRange(range);
-      conflictCopyStatus.textContent = 'Draft selected. Use your copy shortcut.';
+      conflictCopyStatus.textContent = t('conflict.selected');
     }
   };
   async function showSaveConflict(file: OpenFile, draft: string) {
     let current = '';
     let currentRevision = file.workspace.revision;
-    let detail = '';
+    let readError: string | undefined;
     try {
       const latest = await readWorkspace(file.workspace, async () => {
         const revision = file.workspace.revision;
         const entry = file.workspace.stat(file.path);
-        if (!entry || entry.type !== 'file') return { revision, text: '(This file was deleted in the newest revision.)' };
+        if (!entry || entry.type !== 'file') return { revision, text: t('conflict.deleted') };
         const { bytes, hash, revision: readRevision } = await file.workspace.readBytes(file.path);
-        if (hash !== entry.hash) throw new Error('The newest file changed while it was being read. Refresh again.');
-        if (entry.size > PREVIEW_LIMIT) return { revision: readRevision, text: `(The newest file is ${formatBytes.format(entry.size)} bytes, above the preview limit.)` };
+        if (hash !== entry.hash) throw new Error(t('conflict.changedWhileReading'));
+        if (entry.size > PREVIEW_LIMIT) return { revision: readRevision, text: t('conflict.tooLarge', { size: formatBytes.format(entry.size) }) };
         return { revision: readRevision, text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes).replace(/^\uFEFF/, '') };
       });
       current = latest.text;
       currentRevision = latest.revision;
     } catch (error) {
-      detail = ` Could not read the newest file: ${message(error)}`;
+      readError = errorText(error);
     }
-    conflictNote.textContent = `Your save was based on revision ${file.revision}; the workspace is now at revision ${currentRevision}. Copy your draft if needed, then cancel the edit to load the newest file.${detail}`;
+    const revisions = { base: file.revision, current: currentRevision };
+    conflictNote.textContent = readError === undefined ? t('conflict.note', revisions) : t('conflict.noteUnreadable', { ...revisions, message: readError });
     conflictBase.textContent = file.hasBom ? `\uFEFF${file.text}` : file.text;
-    conflictCurrent.textContent = current || '(Could not read the newest file.)';
+    conflictCurrent.textContent = current || t('conflict.unreadable');
     conflictDraft.textContent = draft;
     conflictCopyStatus.textContent = '';
     conflictDialog.showModal();
@@ -767,12 +767,12 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     if (!editing || saving) return;
     try {
       await navigator.clipboard.writeText(preview.value);
-      if (editing) fileStatus.textContent = 'Draft copied. Cancel to reload the saved file.';
+      if (editing) fileStatus.textContent = t('editor.draftCopied');
     } catch {
       if (!editing) return;
       preview.focus();
       preview.select();
-      fileStatus.textContent = 'Draft selected. Use your copy shortcut, then cancel to reload.';
+      fileStatus.textContent = t('editor.draftSelected');
     }
   };
   saveButton.onclick = async () => {
@@ -784,7 +784,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     saveButton.disabled = true;
     cancelButton.disabled = true;
     copyDraftButton.disabled = true;
-    fileStatus.textContent = 'Saving…';
+    fileStatus.textContent = t('editor.saving');
     try {
       const bytes = await editedBytes(file, draft);
       const { revision } = await file.workspace.writeFile(file.path, bytes, {
@@ -796,15 +796,15 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
       publishWorkspace(file.workspace, viewedKind);
       await showFile();
       if (selectedFilePath === file.path && file.workspace === viewedWorkspace) {
-        fileStatus.textContent = `Saved ${file.path} · revision ${revision} · ${bytes.byteLength} bytes`;
+        fileStatus.textContent = t('editor.saved', { path: file.path, revision, bytes: bytes.byteLength });
         unlockButton.focus();
       }
       void updateStorageStatus();
     } catch (error) {
       copyDraftButton.hidden = false;
       fileStatus.textContent = error instanceof VfsError && error.code === 'CONFLICT'
-        ? 'Workspace changed. Compare the versions, copy your draft, then cancel to load the latest file.'
-        : `Save failed. ${message(error)}`;
+        ? t('editor.saveConflict')
+        : t('editor.saveFailed', { message: errorText(error) });
       if (error instanceof VfsError && error.code === 'CONFLICT') await showSaveConflict(file, draft);
     } finally {
       saving = false;
@@ -821,7 +821,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
       await refreshRestores();
       await showWorkspace();
     } catch (error) {
-      fileStatus.textContent = message(error);
+      fileStatus.textContent = errorText(error);
     }
   };
   exportButton.onclick = async () => {
@@ -841,9 +841,9 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
       link.download = `${workspace.id}-r${revision}.zip`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      if (request === fileRequest) fileStatus.textContent = `ZIP ready · revision ${revision}`;
+      if (request === fileRequest) fileStatus.textContent = t('files.zipReady', { revision });
     } catch (error) {
-      if (request === fileRequest) fileStatus.textContent = `Export failed. ${message(error)}`;
+      if (request === fileRequest) fileStatus.textContent = t('files.exportFailed', { message: errorText(error) });
     } finally {
       exporting = false;
       exportButton.disabled = editing || !viewedWorkspace || !deflateSupported;
@@ -889,16 +889,15 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     archiveBusy(true);
     importPlan = undefined;
     renderArchivePreview();
-    archiveStatus.textContent = 'Verifying ZIP…';
+    archiveStatus.textContent = t('archive.verifying');
     try {
-      if (archive.size > DEFAULT_IMPORT_LIMITS.maxArchiveBytes) throw new Error('ZIP exceeds 64 MiB');
+      if (archive.size > DEFAULT_IMPORT_LIMITS.maxArchiveBytes) throw new Error(t('archive.tooLarge'));
       importPlan = await planImport(new Uint8Array(await archive.arrayBuffer()));
-      const checks = importPlan.verified ? 'Workspace manifest and SHA-256 verified' : 'ZIP structure and CRC verified · Workspace manifest absent';
       const bytes = importPlan.files.reduce((sum, file) => sum + file.bytes.byteLength, 0);
-      archiveStatus.textContent = `${checks} · ${importPlan.files.length} files · ${formatBytes.format(bytes)} bytes uncompressed`;
+      archiveStatus.textContent = t(importPlan.verified ? 'archive.verified' : 'archive.structureOnly', { count: importPlan.files.length, bytes: formatBytes.format(bytes) });
       renderArchivePreview(importPlan, archiveFilter.value, archiveSort);
     } catch (error) {
-      archiveStatus.textContent = `ZIP verification failed. ${message(error)}`;
+      archiveStatus.textContent = t('archive.verifyFailed', { message: errorText(error) });
     } finally {
       archiveBusy(false);
     }
@@ -907,14 +906,14 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     const plan = importPlan;
     if (!plan || editing) return;
     archiveBusy(true);
-    archiveStatus.textContent = 'Restoring ZIP…';
+    archiveStatus.textContent = t('archive.restoring');
     const id = RESTORE_PREFIX + crypto.randomUUID();
     try {
-      if (!navigator.locks) throw new Error('ZIP restore requires Web Locks');
+      if (!navigator.locks) throw new Error(t('archive.noLocks'));
       const opened = await openBestStore(id);
       const store = opened.store;
       const workspace = await Workspace.open(store, { workspaceId: id });
-      if (workspace.revision !== 0) throw new Error('Restore destination already exists');
+      if (workspace.revision !== 0) throw new Error(t('archive.exists'));
       try {
         await workspace.commit(plan.files.map(({ path, bytes }) => ({ type: 'put', path, bytes })), { baseRevision: 0 });
       } catch (error) {
@@ -929,7 +928,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
       archiveSort = DEFAULT_ARCHIVE_SORT;
       renderArchivePreview();
       archiveInput.value = '';
-      archiveStatus.textContent = `Restored ${plan.files.length} files into a new workspace · revision ${workspace.revision}`;
+      archiveStatus.textContent = t('archive.restored', { count: plan.files.length, revision: workspace.revision });
       void updateStorageStatus();
       await refreshRestores();
       workspacePicker.value = id;
@@ -938,7 +937,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
       archiveDialog.close();
       workspacePicker.focus();
     } catch (error) {
-      archiveStatus.textContent = importPlan ? `Restore failed. ${message(error)}` : `Restored locally. Could not open the files panel. ${message(error)}`;
+      archiveStatus.textContent = t(importPlan ? 'archive.restoreFailed' : 'archive.panelFailed', { message: errorText(error) });
     } finally {
       archiveBusy(false);
     }
@@ -947,10 +946,10 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
   void (async () => {
     deflateSupported = await deflateRawSupported();
     if (!deflateSupported) {
-      archiveStatus.textContent = 'ZIP compression (deflate-raw) is unavailable in this browser. ZIP export and restore are disabled; local editing still works.';
-      archiveInput.title = 'ZIP compression is unavailable in this browser';
+      archiveStatus.textContent = t('archive.unsupported');
+      archiveInput.title = t('archive.unsupportedTitle');
     }
-    exportButton.title = deflateSupported ? '' : 'ZIP compression is unavailable in this browser';
+    exportButton.title = deflateSupported ? '' : t('archive.unsupportedTitle');
     verifyButton.title = exportButton.title;
     exportButton.disabled = editing || !viewedWorkspace || exporting || !deflateSupported;
     archiveBusy(archiveWorking);
@@ -959,9 +958,11 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     await requestPersistence();
     await updateStorageStatus();
   })();
-  void refreshRestores().catch((error) => { archiveStatus.textContent = message(error); });
+  void refreshRestores().catch((error) => { archiveStatus.textContent = errorText(error); });
   return {
     get viewed() { return viewedWorkspace; },
+    /** An open draft or a running restore that a page reload would lose. */
+    get unsaved() { return editing || archiveWorking; },
     openPreview() {
       sitePreview.open(selectedFilePath);
     },

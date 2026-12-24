@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import type { KeyStore, SavedKey } from './key-store';
 
 type Storage = Pick<KeyStore, 'save' | 'forgetAll'>;
@@ -23,14 +24,14 @@ export class Credentials {
   status = () => this.message;
   private notify(note = '') {
     const states = [...this.states.values()];
-    this.message = this.clearing ? 'Removing saved keys…'
-      : this.removalError ? 'Could not remove saved keys. Device copies may remain. Retry removal.'
-      : this.loadError ? 'Could not read device keys. Reload to retry or remove saved keys.'
-      : this.unreadable.size ? 'A saved key could not be read. Enter that provider’s key again to replace it, or remove saved keys.'
-      : states.includes('failed') ? 'Key storage update failed. Device copies may be outdated. Retry or remove saved keys.'
-      : states.includes('saving') ? 'Saving key settings…'
-      : states.includes('memory-only') ? 'Keys are kept in this tab only. Device storage is unavailable.'
-      : note || (states.includes('persisted') ? 'Keys saved encrypted on this device.' : '');
+    this.message = this.clearing ? t('credentials.removing')
+      : this.removalError ? t('credentials.removeFailed')
+      : this.loadError ? t('credentials.readFailed')
+      : this.unreadable.size ? t('credentials.unreadable')
+      : states.includes('failed') ? t('credentials.updateFailed')
+      : states.includes('saving') ? t('credentials.saving')
+      : states.includes('memory-only') ? t('credentials.tabOnly')
+      : note || (states.includes('persisted') ? t('credentials.persisted') : '');
     for (const listener of this.listeners) listener();
   }
   initialize(store?: Storage, entries = new Map<string, SavedKey>(), unreadable: readonly string[] = []) {
@@ -54,6 +55,11 @@ export class Credentials {
   }
   get canForget() {
     return this.loadError || this.removalError || this.unreadable.size > 0 || this.states.size > 0;
+  }
+  /** Whether a key entered in this tab would be gone after a reload. */
+  get unsaved() {
+    return [...this.states.values()].some((state) => state !== 'persisted')
+      || (this.loadError && [...this.entries.values()].some((entry) => entry.key.trim()));
   }
   async remember(id: string, entry: SavedKey) {
     if (this.clearing) return;
@@ -96,7 +102,7 @@ export class Credentials {
       return false;
     } finally {
       this.clearing = false;
-      this.notify(this.store ? 'Saved keys removed from this device.' : 'Keys cleared from this tab. Device storage was not verified.');
+      this.notify(this.store ? t('credentials.removed') : t('credentials.cleared'));
     }
   }
 }

@@ -1,3 +1,4 @@
+import { localized } from '../i18n';
 import { VfsError } from './errors';
 import { sha256Hex } from './hash';
 import { collisionKey, normalizePath } from './path';
@@ -126,7 +127,7 @@ export class Workspace {
     const lockName = `byok-ws:${opts.workspaceId}`;
     const run = async () => {
       let manifest = await Workspace.loadManifest(store);
-      if (manifest && manifest.workspaceId !== opts.workspaceId) throw new VfsError('IO', 'Manifest belongs to another workspace');
+      if (manifest && manifest.workspaceId !== opts.workspaceId) throw new VfsError('IO', localized('vfs.manifestForeign'));
       if (!manifest) {
         manifest = { schema: 1, workspaceId: opts.workspaceId, revision: 0, files: copyFiles() };
         await store.put('manifest', enc.encode(JSON.stringify(manifest)));
@@ -180,7 +181,7 @@ export class Workspace {
       return manifest;
     } catch (e) {
       // Never overwrite a manifest we cannot parse: that would destroy the user's project.
-      throw new VfsError('IO', `manifest is corrupt: ${(e as Error).message}`);
+      throw new VfsError('IO', localized('vfs.manifestCorrupt', { detail: (e as Error).message }));
     }
   }
 
@@ -192,7 +193,7 @@ export class Workspace {
       try {
         out.push(parseSnapshot(JSON.parse(dec.decode(raw)), `snapshot ${k}`));
       } catch (e) {
-        throw new VfsError('IO', `snapshot ${k} is corrupt: ${(e as Error).message}`);
+        throw new VfsError('IO', localized('vfs.snapshotCorrupt', { name: k, detail: (e as Error).message }));
       }
     }
     return out;
@@ -219,7 +220,7 @@ export class Workspace {
   async refresh(): Promise<void> {
     const m = await Workspace.loadManifest(this.store);
     // Never move the in-memory manifest backwards if a slower read returns an older revision.
-    if (!m || m.workspaceId !== this.id) throw new VfsError('IO', 'Workspace manifest missing or mismatched');
+    if (!m || m.workspaceId !== this.id) throw new VfsError('IO', localized('vfs.manifestMissing'));
     if (m.revision >= this.manifest.revision) this.manifest = m;
   }
 
@@ -233,7 +234,7 @@ export class Workspace {
 
   private checkRevision(expected?: number): void {
     if (expected !== undefined && expected !== this.revision) {
-      throw new VfsError('CONFLICT', `workspace is at revision ${this.revision}, caller expected ${expected}`);
+      throw new VfsError('CONFLICT', localized('vfs.revisionConflict', { current: this.revision, expected }));
     }
   }
 
@@ -260,7 +261,7 @@ export class Workspace {
 
   list(dir = ''): DirEntry[] {
     const d = normalizePath(dir, { allowRoot: true });
-    if (d !== '' && this.manifest.files[d]) throw new VfsError('INVALID_PATH', `${d} is a file, not a directory`);
+    if (d !== '' && this.manifest.files[d]) throw new VfsError('INVALID_PATH', localized('vfs.isFileNotDir', { path: d }));
     const prefix = d === '' ? '' : d + '/';
     const seen = new Map<string, DirEntry>();
     for (const [k, f] of Object.entries(this.manifest.files)) {
@@ -270,7 +271,7 @@ export class Workspace {
       if (slash === -1) seen.set(rest, { name: rest, type: 'file', size: f.size });
       else if (!seen.has(rest.slice(0, slash))) seen.set(rest.slice(0, slash), { name: rest.slice(0, slash), type: 'dir' });
     }
-    if (d !== '' && seen.size === 0) throw new VfsError('NOT_FOUND', `no such directory: ${d}`);
+    if (d !== '' && seen.size === 0) throw new VfsError('NOT_FOUND', localized('vfs.noDirectory', { path: d }));
     return [...seen.values()].sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1));
   }
 
@@ -282,10 +283,10 @@ export class Workspace {
     const p = normalizePath(path);
     const revision = this.manifest.revision;
     const entry = this.manifest.files[p];
-    if (!entry) throw new VfsError('NOT_FOUND', `no such file: ${p}`);
+    if (!entry) throw new VfsError('NOT_FOUND', localized('vfs.noFile', { path: p }));
     const bytes = await this.store.get(blobKey(entry.hash));
-    if (!bytes) throw new VfsError('IO', `blob missing for ${p}`);
-    if ((await sha256Hex(bytes)) !== entry.hash) throw new VfsError('IO', `content hash mismatch for ${p} (storage corrupt)`);
+    if (!bytes) throw new VfsError('IO', localized('vfs.blobMissing', { path: p }));
+    if ((await sha256Hex(bytes)) !== entry.hash) throw new VfsError('IO', localized('vfs.hashMismatch', { path: p }));
     return { bytes, hash: entry.hash, revision };
   }
 
@@ -294,7 +295,7 @@ export class Workspace {
     try {
       return { text: new TextDecoder('utf-8', { fatal: true }).decode(bytes), hash, revision };
     } catch {
-      throw new VfsError('NOT_TEXT', `${path} is binary or not valid UTF-8`);
+      throw new VfsError('NOT_TEXT', localized('vfs.notText', { path }));
     }
   }
 
@@ -335,14 +336,14 @@ export class Workspace {
       for (const op of ops) {
         if (op.type === 'put') {
           const p = normalizePath(op.path);
-          if (collisionKey(p) === manifestPathKey) throw new VfsError('INVALID_PATH', `${p} is reserved for the ZIP manifest`);
+          if (collisionKey(p) === manifestPathKey) throw new VfsError('INVALID_PATH', localized('vfs.reserved', { path: p }));
           this.checkTreeShape(files, p);
           if (op.expectHash !== undefined) {
             const cur = files[p]?.hash ?? null;
-            if (cur !== op.expectHash) throw new VfsError('CONFLICT', `${p} changed since it was read`);
+            if (cur !== op.expectHash) throw new VfsError('CONFLICT', localized('vfs.changed', { path: p }));
           }
           if (op.bytes.byteLength > this.limits.maxFileBytes) {
-            throw new VfsError('LIMIT_EXCEEDED', `${p} is ${op.bytes.byteLength} bytes; limit is ${this.limits.maxFileBytes}`);
+            throw new VfsError('LIMIT_EXCEEDED', localized('vfs.fileTooLarge', { path: p, size: op.bytes.byteLength, limit: this.limits.maxFileBytes }));
           }
           const hash = await sha256Hex(op.bytes);
           note(p, files[p]?.hash ?? null, hash);
@@ -352,17 +353,17 @@ export class Workspace {
         } else if (op.type === 'delete') {
           const p = normalizePath(op.path);
           const cur = files[p];
-          if (!cur) throw new VfsError('NOT_FOUND', `no such file: ${p}`);
-          if (op.expectHash !== undefined && cur.hash !== op.expectHash) throw new VfsError('CONFLICT', `${p} changed since it was read`);
+          if (!cur) throw new VfsError('NOT_FOUND', localized('vfs.noFile', { path: p }));
+          if (op.expectHash !== undefined && cur.hash !== op.expectHash) throw new VfsError('CONFLICT', localized('vfs.changed', { path: p }));
           note(p, cur.hash, null);
           delete files[p];
         } else {
           const from = normalizePath(op.from);
           const to = normalizePath(op.to);
-          if (collisionKey(to) === manifestPathKey) throw new VfsError('INVALID_PATH', `${to} is reserved for the ZIP manifest`);
+          if (collisionKey(to) === manifestPathKey) throw new VfsError('INVALID_PATH', localized('vfs.reserved', { path: to }));
           const src = files[from];
-          if (!src) throw new VfsError('NOT_FOUND', `no such file: ${from}`);
-          if (files[to]) throw new VfsError('CONFLICT', `destination exists: ${to}`);
+          if (!src) throw new VfsError('NOT_FOUND', localized('vfs.noFile', { path: from }));
+          if (files[to]) throw new VfsError('CONFLICT', localized('vfs.destinationExists', { path: to }));
           delete files[from];
           this.checkTreeShape(files, to);
           note(from, src.hash, null);
@@ -372,9 +373,9 @@ export class Workspace {
       }
 
       const all = Object.values(files);
-      if (all.length > this.limits.maxFiles) throw new VfsError('LIMIT_EXCEEDED', `more than ${this.limits.maxFiles} files`);
+      if (all.length > this.limits.maxFiles) throw new VfsError('LIMIT_EXCEEDED', localized('vfs.tooManyFiles', { limit: this.limits.maxFiles }));
       const total = all.reduce((n, f) => n + f.size, 0);
-      if (total > this.limits.maxWorkspaceBytes) throw new VfsError('LIMIT_EXCEEDED', `workspace would exceed ${this.limits.maxWorkspaceBytes} bytes`);
+      if (total > this.limits.maxWorkspaceBytes) throw new VfsError('LIMIT_EXCEEDED', localized('vfs.workspaceTooLarge', { limit: this.limits.maxWorkspaceBytes }));
 
       // Step 1: blobs. Immutable and content-addressed, so a crash here only leaves unreferenced blobs.
       for (const [hash, bytes] of newBlobs) await this.store.put(blobKey(hash), bytes);
@@ -393,12 +394,12 @@ export class Workspace {
     const parts = p.split('/');
     for (let i = 1; i < parts.length; i++) {
       const parent = parts.slice(0, i).join('/');
-      if (files[parent]) throw new VfsError('INVALID_PATH', `${parent} is a file, cannot create ${p} inside it`);
+      if (files[parent]) throw new VfsError('INVALID_PATH', localized('vfs.parentIsFile', { parent, path: p }));
     }
     for (const k of Object.keys(files)) {
       if (k === p) continue;
-      if (collisionKey(k) === key) throw new VfsError('CASE_COLLISION', `${p} collides with existing ${k} (names differ only by letter case)`);
-      if (k.startsWith(p + '/')) throw new VfsError('INVALID_PATH', `${p} is a directory, cannot write a file there`);
+      if (collisionKey(k) === key) throw new VfsError('CASE_COLLISION', localized('vfs.caseCollision', { path: p, existing: k }));
+      if (k.startsWith(p + '/')) throw new VfsError('INVALID_PATH', localized('vfs.isDirectory', { path: p }));
     }
   }
 
@@ -431,15 +432,15 @@ export class Workspace {
       await this.refresh();
       this.checkRevision(opts.baseRevision);
       const raw = await this.store.get(snapKey(snapshotRevision));
-      if (!raw) throw new VfsError('NOT_FOUND', `no snapshot at revision ${snapshotRevision}`);
+      if (!raw) throw new VfsError('NOT_FOUND', localized('vfs.noSnapshot', { revision: snapshotRevision }));
       let snap: SnapshotRecord;
       try {
         snap = parseSnapshot(JSON.parse(dec.decode(raw)), `snapshot ${snapshotRevision}`);
       } catch (e) {
-        throw new VfsError('IO', `snapshot ${snapshotRevision} is corrupt: ${(e as Error).message}`);
+        throw new VfsError('IO', localized('vfs.snapshotCorrupt', { name: snapshotRevision, detail: (e as Error).message }));
       }
       if (snap.revision !== snapshotRevision) {
-        throw new VfsError('IO', `snapshot ${snapshotRevision} is corrupt: revision mismatch`);
+        throw new VfsError('IO', localized('vfs.snapshotRevision', { revision: snapshotRevision }));
       }
       return this.restoreFiles(snap.files, opts.trackUndo);
     });
@@ -448,9 +449,9 @@ export class Workspace {
   undo(baseRevision: number): Promise<CommitResult> {
     return this.exclusive(async () => {
       await this.refresh();
-      if (!Number.isSafeInteger(baseRevision)) throw new VfsError('CONFLICT', 'undo requires the confirmed workspace revision');
+      if (!Number.isSafeInteger(baseRevision)) throw new VfsError('CONFLICT', localized('vfs.undoRevision'));
       this.checkRevision(baseRevision);
-      if (!this.manifest.undo) throw new VfsError('NOT_FOUND', 'no undo available at this revision');
+      if (!this.manifest.undo) throw new VfsError('NOT_FOUND', localized('vfs.noUndo'));
       return this.restoreFiles(this.manifest.undo.files, true);
     });
   }
@@ -459,12 +460,12 @@ export class Workspace {
     const files = copyFiles(target);
     const blobs = new Set(await this.store.list('blob/'));
     for (const [path, entry] of Object.entries(files)) {
-      if (!blobs.has(blobKey(entry.hash))) throw new VfsError('IO', `missing checkpoint data for ${path}`);
-      if (entry.size > this.limits.maxFileBytes) throw new VfsError('LIMIT_EXCEEDED', `${path} exceeds the file limit`);
+      if (!blobs.has(blobKey(entry.hash))) throw new VfsError('IO', localized('vfs.checkpointMissing', { path }));
+      if (entry.size > this.limits.maxFileBytes) throw new VfsError('LIMIT_EXCEEDED', localized('vfs.checkpointFile', { path }));
     }
     if (Object.keys(files).length > this.limits.maxFiles
       || Object.values(files).reduce((total, entry) => total + entry.size, 0) > this.limits.maxWorkspaceBytes) {
-      throw new VfsError('LIMIT_EXCEEDED', 'checkpoint exceeds workspace limits');
+      throw new VfsError('LIMIT_EXCEEDED', localized('vfs.checkpointLimit'));
     }
     const changes: Change[] = [];
     const paths = new Set([...Object.keys(this.manifest.files), ...Object.keys(files)]);

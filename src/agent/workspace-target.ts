@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { openWorkspaceStore, type StoreKind } from '../vfs/store';
 import { Workspace } from '../vfs/workspace';
 import type { SelectionRequest } from '../tools/workspace-preview';
@@ -5,7 +6,7 @@ import type { SelectionRequest } from '../tools/workspace-preview';
 export interface AgentTarget { workspace: Workspace; kind: StoreKind }
 
 export async function openWorkspace(id: string): Promise<AgentTarget> {
-  if (!navigator.locks) throw new Error('This browser lacks Web Locks, which safe workspace writes need.');
+  if (!navigator.locks) throw new Error(t('workspace.noLocks'));
   // Serialize backend discovery through the first manifest and seed, separately from VFS commit locks.
   return navigator.locks.request(`studio-open:${id}`, async () => {
     // A missing browser API can hide an entire backend from discovery. A hint may veto a switch,
@@ -16,7 +17,7 @@ export async function openWorkspace(id: string): Promise<AgentTarget> {
     const opened = await openWorkspaceStore(id);
     if (previous && previous !== opened.kind) {
       if ('close' in opened.store && typeof opened.store.close === 'function') opened.store.close();
-      throw new Error('The previous workspace storage backend is unavailable. Restore access before reopening.');
+      throw new Error(t('workspace.backendGone'));
     }
     const workspace = await Workspace.open(opened.store, { workspaceId: id });
     try { localStorage.setItem(binding, opened.kind); } catch { /* Browser storage preferences may block hints. */ }
@@ -33,8 +34,9 @@ export function matchesPick(target: AgentTarget | undefined, viewed: Workspace |
 
 export function selectionPrompt(request: SelectionRequest) {
   const selector = `<${request.tag}${request.classes ? ` class="${request.classes}"` : ''}>`;
-  const scope = request.scope === 'all' ? 'all matching elements' : 'this element only';
-  const rule = request.rule && request.ruleMatches && request.ruleMatches > 1
-    ? ` Shared CSS rule: ${request.rule} matches ${request.ruleMatches} elements.` : '';
-  return `Edit only ${selector} in ${request.path} at line ${request.line} from saved revision ${request.revision}. Scope: ${scope}.${rule} Keep unrelated elements, focus styles and reduced motion unchanged.`;
+  const scope = request.scope === 'all' ? t('composer.scopeAll') : t('composer.scopeOne');
+  const values = { selector, path: request.path, line: request.line, revision: request.revision, scope };
+  return request.rule && request.ruleMatches && request.ruleMatches > 1
+    ? t('composer.selectionPromptShared', { ...values, rule: request.rule, count: request.ruleMatches })
+    : t('composer.selectionPrompt', values);
 }

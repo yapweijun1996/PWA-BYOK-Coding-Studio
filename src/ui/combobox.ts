@@ -1,5 +1,7 @@
 // A searchable list box: type to filter, arrow keys and Enter to choose, Escape to close. Single mode picks one value;
 // multi mode toggles values shown as removable chips. Built on the ARIA 1.2 combobox pattern (input + listbox).
+import { t } from '../i18n';
+
 export interface ComboOption {
   value: string;
   text: string;
@@ -117,7 +119,7 @@ export class Combobox {
         remove.type = 'button';
         remove.dataset.remove = value;
         remove.textContent = '×';
-        remove.setAttribute('aria-label', `Remove ${value}`);
+        remove.setAttribute('aria-label', t('combo.remove', { value }));
         remove.disabled = this.input.disabled;
         chip.append(remove);
         this.chips.append(chip);
@@ -131,7 +133,7 @@ export class Combobox {
   private show(filter: boolean): void {
     this.typed = filter;
     const terms = filter ? this.input.value.toLowerCase().split(/\s+/).filter(Boolean) : [];
-    const matches = this.options.filter((o) => terms.every((t) => o.text.toLowerCase().includes(t)));
+    const matches = this.options.filter((o) => terms.every((term) => o.text.toLowerCase().includes(term)));
     this.shown = matches.slice(0, MAX_SHOWN);
     this.list.replaceChildren(...this.shown.map((o, i) => {
       const li = document.createElement('li');
@@ -146,7 +148,7 @@ export class Combobox {
       const more = document.createElement('li');
       more.className = 'combo-more';
       more.setAttribute('aria-hidden', 'true');
-      more.textContent = `${matches.length - this.shown.length} more. Keep typing to narrow the list.`;
+      more.textContent = t('combo.more', { count: matches.length - this.shown.length });
       this.list.append(more);
     }
     // Typed text that is not exactly an option can be kept as it is, when the box allows custom values.
@@ -158,14 +160,14 @@ export class Combobox {
       use.setAttribute('role', 'option');
       use.className = 'combo-custom';
       use.dataset.value = typedText;
-      use.textContent = `Use “${typedText}” (not in the list)`;
+      use.textContent = t('combo.use', { text: typedText });
       use.setAttribute('aria-selected', 'false');
       this.list.append(use);
     }
     if (!matches.length && !offerCustom) {
       const none = document.createElement('li');
       none.className = 'combo-more';
-      none.textContent = 'No match';
+      none.textContent = t('combo.noMatch');
       this.list.append(none);
     }
     const rows = this.shown.length + (offerCustom ? 1 : 0);

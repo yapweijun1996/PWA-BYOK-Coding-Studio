@@ -1,4 +1,5 @@
 // Open or create the active session of a workspace: validate, repair, derive. The Rust engine does the judging.
+import { t } from '../i18n';
 import type { SessionDb, SessionInfo } from './db';
 import { SessionRecorder } from './recorder';
 import type { DeriveResult, EngineError, LogEvent, RepairResult, ValidateResult } from './types';
@@ -36,7 +37,7 @@ export async function openSession({ db, engine, workspaceId, now, claim = async 
   let info: SessionInfo | undefined = latest && (await claim(latest.id)) ? latest : undefined;
   if (!info) {
     info = await db.createSession(workspaceId, now);
-    if (!(await claim(info.id))) throw new Error('Could not claim the newly created session');
+    if (!(await claim(info.id))) throw new Error(t('sessionError.claim'));
   }
   let events = await db.loadEvents(info.id);
   const valid = await engine.sessionValidate(events);

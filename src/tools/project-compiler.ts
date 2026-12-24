@@ -1,3 +1,4 @@
+import { errorText, t } from '../i18n';
 import type { Workspace } from '../vfs/workspace';
 import { resolvePreviewPath } from './preview-path';
 import type { Runtime } from './preview-runtimes';
@@ -68,7 +69,7 @@ export async function compileProject(
     const stat = workspace.stat(path);
     if (stat?.type !== 'file' || !allowsPath(path)) return;
     if (stat.size > LIMITS.fileBytes || total + stat.size > LIMITS.totalBytes || sources.size >= LIMITS.files) {
-      throw new Error(`Compile resource limit reached at ${path}`);
+      throw new Error(t('issues.compileLimit', { path }));
     }
     total += stat.size;
     const { bytes } = await workspace.readBytes(path);
@@ -111,19 +112,19 @@ export async function compileProject(
         if (args.path.startsWith('.') || args.path.startsWith('/')) {
           const path = resolve(args.importer, args.path);
           if (path) return { path, namespace: 'ws' };
-          return { errors: [{ text: `Missing file: ${args.path}` }] };
+          return { errors: [{ text: t('issues.missingFile', { path: args.path }) }] };
         }
-        return { errors: [{ text: `Missing import: ${args.path} (packages are not installed; only react, react-dom and vue are provided)` }] };
+        return { errors: [{ text: t('issues.missingImport', { path: args.path }) }] };
       });
       build.onLoad({ filter: /.*/, namespace: 'jsx' }, () => ({ contents: jsxRuntime, loader: 'js' }));
       build.onLoad({ filter: /.*/, namespace: 'global' }, (args) => ({ contents: `module.exports = ${globals.get(args.path)!.expression};`, loader: 'js' }));
       build.onLoad({ filter: /.*/, namespace: 'ws' }, async (args) => {
         const source = await read(args.path);
-        if (source === undefined) return { errors: [{ text: `Unreadable or protected file: ${args.path}` }] };
+        if (source === undefined) return { errors: [{ text: t('issues.protectedFile', { path: args.path }) }] };
         if (typeof source !== 'string') return { contents: source, loader: 'dataurl' as const };
         if (args.path.endsWith('.vue')) return vue(args.path, source);
         const loader = loaders.find(([pattern]) => pattern.test(args.path))?.[1];
-        return loader ? { contents: source, loader } : { errors: [{ text: `Unsupported file type: ${args.path}` }] };
+        return loader ? { contents: source, loader } : { errors: [{ text: t('issues.fileType', { path: args.path }) }] };
       });
     },
   };
@@ -195,7 +196,7 @@ export async function compileProject(
     if (failures?.length) {
       for (const failure of failures.slice(0, 5)) report(`${entry}: ${failure.text}${failure.location ? ` (${failure.location.file}:${failure.location.line})` : ''}`);
     } else {
-      report(`${entry}: ${error instanceof Error ? error.message : String(error)}`);
+      report(`${entry}: ${errorText(error)}`);
     }
   }
 }

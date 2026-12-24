@@ -1,3 +1,4 @@
+import { localized } from '../i18n';
 import { VfsError } from './errors';
 
 /**
@@ -41,7 +42,7 @@ export class OpfsStore implements Store {
   ) {}
 
   static async open(workspaceDir: string): Promise<OpfsStore> {
-    if (!navigator.storage?.getDirectory) throw new VfsError('IO', 'OPFS is not available in this browser');
+    if (!navigator.storage?.getDirectory) throw new VfsError('IO', localized('vfs.noOpfs'));
     const parent = await navigator.storage.getDirectory();
     const root = await parent.getDirectoryHandle(workspaceDir, { create: true });
     return new OpfsStore(root, parent, workspaceDir);
@@ -149,14 +150,14 @@ export class IdbStore implements Store {
   ) {}
 
   static async open(workspaceDir: string): Promise<IdbStore> {
-    if (typeof indexedDB === 'undefined') throw new VfsError('IO', 'IndexedDB is not available in this browser');
+    if (typeof indexedDB === 'undefined') throw new VfsError('IO', localized('vfs.noIdb'));
     const dbName = 'byok-vfs-' + workspaceDir;
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
       const req = indexedDB.open(dbName, 1);
       req.onupgradeneeded = () => req.result.createObjectStore('kv');
       req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(new VfsError('IO', 'cannot open IndexedDB: ' + String(req.error?.message ?? req.error)));
-      req.onblocked = () => reject(new VfsError('IO', 'IndexedDB open is blocked by another tab'));
+      req.onerror = () => reject(new VfsError('IO', localized('vfs.idbOpen', { message: String(req.error?.message ?? req.error) })));
+      req.onblocked = () => reject(new VfsError('IO', localized('vfs.idbBlocked')));
     });
     return new IdbStore(db, dbName);
   }
@@ -166,8 +167,8 @@ export class IdbStore implements Store {
       const tx = this.db.transaction('kv', mode);
       const req = fn(tx.objectStore('kv'));
       tx.oncomplete = () => resolve(req.result); // resolve only after the transaction committed
-      tx.onerror = () => reject(new VfsError('IO', 'IndexedDB error: ' + String(tx.error?.message ?? tx.error)));
-      tx.onabort = () => reject(new VfsError('IO', 'IndexedDB transaction aborted: ' + String(tx.error?.message ?? tx.error)));
+      tx.onerror = () => reject(new VfsError('IO', localized('vfs.idbError', { message: String(tx.error?.message ?? tx.error) })));
+      tx.onabort = () => reject(new VfsError('IO', localized('vfs.idbAborted', { message: String(tx.error?.message ?? tx.error) })));
     });
   }
 
@@ -195,8 +196,8 @@ export class IdbStore implements Store {
     await new Promise<void>((resolve, reject) => {
       const req = indexedDB.deleteDatabase(this.dbName);
       req.onsuccess = () => resolve();
-      req.onerror = () => reject(new VfsError('IO', 'cannot delete IndexedDB database: ' + String(req.error?.message ?? req.error)));
-      req.onblocked = () => reject(new VfsError('IO', 'cannot delete IndexedDB database: blocked by another open connection'));
+      req.onerror = () => reject(new VfsError('IO', localized('vfs.idbDelete', { message: String(req.error?.message ?? req.error) })));
+      req.onblocked = () => reject(new VfsError('IO', localized('vfs.idbDeleteBlocked')));
     });
   }
 }
@@ -228,7 +229,7 @@ export async function openWorkspaceStore(id: string): Promise<OpenedStore> {
     let selected = false;
     try {
       if (await store.get('manifest')) {
-        if (opfs) throw new VfsError('CONFLICT', 'Workspace exists in OPFS and IndexedDB. Back up both copies before choosing a version.');
+        if (opfs) throw new VfsError('CONFLICT', localized('vfs.twoCopies'));
         selected = true;
         return { store, kind: 'idb', reason: 'Existing IndexedDB workspace' };
       }
@@ -237,7 +238,7 @@ export async function openWorkspaceStore(id: string): Promise<OpenedStore> {
     }
   }
   if (opfs) {
-    if (!opfsWritesSupported()) throw new VfsError('IO', 'Existing OPFS workspace requires a browser with writable OPFS.');
+    if (!opfsWritesSupported()) throw new VfsError('IO', localized('vfs.needOpfs'));
     return { store: await OpfsStore.open(id), kind: 'opfs' };
   }
   return openBestStore(id);
@@ -254,7 +255,7 @@ export async function openBestStore(workspaceDir: string, opts: { forceIdb?: boo
         return { store: await IdbStore.open(workspaceDir), kind: 'idb', reason: `OPFS open failed: ${opfsMessage}` };
       } catch (idbError) {
         const idbMessage = idbError instanceof Error ? idbError.message : String(idbError);
-        throw new VfsError('IO', `OPFS failed (${opfsMessage}) and IndexedDB fallback failed (${idbMessage})`);
+        throw new VfsError('IO', localized('vfs.bothFailed', { opfs: opfsMessage, idb: idbMessage }));
       }
     }
   }

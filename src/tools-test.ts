@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 // Browser tests for the tool pipeline (Phase B). Results go to #result and document.title (read by scripts/headless-run.mjs).
 import { Agent, type AgentMessage, type AgentTool } from '@earendil-works/pi-agent-core';
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
@@ -23,6 +24,10 @@ import { modelSummarizer } from './session/context';
 import { IdbStore, MemoryStore } from './vfs/store';
 import { Workspace } from './vfs/workspace';
 import { exportZip } from './vfs/zip';
+import { normalizePath } from './vfs/path';
+import { VfsError } from './vfs/errors';
+import { DICTIONARIES, errorText, matchLocale, readPreference, LANGUAGE_STORAGE_KEY, type Key, type Message } from './i18n';
+import shellSource from './app/Shell.tsx?raw';
 
 // Key order is not part of JSON equality: the Rust engine writes object keys sorted.
 const canonical = (value: unknown) => JSON.stringify(value, (_key, v) => v && typeof v === 'object' && !Array.isArray(v)
@@ -840,6 +845,67 @@ test('pane resize: corrupt, out-of-range and blocked storage are ignored', async
     if (before === null) real.removeItem(PANE_STORAGE_KEY);
     else real.setItem(PANE_STORAGE_KEY, before);
   }
+});
+
+// ---------- i18n ----------
+const placeholders = (message: Message) => [...new Set((typeof message === 'string' ? message : message.one + message.other)
+  .match(/\{\w+\}/g) ?? [])].sort();
+
+test('i18n: both languages have the same placeholders and no empty text', async () => {
+  for (const key of Object.keys(DICTIONARIES.en) as Key[]) {
+    for (const [name, dictionary] of Object.entries(DICTIONARIES)) {
+      const message = dictionary[key];
+      ok((typeof message === 'string' ? [message] : [message.one, message.other]).every((text) => text.trim()), `${name} ${key} is empty`);
+    }
+    eq(placeholders(DICTIONARIES['zh-CN'][key]), placeholders(DICTIONARIES.en[key]), key);
+  }
+});
+
+test('i18n: every key is used', async () => {
+  const sources = import.meta.glob(['./**/*.{ts,tsx}', '!./i18n/en.ts', '!./i18n/zh-CN.ts', '!./wasm/**'], { query: '?raw', import: 'default', eager: true });
+  const all = Object.values(sources).join('\n');
+  eq(Object.keys(DICTIONARIES.en).filter((key) => !all.includes(`'${key}'`)), [], 'unused keys');
+});
+
+test('i18n: Shell.tsx has no hard-coded user-facing text', async () => {
+  // Names that are the same in every language.
+  const allowed = new Set(['Coding Studio', 'OpenAI', 'Anthropic', 'OpenRouter', 'English', '简体中文', '390 px', '768 px', '1440 px']);
+  const markup = shellSource.slice(shellSource.indexOf('export function Shell'));
+  const found = [
+    // {"text"}, {'text'} and {`text`}
+    ...[...markup.matchAll(/\{\s*(["'`])((?:(?!\1).)*)\1\s*\}/g)].map((match) => match[2]!),
+    // Text written directly between tags or next to an expression.
+    ...[...markup.matchAll(/(?<=[>}])[^<>{}="]+(?=[<{])/g)].map((match) => match[0]),
+    // Literal attributes that are read out or shown.
+    ...[...markup.matchAll(/\b(?:title|placeholder|aria-label|aria-description|alt|label)=(["'])(.*?)\1/g)].map((match) => match[2]!),
+  ].map((text) => text.trim()).filter((text) => /\p{L}/u.test(text) && !allowed.has(text) && !/^\)\s*;?/.test(text));
+  eq(found, [], 'move these into src/i18n');
+});
+
+test('i18n: the language follows the browser and ignores a corrupt or blocked choice', async () => {
+  eq([['zh-TW'], ['zh'], ['fr-FR', 'zh-HK'], ['en-US', 'zh-CN'], ['de-DE'], []].map(matchLocale), ['zh-CN', 'zh-CN', 'zh-CN', 'en', 'en', 'en'], 'matching');
+  const real = localStorage;
+  const before = real.getItem(LANGUAGE_STORAGE_KEY);
+  try {
+    real.setItem(LANGUAGE_STORAGE_KEY, 'zh-CN');
+    eq(readPreference(), 'zh-CN', 'stored choice');
+    real.setItem(LANGUAGE_STORAGE_KEY, '"><script>');
+    eq(readPreference(), 'system', 'corrupt choice');
+    Object.defineProperty(globalThis, 'localStorage', { get() { throw new Error('blocked'); }, configurable: true });
+    eq(readPreference(), 'system', 'blocked storage');
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', { value: real, configurable: true });
+    if (before === null) real.removeItem(LANGUAGE_STORAGE_KEY);
+    else real.setItem(LANGUAGE_STORAGE_KEY, before);
+  }
+});
+
+test('i18n: errors stay English in message and are translated only for display', async () => {
+  let caught: unknown;
+  try { normalizePath('../x'); } catch (error) { caught = error; }
+  ok(caught instanceof VfsError && caught.message === 'path traversal ("..") is not allowed', 'English message for the model and the log');
+  eq(errorText(caught), caught.message, 'English display');
+  eq(errorText(new Error('raw')), 'raw', 'untranslated errors pass through');
 });
 
 // ---------- runner ----------

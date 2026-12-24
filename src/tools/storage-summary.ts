@@ -1,6 +1,8 @@
 // Plain-language browser storage figures for the status bar.
+import { intlLocale, t } from '../i18n';
+
 const UNITS = ['B', 'KB', 'MB', 'GB', 'TB'];
-const exact = new Intl.NumberFormat('en-US');
+const exact = new Intl.NumberFormat(intlLocale);
 
 /** Decimal units with three significant figures, so a value never reads as "1000 KB". */
 export function formatStorageSize(bytes: number): string {
@@ -17,9 +19,7 @@ export function storageSummary(usage: number, quota: number, persisted: boolean)
   const percent = quota > 0 ? Math.round((usage / quota) * 100) : 0;
   return {
     percent,
-    text: `${formatStorageSize(usage)} of ${formatStorageSize(quota)} used · ${persisted ? 'Storage protected' : 'Browser may clear storage'}`,
-    title: `${exact.format(usage)} of ${exact.format(quota)} bytes used (${percent}%). ${persisted
-      ? 'Persisted: the browser will not remove this data automatically.'
-      : 'Not persisted: the browser may remove this data when the device runs low on space. Export a ZIP to keep a copy.'}`,
+    text: t(persisted ? 'storage.used' : 'storage.unprotected', { usage: formatStorageSize(usage), quota: formatStorageSize(quota) }),
+    title: t(persisted ? 'storage.titlePersisted' : 'storage.titleTemporary', { usage: exact.format(usage), quota: exact.format(quota), percent }),
   };
 }

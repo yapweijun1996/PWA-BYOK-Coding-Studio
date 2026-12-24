@@ -1,5 +1,6 @@
 // Context management host side (HARNESS-REFERENCE-PLAN Phase C). The Rust engine plans (`session_plan`);
 // this file performs the plan: it appends the events, asks the model for a summary, and re-derives the history.
+import { t } from '../i18n';
 import type { SessionDb } from './db';
 import type { DeriveOk, SessionEngine } from './open';
 import type { SessionRecorder } from './recorder';
@@ -59,9 +60,9 @@ export async function manageContext(o: ManageOptions): Promise<ManageResult> {
       window: o.limits.window, maxTokens: o.limits.maxTokens, extraTokens: o.extraTokens, force: o.reason === 'overflow' && compactions === 0,
     }, o.signal);
     aborted();
-    if (!plan.ok) throw new Error(`Context plan failed (${plan.code}): ${plan.message}`);
+    if (!plan.ok) throw new Error(t('run.contextPlanFailed', { code: plan.code, message: plan.message }));
     if (plan.action === 'none') {
-      if (plan.reason === 'NOTHING_TO_COMPACT' && o.reason === 'overflow') problem = 'The conversation is too short to compact';
+      if (plan.reason === 'NOTHING_TO_COMPACT' && o.reason === 'overflow') problem = t('run.tooShortToCompact');
       break;
     }
     if (plan.action === 'prune') {
@@ -89,7 +90,7 @@ export async function manageContext(o: ManageOptions): Promise<ManageResult> {
   aborted();
   const derived = await o.engine.sessionDerive(events);
   aborted();
-  if (!derived.ok) throw new Error(`Session cannot be derived (${derived.code}): ${derived.message}`);
+  if (!derived.ok) throw new Error(t('run.deriveFailed', { code: derived.code, message: derived.message }));
   return { derived, pruned, compactions, problem };
 }
 
@@ -140,9 +141,9 @@ export function modelSummarizer<M>(
       systemPrompt: SUMMARY_SYSTEM,
       messages: [{ role: 'user', content: renderTranscript(span), timestamp: Date.now() }],
     }, { ...opts, signal, maxTokens: Math.min(maxTokens, 1500), ...(onPayload ? { onPayload } : {}) });
-    if (reply.stopReason === 'error' || reply.stopReason === 'aborted') throw new Error(reply.errorMessage || 'The summary request failed');
+    if (reply.stopReason === 'error' || reply.stopReason === 'aborted') throw new Error(reply.errorMessage || t('run.summaryFailed'));
     const text = reply.content.flatMap((p) => p.type === 'text' && p.text ? [p.text] : []).join('\n').trim();
-    if (!text) throw new Error('The summary was empty');
+    if (!text) throw new Error(t('run.summaryEmpty'));
     return text;
   };
 }

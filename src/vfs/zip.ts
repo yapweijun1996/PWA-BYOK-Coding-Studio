@@ -1,6 +1,7 @@
 // ZIP import/export for workspaces (PRD FS-05, FS-07), built on the browser's native (De)CompressionStream.
 // Import is strict and all-or-nothing: any unsafe entry rejects the whole archive before the workspace is touched.
 
+import { localized, type Localized } from '../i18n';
 import { VfsError } from './errors';
 import { sha256Hex } from './hash';
 import { collisionKey, normalizePath } from './path';
@@ -28,7 +29,7 @@ export const DEFAULT_IMPORT_LIMITS: ImportLimits = {
   maxRatio: 100,
 };
 
-const bad = (msg: string) => new VfsError('INVALID_ARCHIVE', msg);
+const bad = (msg: Localized) => new VfsError('INVALID_ARCHIVE', msg);
 const exceedsRatio = (raw: number, compressed: number, maxRatio: number) =>
   raw > 1024 * 1024 && compressed > 0 && raw / compressed > maxRatio;
 
@@ -66,7 +67,7 @@ export function supportsDeflateRaw(): Promise<boolean> {
   return deflateRawProbe;
 }
 async function requireDeflateRaw(): Promise<void> {
-  if (!(await supportsDeflateRaw())) throw new VfsError('IO', 'ZIP needs the browser Compression Streams API with deflate-raw, which this browser does not provide');
+  if (!(await supportsDeflateRaw())) throw new VfsError('IO', localized('zip.noCompression'));
 }
 
 // ---------- deflate helpers ----------
@@ -100,17 +101,17 @@ function concat(parts: Uint8Array[], total?: number): Uint8Array {
 
 export async function deflateRaw(data: Uint8Array): Promise<Uint8Array> {
   const s = new Blob([data as BlobPart]).stream().pipeThrough(new CompressionStream('deflate-raw'));
-  return readAll(s as ReadableStream<Uint8Array>, Number.MAX_SAFE_INTEGER, () => bad('unreachable'));
+  return readAll(s as ReadableStream<Uint8Array>, Number.MAX_SAFE_INTEGER, () => bad(localized('zip.unreachable')));
 }
 
 /** Inflate with a hard output cap, so a lying header or a zip bomb is stopped while inflating, not after. */
 async function inflateRawBounded(data: Uint8Array, maxBytes: number): Promise<Uint8Array> {
   const s = new Blob([data as BlobPart]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
   try {
-    return await readAll(s as ReadableStream<Uint8Array>, maxBytes, () => bad('entry inflates to more than its declared size (zip bomb or corrupt header)'));
+    return await readAll(s as ReadableStream<Uint8Array>, maxBytes, () => bad(localized('zip.bomb')));
   } catch (e) {
     if (e instanceof VfsError) throw e;
-    throw bad('corrupt compressed data');
+    throw bad(localized('zip.corruptData'));
   }
 }
 
@@ -150,8 +151,8 @@ function validCentralDirectory(dv: DataView, total: number, cdSize: number, cdOf
 
 export async function readZip(bytes: Uint8Array, limits: ImportLimits = DEFAULT_IMPORT_LIMITS): Promise<{ path: string; bytes: Uint8Array }[]> {
   await requireDeflateRaw();
-  if (bytes.byteLength > limits.maxArchiveBytes) throw new VfsError('LIMIT_EXCEEDED', `archive is ${bytes.byteLength} bytes; limit is ${limits.maxArchiveBytes}`);
-  if (bytes.byteLength < 22) throw bad('not a zip file');
+  if (bytes.byteLength > limits.maxArchiveBytes) throw new VfsError('LIMIT_EXCEEDED', localized('zip.archiveTooLarge', { size: bytes.byteLength, limit: limits.maxArchiveBytes }));
+  if (bytes.byteLength < 22) throw bad(localized('zip.notZip'));
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
   // Search every signature whose comment ends at EOF until a structurally valid EOCD is found.
@@ -177,16 +178,16 @@ export async function readZip(bytes: Uint8Array, limits: ImportLimits = DEFAULT_
     }
   }
   if (eocd < 0) eocd = fallback;
-  if (eocd < 0) throw bad('not a zip file (no valid end-of-central-directory record)');
+  if (eocd < 0) throw bad(localized('zip.noDirectoryEnd'));
   const disk = dv.getUint16(eocd + 4, true);
   const cdDisk = dv.getUint16(eocd + 6, true);
   const total = dv.getUint16(eocd + 10, true);
   const cdSize = dv.getUint32(eocd + 12, true);
   const cdOffset = dv.getUint32(eocd + 16, true);
-  if (disk !== 0 || cdDisk !== 0) throw bad('multi-disk archives are not supported');
-  if (total === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) throw bad('ZIP64 archives are not supported');
-  if (total > limits.maxEntries) throw new VfsError('LIMIT_EXCEEDED', `archive has ${total} entries; limit is ${limits.maxEntries}`);
-  if (cdOffset + cdSize > eocd) throw bad('central directory is out of bounds');
+  if (disk !== 0 || cdDisk !== 0) throw bad(localized('zip.multiDisk'));
+  if (total === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) throw bad(localized('zip.zip64'));
+  if (total > limits.maxEntries) throw new VfsError('LIMIT_EXCEEDED', localized('zip.tooManyEntries', { total, limit: limits.maxEntries }));
+  if (cdOffset + cdSize > eocd) throw bad(localized('zip.directoryBounds'));
 
   const dec = new TextDecoder('utf-8', { fatal: true });
   const entries: CentralEntry[] = [];
@@ -194,7 +195,7 @@ export async function readZip(bytes: Uint8Array, limits: ImportLimits = DEFAULT_
   let declaredTotal = 0;
   let pos = cdOffset;
   for (let i = 0; i < total; i++) {
-    if (pos + 46 > cdOffset + cdSize || dv.getUint32(pos, true) !== SIG_CEN) throw bad('corrupt central directory');
+    if (pos + 46 > cdOffset + cdSize || dv.getUint32(pos, true) !== SIG_CEN) throw bad(localized('zip.directoryCorrupt'));
     const madeBy = dv.getUint16(pos + 4, true);
     const flags = dv.getUint16(pos + 8, true);
     const method = dv.getUint16(pos + 10, true);
@@ -207,62 +208,62 @@ export async function readZip(bytes: Uint8Array, limits: ImportLimits = DEFAULT_
     const extAttr = dv.getUint32(pos + 38, true);
     const localOffset = dv.getUint32(pos + 42, true);
     const next = pos + 46 + nameLen + extraLen + commentLen;
-    if (next > cdOffset + cdSize) throw bad('corrupt central directory entry');
+    if (next > cdOffset + cdSize) throw bad(localized('zip.directoryEntry'));
     const rawName = bytes.subarray(pos + 46, pos + 46 + nameLen);
     pos = next;
 
-    if (flags & 0x1 || flags & 0x40) throw bad('encrypted entries are not supported');
-    if (compSize === 0xffffffff || uncompSize === 0xffffffff || localOffset === 0xffffffff) throw bad('ZIP64 entries are not supported');
-    if (method !== 0 && method !== 8) throw bad(`unsupported compression method ${method}`);
+    if (flags & 0x1 || flags & 0x40) throw bad(localized('zip.encrypted'));
+    if (compSize === 0xffffffff || uncompSize === 0xffffffff || localOffset === 0xffffffff) throw bad(localized('zip.zip64Entry'));
+    if (method !== 0 && method !== 8) throw bad(localized('zip.method', { method }));
 
     let name: string;
     try {
       name = dec.decode(rawName);
     } catch {
-      throw bad('entry name is not valid UTF-8');
+      throw bad(localized('zip.badName'));
     }
     // Unix file type lives in the top bits of the external attributes when the archive was made on Unix.
     if (madeBy >> 8 === 3) {
       const type = (extAttr >>> 16) & 0o170000;
-      if (type !== 0 && type !== 0o100000 && type !== 0o040000) throw bad(`entry "${name}" is a symlink or special file`);
+      if (type !== 0 && type !== 0o100000 && type !== 0o040000) throw bad(localized('zip.special', { name }));
     }
     const isDir = name.endsWith('/');
     const path = normalizePath(name, { allowRoot: false });
     if (isDir) {
-      if (uncompSize !== 0) throw bad(`directory entry "${name}" has data`);
+      if (uncompSize !== 0) throw bad(localized('zip.directoryData', { name }));
       entries.push({ rawName, path, isDir, method, crc, compSize, uncompSize, localOffset });
       continue;
     }
     const key = collisionKey(path);
-    if (seen.has(key)) throw new VfsError(seen.get(key) === path ? 'CONFLICT' : 'CASE_COLLISION', `duplicate entry "${path}" (also "${seen.get(key)}")`);
+    if (seen.has(key)) throw new VfsError(seen.get(key) === path ? 'CONFLICT' : 'CASE_COLLISION', localized('zip.duplicate', { path, other: seen.get(key)! }));
     seen.set(key, path);
 
-    if (uncompSize > limits.maxFileBytes) throw new VfsError('LIMIT_EXCEEDED', `"${path}" is ${uncompSize} bytes; limit is ${limits.maxFileBytes}`);
+    if (uncompSize > limits.maxFileBytes) throw new VfsError('LIMIT_EXCEEDED', localized('zip.entryTooLarge', { path, size: uncompSize, limit: limits.maxFileBytes }));
     declaredTotal += uncompSize;
-    if (declaredTotal > limits.maxTotalBytes) throw new VfsError('LIMIT_EXCEEDED', `archive expands to more than ${limits.maxTotalBytes} bytes`);
+    if (declaredTotal > limits.maxTotalBytes) throw new VfsError('LIMIT_EXCEEDED', localized('zip.expandsTooLarge', { limit: limits.maxTotalBytes }));
     if (exceedsRatio(uncompSize, compSize, limits.maxRatio)) {
-      throw bad(`"${path}" has a compression ratio above ${limits.maxRatio}:1 (possible zip bomb)`);
+      throw bad(localized('zip.ratio', { path, limit: limits.maxRatio }));
     }
-    if (method === 0 && compSize !== uncompSize) throw bad(`stored entry "${path}" has inconsistent sizes`);
+    if (method === 0 && compSize !== uncompSize) throw bad(localized('zip.storedSizes', { path }));
     entries.push({ rawName, path, isDir, method, crc, compSize, uncompSize, localOffset });
   }
 
   const out: { path: string; bytes: Uint8Array }[] = [];
   for (const e of entries) {
     if (e.isDir) continue;
-    if (e.localOffset + 30 > bytes.byteLength || dv.getUint32(e.localOffset, true) !== SIG_LOC) throw bad(`bad local header for "${e.path}"`);
+    if (e.localOffset + 30 > bytes.byteLength || dv.getUint32(e.localOffset, true) !== SIG_LOC) throw bad(localized('zip.localHeader', { path: e.path }));
     const lnLen = dv.getUint16(e.localOffset + 26, true);
     const leLen = dv.getUint16(e.localOffset + 28, true);
     const localName = bytes.subarray(e.localOffset + 30, e.localOffset + 30 + lnLen);
     if (localName.byteLength !== e.rawName.byteLength || !localName.every((b, i) => b === e.rawName[i])) {
-      throw bad(`local and central names differ for "${e.path}" (inconsistent archive)`);
+      throw bad(localized('zip.namesDiffer', { path: e.path }));
     }
     const start = e.localOffset + 30 + lnLen + leLen;
-    if (start + e.compSize > bytes.byteLength) throw bad(`data for "${e.path}" is out of bounds`);
+    if (start + e.compSize > bytes.byteLength) throw bad(localized('zip.dataBounds', { path: e.path }));
     const raw = bytes.subarray(start, start + e.compSize);
     const data = e.method === 0 ? raw.slice() : await inflateRawBounded(raw, e.uncompSize);
-    if (data.byteLength !== e.uncompSize) throw bad(`"${e.path}" size does not match its header`);
-    if (crc32(data) !== e.crc) throw bad(`CRC mismatch for "${e.path}"`);
+    if (data.byteLength !== e.uncompSize) throw bad(localized('zip.sizeMismatch', { path: e.path }));
+    if (crc32(data) !== e.crc) throw bad(localized('zip.crc', { path: e.path }));
     out.push({ path: e.path, bytes: data });
   }
   return out;
@@ -350,7 +351,7 @@ export async function exportZip(ws: Workspace, opts: { exclude?: string[] } = {}
       excluded.push(path);
       continue;
     }
-    if (collisionKey(path) === MANIFEST_NAME) throw bad(`"${path}" is reserved for the ZIP manifest`);
+    if (collisionKey(path) === MANIFEST_NAME) throw bad(localized('zip.reservedName', { path }));
     const { bytes, hash } = await ws.readBytes(path); // verifies the stored hash
     files.push({ path, bytes });
     listed.push({ path, size: bytes.byteLength, sha256: hash });
@@ -358,15 +359,15 @@ export async function exportZip(ws: Workspace, opts: { exclude?: string[] } = {}
   const manifest: ExportManifest = { schema: 1, app: 'byok-coding-studio', workspaceId: ws.id, revision: ws.revision, exportedAt: new Date().toISOString(), files: listed, excluded };
   files.push({ path: MANIFEST_NAME, bytes: new TextEncoder().encode(JSON.stringify(manifest, null, 2)) });
   const limits = DEFAULT_IMPORT_LIMITS;
-  if (files.length > limits.maxEntries) throw new VfsError('LIMIT_EXCEEDED', `ZIP exceeds the ${limits.maxEntries}-entry restore limit`);
+  if (files.length > limits.maxEntries) throw new VfsError('LIMIT_EXCEEDED', localized('zip.restoreEntries', { limit: limits.maxEntries }));
   if (files.some((file) => file.bytes.byteLength > limits.maxFileBytes)) {
-    throw new VfsError('LIMIT_EXCEEDED', 'A ZIP entry exceeds the restore size limit');
+    throw new VfsError('LIMIT_EXCEEDED', localized('zip.restoreEntrySize'));
   }
   if (files.reduce((total, file) => total + file.bytes.byteLength, 0) > limits.maxTotalBytes) {
-    throw new VfsError('LIMIT_EXCEEDED', 'ZIP content exceeds the total restore size limit');
+    throw new VfsError('LIMIT_EXCEEDED', localized('zip.restoreTotal'));
   }
   const zip = await writeZip(files);
-  if (zip.byteLength > limits.maxArchiveBytes) throw new VfsError('LIMIT_EXCEEDED', 'ZIP exceeds the archive restore size limit');
+  if (zip.byteLength > limits.maxArchiveBytes) throw new VfsError('LIMIT_EXCEEDED', localized('zip.restoreArchive'));
   return zip;
 }
 
@@ -400,7 +401,7 @@ export async function planImport(zip: Uint8Array, limits: ImportLimits = DEFAULT
   const files = entries.filter((e) => e.path !== MANIFEST_NAME);
   for (const file of files) {
     if (collisionKey(file.path) === collisionKey(MANIFEST_NAME)) {
-      throw bad(`"${file.path}" is reserved for the ZIP manifest`);
+      throw bad(localized('zip.reservedName', { path: file.path }));
     }
   }
   if (!manifestEntry) return { files, verified: false, excluded: null };
@@ -409,16 +410,16 @@ export async function planImport(zip: Uint8Array, limits: ImportLimits = DEFAULT
   try {
     m = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(manifestEntry.bytes)) as ExportManifest;
   } catch {
-    throw bad('manifest is not valid JSON');
+    throw bad(localized('zip.manifestJson'));
   }
-  if (!m || m.schema !== 1 || m.app !== 'byok-coding-studio' || !Array.isArray(m.files)) throw bad('manifest has an unknown format');
+  if (!m || m.schema !== 1 || m.app !== 'byok-coding-studio' || !Array.isArray(m.files)) throw bad(localized('zip.manifestFormat'));
   const byPath = new Map(files.map((f) => [f.path, f]));
-  if (m.files.length !== files.length) throw bad('manifest verification failed: file list differs from the archive');
+  if (m.files.length !== files.length) throw bad(localized('zip.manifestList'));
   for (const rec of m.files) {
-    if (!rec || typeof rec.path !== 'string') throw bad('manifest contains an invalid file record');
+    if (!rec || typeof rec.path !== 'string') throw bad(localized('zip.manifestRecord'));
     const f = byPath.get(rec.path);
-    if (!f) throw bad(`manifest verification failed: "${rec.path}" is missing or listed more than once`);
-    if (f.bytes.byteLength !== rec.size || (await sha256Hex(f.bytes)) !== rec.sha256) throw bad(`manifest verification failed: "${rec.path}" was modified`);
+    if (!f) throw bad(localized('zip.manifestMissing', { path: rec.path }));
+    if (f.bytes.byteLength !== rec.size || (await sha256Hex(f.bytes)) !== rec.sha256) throw bad(localized('zip.manifestModified', { path: rec.path }));
     byPath.delete(rec.path);
   }
   return { files, verified: true, excluded: readExclusions(m.excluded) };
