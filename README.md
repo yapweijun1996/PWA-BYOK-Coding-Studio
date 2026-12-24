@@ -1,10 +1,10 @@
 # PWA BYOK Coding Studio
 
-A browser-based coding workspace with local files, reviewable agent changes, session history and sandboxed HTML, TypeScript, React and Vue previews. The Rust engine runs through WebAssembly in a worker. A local scripted model is available for development; real providers require your own key.
+A browser-based coding workspace with local files, reviewable agent changes, session history and sandboxed HTML, TypeScript, React and Vue previews. The Rust engine runs through WebAssembly in a worker. Agent requests need your own OpenAI, Anthropic or OpenRouter key; files, editing, previews and ZIP backups work without one.
 
 ## Live test build
 
-Every push to `main` that passes verification is published to <https://yapweijun1996.github.io/PWA-BYOK-Coding-Studio/>. The local scripted model is not available there unless you run it on your own machine.
+Every push to `main` that passes verification is published to <https://yapweijun1996.github.io/PWA-BYOK-Coding-Studio/>. Other sites under the same `github.io` address share its browser origin and could read a key saved there, so use a low-limit key for testing.
 
 ## Start from a clean checkout
 
@@ -16,7 +16,7 @@ npm ci
 npm run dev -- --port 4178 --strictPort
 ```
 
-Open `http://127.0.0.1:4178/agent-workspace.html`. For scripted agent requests run `node scripts/mock-llm.mjs` in another terminal. To use a real provider, open Settings and review what will be sent. Requests and tool results leave the browser when using a real provider. Never put credentials in project files. Device encryption does not protect against scripts running in the same origin. Check the storage status before relying on a saved key or leaving a shared device.
+Open `http://127.0.0.1:4178/agent-workspace.html`. To send agent requests, select **Add API key** and review what will be sent. Requests and tool results leave the browser for the provider you chose. Never put credentials in project files. Device encryption does not protect against scripts running in the same origin. Check the storage status before relying on a saved key or leaving a shared device.
 
 Workspaces are local to the browser profile and origin, including the port. Export ZIP backups before clearing site data. Sample and restored workspaces support local editing and previews; they cannot send a picked edit to the provider's separate agent workspace. If two storage backends contain a manifest for the same workspace, opening stops rather than merging or overwriting either copy. Preserve both and restore from a known backup in a separate profile before attempting recovery.
 
@@ -35,7 +35,9 @@ Install Chrome or Chromium (set `CHROME_PATH` if needed). Keep loopback ports 41
 npm run verify
 ```
 
-This builds production assets, checks the [size budgets](scripts/check-budget.mjs), runs TypeScript checks including unused symbols, then executes Rust and browser suites. Browser tests use temporary profiles and stubbed provider calls; no paid key is required. `npm test` runs the suites against already generated WASM. `npm run test:ui` isolates provider and preview journeys. GitHub Actions runs the verification command on pull requests and pushes to main. It does not deploy.
+This builds production assets, checks the [size budgets](scripts/check-budget.mjs), runs TypeScript checks including unused symbols, then executes Rust and browser suites. Browser tests use temporary profiles and stubbed provider calls; no paid key is required. `npm test` runs the suites against already generated WASM. `npm run test:ui` isolates provider and preview journeys. GitHub Actions runs the verification command on pull requests and pushes to main, and publishes main when it passes.
+
+`scripts/mock-llm.mjs` is a scripted model server for tests only; the app has no option to use it. To run the agent flows, start it and a dev server on port 4178, then run `node scripts/headless-agent.mjs`. The runner enters a fake OpenRouter key and redirects provider requests to the script through Chrome's debugging protocol, so no request leaves the machine.
 
 ## Measure performance
 
