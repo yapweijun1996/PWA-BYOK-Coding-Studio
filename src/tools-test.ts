@@ -22,7 +22,7 @@ import { modelSummarizer } from './session/context';
 import { IdbStore, MemoryStore } from './vfs/store';
 import { Workspace } from './vfs/workspace';
 import { exportZip } from './vfs/zip';
-import { applyUpdate, autoBlocker, planUpdate, type Busy } from './pwa/updates';
+import { applyUpdate, autoBlocker, planUpdate, readPlace, type Busy } from './pwa/updates';
 
 // Key order is not part of JSON equality: the Rust engine writes object keys sorted.
 const canonical = (value: unknown) => JSON.stringify(value, (_key, v) => v && typeof v === 'object' && !Array.isArray(v)
@@ -806,6 +806,11 @@ test('updates: the plan follows the builds of the page, the active worker and th
   eq(planUpdate(one, two, undefined), 'applied', 'another tab applied an update');
 });
 
+test('updates: an unusable saved place is ignored', async () => {
+  for (const raw of [null, '{', '5', '"a"', 'null', '[1]']) eq(readPlace(raw), null, String(raw));
+  eq(readPlace('{"from":"1"}'), { from: '1' }, 'a saved place');
+});
+
 test('updates: Update never reloads over an agent run or an unsaved draft', async () => {
   let reason: ReturnType<Busy> = 'working';
   let activations = 0;
@@ -835,8 +840,20 @@ test('updates: Update never reloads over an agent run or an unsaved draft', asyn
   eq(reloads, 1, 'reloads once');
 });
 
+test('credentials: only keys a reload would lose count as unsaved', async () => {
+  const entry = { key: 'example-secret', model: 'm' };
+  const device = new Credentials();
+  device.initialize({ save: async () => {}, forgetAll: async () => {} }, new Map([['a', entry]]), ['b']);
+  eq(device.hasUnsaved, false, 'saved keys beside an unreadable row');
+  const memory = new Credentials();
+  await memory.remember('a', entry);
+  eq(memory.hasUnsaved, true, 'tab-only key');
+  await memory.remember('a', { key: '', model: 'm' });
+  eq(memory.hasUnsaved, false, 'no key typed');
+});
+
 test('updates: an automatic update waits until the tab is idle', async () => {
-  const idle = { work: null, dialog: false, unsavedKey: false, visible: true, sinceInput: Infinity };
+  const idle = { work: null, dialog: false, unsavedKey: false, visible: true, inFrame: false, sinceInput: Infinity };
   eq(autoBlocker(idle), null, 'fresh load without interaction');
   eq(autoBlocker({ ...idle, work: 'working' }), 'working', 'agent run, approval or file operation');
   eq(autoBlocker({ ...idle, dialog: true }), 'dialog', 'open dialog');
@@ -845,6 +862,8 @@ test('updates: an automatic update waits until the tab is idle', async () => {
   eq(autoBlocker({ ...idle, sinceInput: 60_000 }), null, 'quiet for a minute');
   eq(autoBlocker({ ...idle, sinceInput: 0, visible: false }), null, 'hidden tab is idle at once');
   eq(autoBlocker({ ...idle, work: 'draft', visible: false }), 'draft', 'hidden tab with a draft is not');
+  eq(autoBlocker({ ...idle, inFrame: true }), 'recent-input', 'the preview frame has focus');
+  eq(autoBlocker({ ...idle, inFrame: true, visible: false }), null, 'focus in a hidden tab does not count');
 });
 
 // ---------- runner ----------

@@ -101,7 +101,12 @@ async function startChrome() {
   };
 }
 
-const newProfile = async () => (await send('Target.createBrowserContext')).browserContextId;
+const profiles = [];
+const newProfile = async () => {
+  const { browserContextId } = await send('Target.createBrowserContext');
+  profiles.push(browserContextId);
+  return browserContextId;
+};
 
 async function open(context, { width = 1280, height = 720, mobile = false, url = URL_APP } = {}) {
   const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId: context });
@@ -180,20 +185,31 @@ async function screenshot(tab, name) {
   const { data } = await send('Page.captureScreenshot', { format: 'png' }, tab.sessionId);
   writeFileSync(join(shots, `${name}.png`), Buffer.from(data, 'base64'));
 }
+// Controls under 44 px, and content wider than its pane or dialog (the body hides page overflow, so measure the containers).
+const mobileReport = (tab, container) => evaluate(tab, `(() => {
+  const shown = (e) => e.getClientRects().length > 0;
+  const boxes = [...document.querySelectorAll(${JSON.stringify(container)})].filter(shown);
+  return {
+    boxes: boxes.length > 0,
+    page: document.documentElement.scrollWidth - innerWidth,
+    wide: boxes.filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.id || e.className),
+    outside: [...document.querySelectorAll('.studio-bar *')].filter((e) => shown(e) && !e.classList.contains('sr-only') && e.getBoundingClientRect().right > innerWidth + 0.5).map((e) => e.id || e.className),
+    small: [...document.querySelectorAll('button, select, input:not([type=checkbox]):not([type=radio])')].filter((e) => shown(e) && e.getBoundingClientRect().height < 43.5).map((e) => e.id || e.textContent),
+  };
+})()`);
+const fits = { boxes: true, page: 0, wide: [], outside: [], small: [] };
+
 async function layout(tab, name, mobile) {
   await screenshot(tab, `${name}-header`);
   if (mobile) {
-    const report = await evaluate(tab, `(() => {
-      const shown = (e) => e.getClientRects().length > 0;
-      return {
-        overflow: document.documentElement.scrollWidth - innerWidth,
-        outside: [...document.querySelectorAll('.studio-bar *')].filter((e) => shown(e) && !e.classList.contains('sr-only') && e.getBoundingClientRect().right > innerWidth + 0.5).map((e) => e.id || e.className),
-        small: [...document.querySelectorAll('button, select, input:not([type=checkbox]):not([type=radio])')].filter((e) => shown(e) && e.getBoundingClientRect().height < 43.5).map((e) => e.id || e.textContent),
-      };
-    })()`);
-    assert.deepEqual(report, { overflow: 0, outside: [], small: [] }, 'mobile layout');
+    for (const panel of ['files', 'preview', 'agent', 'editor']) {
+      await click(tab, `.panel-links button[data-panel="${panel}"]`);
+      await sleep(500);
+      assert.deepEqual(await mobileReport(tab, `#${panel}-pane`), fits, `mobile ${panel} panel`);
+    }
   }
   await click(tab, '#open-settings');
+  if (mobile) assert.deepEqual(await mobileReport(tab, '#settings-dialog, #settings-dialog .dialog-body'), fits, 'mobile settings');
   await evaluate(tab, `${q('#settings-dialog .settings-about')}.scrollIntoView({ block: 'end' })`);
   await screenshot(tab, `${name}-about`);
   await click(tab, '#settings-dialog form button');
@@ -225,6 +241,9 @@ async function idleFlow(v1, v2) {
   site.dir = v1;
   const context = await newProfile();
   const tab = await install(context, V1);
+  await evaluate(tab, "sessionStorage.setItem('byok-update-resume', '{')");
+  await reload(tab);
+  await ready(tab); // a corrupt saved place must not stop the app
   site.down = true;
   await reload(tab);
   await ready(tab);
@@ -245,8 +264,13 @@ async function idleFlow(v1, v2) {
   await evaluate(tab, `(() => { const s = ${q('#provider')}; s.value = 'openai'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
   await ready(tab);
   await evaluate(tab, `(() => { const s = ${q('#agent-mode')}; s.value = 'plan'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  // Not the default workspace, and a file inside a folder that starts collapsed.
+  await click(tab, '#open-preview-sample');
+  await waitFor('sample workspace', tab, `${q('#file-workspace')}.value !== '' && Boolean(${q('.file-entry[data-path="styles/site.css"]')})`);
+  const workspace = await evaluate(tab, `${q('#file-workspace')}.value`);
+  await click(tab, '.file-entry[data-path="styles/site.css"]');
+  await waitFor('file open', tab, `${q('#editor-file-name')}.textContent === 'styles/site.css' && !${q('#file-editor')}.hidden`);
   await click(tab, '.panel-links button[data-panel="agent"]');
-  const file = await text(tab, '#editor-file-name');
   const oldScript = await ownScript(tab);
   const count = navigations.get(tab.sessionId);
   site.dir = v2;
@@ -254,8 +278,10 @@ async function idleFlow(v1, v2) {
   await waitForVersion(tab, V2);
   await ready(tab);
   await waitFor('announcement', tab, `${q('#update-note')}.textContent === 'Updated to version ${V2.version}'`);
+  await waitFor('place restored', tab, `${q('#provider')}.value === 'openai' && ${q('#agent-mode')}.value === 'plan' && document.body.dataset.panel === 'agent' && ${q('#file-workspace')}.value === ${JSON.stringify(workspace)} && ${q('#editor-file-name')}.textContent === 'styles/site.css' && !${q('#file-editor')}.hidden`);
+  assert.equal(await evaluate(tab, `${q('[data-folder="styles"]')}.open`), true, 'folder of the restored file is open');
+  assert.equal(await evaluate(tab, 'document.activeElement === document.body'), true, 'no focus outline left behind');
   await screenshot(tab, 'desktop-updated');
-  await waitFor('place restored', tab, `${q('#provider')}.value === 'openai' && ${q('#agent-mode')}.value === 'plan' && document.body.dataset.panel === 'agent' && ${q('#editor-file-name')}.textContent === ${JSON.stringify(file)}`);
   await sleep(3000);
   assert.equal(navigations.get(tab.sessionId), count + 1, 'reloaded exactly once');
   assert.equal(await visible(tab, '#update-app'), false);
@@ -297,9 +323,14 @@ async function busyFlow(v1, v2) {
   await pressKey(tab);
   await evaluate(tab, 'window.finishWrite()');
   await stays(tab, V1, 'recent input');
+  // Typing inside a sandboxed frame is invisible to the page, so a focused frame counts as use.
+  await evaluate(tab, `(() => { const f = document.createElement('iframe'); f.id = 'probe'; f.sandbox = 'allow-scripts'; document.body.append(f); f.focus(); })()`);
+  assert.equal(await evaluate(tab, 'document.activeElement.id'), 'probe');
   await passTime(tab);
+  await stays(tab, V1, 'focus inside a preview frame');
+  await evaluate(tab, `${q('#probe')}.remove()`);
   await waitForVersion(tab, V2);
-  console.log('PASS draft, unsent prompt, open dialog, workspace operation and recent input each delay the update; it applies afterwards');
+  console.log('PASS preview focus, draft, unsent prompt, open dialog, workspace operation and recent input each delay the update; it applies afterwards');
 
   // A fresh load without interaction applies a waiting version at once, even after the user's own reload.
   site.dir = v1;
@@ -361,6 +392,15 @@ async function brokenFlow(v1, v2) {
   assert.equal(await visible(tab, '#update-app'), false);
   assert.deepEqual(await studioCaches(tab), caches, 'no half-filled cache');
   assert.equal(navigations.get(tab.sessionId), count);
+  // Count the app's own checks: the browser may also re-read sw.js on its own schedule.
+  await evaluate(tab, `(() => {
+    const update = ServiceWorkerRegistration.prototype.update;
+    window.checks = 0;
+    ServiceWorkerRegistration.prototype.update = function () { window.checks++; return update.call(this); };
+  })()`);
+  for (let i = 0; i < 3; i++) await evaluate(tab, "document.dispatchEvent(new Event('visibilitychange'))");
+  await sleep(3000);
+  assert.equal(await evaluate(tab, 'window.checks'), 0, 'a failed check is not repeated on every focus');
   site.down = true;
   await reload(tab);
   await ready(tab);
@@ -398,6 +438,8 @@ async function supersededFlow(v1, v2, v3) {
   const context = await newProfile();
   const tab = await install(context, V1, { width: 390, height: 844, mobile: true });
   const oldScript = await ownScript(tab);
+  await evaluate(tab, `(() => { const s = ${q('#provider')}; s.value = 'openai'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+  await ready(tab);
   await setPrompt(tab, 'not sent yet');
   await publish(tab, v2);
   site.dir = v3;
@@ -459,7 +501,12 @@ try {
     migration: () => migration(legacySite(v1), v2),
   };
   const only = process.argv.slice(2);
-  for (const [name, flow] of Object.entries(flows)) if (!only.length || only.includes(name)) await flow();
+  for (const [name, flow] of Object.entries(flows)) {
+    if (only.length && !only.includes(name)) continue;
+    await flow();
+    // Tabs left open would keep checking the server during the next flow.
+    for (const browserContextId of profiles.splice(0)) await send('Target.disposeBrowserContext', { browserContextId });
+  }
   assert.deepEqual(exceptions, [], 'no uncaught page exceptions');
   console.log('PWA update test passed');
 } catch (error) {

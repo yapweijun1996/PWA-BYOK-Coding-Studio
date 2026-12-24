@@ -52,6 +52,11 @@ export class Credentials {
       this.notify();
     }
   }
+  /** True while a reload would lose a key: it is not, or not yet, written to the device. */
+  get hasUnsaved() {
+    return [...this.states.values()].some((state) => state !== 'persisted')
+      || (this.loadError && [...this.entries.values()].some((entry) => entry.key.trim()));
+  }
   get canForget() {
     return this.loadError || this.removalError || this.unreadable.size > 0 || this.states.size > 0;
   }

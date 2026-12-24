@@ -83,13 +83,14 @@ export async function applyUpdate(steps: { busy: () => Work | null | Promise<Wor
 }
 
 /** Why an automatic update has to wait, or null when this tab is idle. */
-export function autoBlocker(tab: { work: Work | null; dialog: boolean; unsavedKey: boolean; visible: boolean; sinceInput: number }):
+export function autoBlocker(tab: { work: Work | null; dialog: boolean; unsavedKey: boolean; visible: boolean; inFrame: boolean; sinceInput: number }):
   Work | 'dialog' | 'key' | 'recent-input' | null {
   if (tab.work) return tab.work;
   // A dialog can hold a half-typed key or a choice; a key kept only in this tab would not survive a reload.
   if (tab.dialog) return 'dialog';
   if (tab.unsavedKey) return 'key';
-  return tab.visible && tab.sinceInput < QUIET_MS ? 'recent-input' : null;
+  // Input inside the sandboxed preview never reaches this window, so focus there counts as being in use.
+  return tab.visible && (tab.inFrame || tab.sinceInput < QUIET_MS) ? 'recent-input' : null;
 }
 
 function workerInfo(worker: ServiceWorker): Promise<BuildInfo | null> {
@@ -129,6 +130,16 @@ function store(key: string, value: string | null) {
 /** Where the user was before an update reload. Names of places only: never file contents, prompts or keys. */
 type Place = { from: string; panel?: string; workspace?: string; file?: string; provider?: string; mode?: string };
 
+/** The saved place, or null when there is none or the stored value is not usable. */
+export function readPlace(raw: string | null): Place | null {
+  try {
+    const value: unknown = JSON.parse(raw ?? 'null');
+    return value && typeof value === 'object' && !Array.isArray(value) ? value as Place : null;
+  } catch {
+    return null;
+  }
+}
+
 const field = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector);
 const hasOption = (select: HTMLSelectElement, value: string) => [...select.options].some((option) => option.value === value);
 
@@ -153,20 +164,28 @@ function restorePlace(place: Place, interacted: () => boolean) {
   const entry = (path: string) => [...document.querySelectorAll<HTMLButtonElement>('.file-entry')].find((button) => button.dataset.path === path);
   let tries = 300; // 30 s
   let switched = false;
+  const expand = (element: Element | null | undefined) => {
+    for (let node = element?.closest('details'); node; node = node.parentElement?.closest('details')) node.open = true;
+  };
   const timer = setInterval(() => {
     const listed = field('.file-entry');
     if (interacted() || --tries < 0) { clearInterval(timer); return; }
     if (!listed || field<HTMLTextAreaElement>('#agent-prompt')?.disabled) return; // still opening
     const picker = field<HTMLSelectElement>('#file-workspace');
-    if (!switched && picker && place.workspace && picker.value !== place.workspace && hasOption(picker, place.workspace)) {
+    if (!switched && picker && place.workspace && picker.value !== place.workspace) {
+      if (!hasOption(picker, place.workspace)) return; // saved workspaces are listed asynchronously
       switched = true;
       picker.value = place.workspace;
       picker.dispatchEvent(new Event('change'));
       return;
     }
     clearInterval(timer);
-    if (place.file) entry(place.file)?.click();
+    const file = place.file ? entry(place.file) : undefined;
+    expand(file);
+    file?.click();
     if (place.panel) field<HTMLButtonElement>(`.panel-links button[data-panel="${place.panel}"]`)?.click();
+    // The panel button moves focus to the panel heading; a reload should not leave an outline behind.
+    (document.activeElement as HTMLElement | null)?.blur();
   }, 100);
 }
 
@@ -215,10 +234,9 @@ export function initPwa(busy: Busy) {
     window.addEventListener(type, () => { lastInput = Date.now(); }, { capture: true, passive: true });
   }
 
-  const resume = stored(RESUME);
+  const place = readPlace(stored(RESUME));
   store(RESUME, null);
-  if (resume) {
-    const place = JSON.parse(resume) as Place;
+  if (place) {
     restorePlace(place, () => lastInput > -Infinity);
     if (place.from !== label(page)) announcement = TEXT.updated(page.version);
     setTimeout(() => { announcement = ''; render(); }, NOTICE_MS);
@@ -234,8 +252,9 @@ export function initPwa(busy: Busy) {
     return autoBlocker({
       work: current,
       dialog: Boolean(document.querySelector('dialog[open]')),
-      unsavedKey: [...credentials.entries.values()].some((entry) => entry.key.trim()) && !credentials.status().startsWith('Keys saved encrypted'),
+      unsavedKey: credentials.hasUnsaved,
       visible: document.visibilityState === 'visible',
+      inFrame: document.activeElement instanceof HTMLIFrameElement,
       sinceInput: Date.now() - lastInput,
     });
   };
@@ -286,16 +305,16 @@ export function initPwa(busy: Busy) {
 
   const watch = (worker: ServiceWorker) => worker.addEventListener('statechange', () => void refresh());
 
-  let lastCheck = 0;
+  let lastAttempt = 0; // failed checks count too: a broken deploy must not be downloaded on every focus
   let checking: Promise<boolean> | undefined;
   /** Ask the server for a new worker and wait until it is installed. False if it could not be fetched or installed. */
   const check = () => checking ??= (async () => {
     if (!registration) return false;
+    lastAttempt = Date.now();
     try {
       await registration.update();
       const installing = registration.installing;
       if (installing && !await reaches(installing, (state) => state !== 'installing', INSTALL_TIMEOUT_MS)) return false;
-      lastCheck = Date.now();
       return true;
     } catch {
       return false;
@@ -305,7 +324,7 @@ export function initPwa(busy: Busy) {
   })().finally(() => { checking = undefined; });
   const autoCheck = () => {
     void refresh();
-    if (navigator.onLine && Date.now() - lastCheck >= CHECK_GAP_MS) void check();
+    if (navigator.onLine && Date.now() - lastAttempt >= CHECK_GAP_MS) void check();
   };
 
   const reloadNow = () => {
@@ -415,7 +434,7 @@ export function initPwa(busy: Busy) {
       found.addEventListener('updatefound', () => { if (found.installing) watch(found.installing); });
       autoCheck();
       document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') autoCheck(); });
-      window.addEventListener('online', autoCheck);
+      window.addEventListener('online', () => void check()); // coming back online skips the gap
       setInterval(autoCheck, CHECK_INTERVAL_MS);
     })
     .catch((error) => {
