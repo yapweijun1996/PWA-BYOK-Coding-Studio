@@ -23,6 +23,7 @@ import { buildSystemPrompt, promptSections } from './agent/prompt';
 import { interactiveTools, MAX_OPTIONS, type AskAnswer, type AskSpec } from './agent/agent-tools';
 import { latestTodos, parseTodos } from './agent/todo';
 import { outputItems, renderOutput } from './ui/agent-output';
+import { renderMarkdown } from './ui/markdown';
 import { agentPathAllowed } from './agent/path-policy';
 import { modelSummarizer } from './session/context';
 import { IdbStore, MemoryStore } from './vfs/store';
@@ -427,6 +428,56 @@ test('agent output: tool data becomes questions and short steps', async () => {
   eq(shown.at(-1), 'Done.', 'the answer');
   renderOutput(target, [], (text) => text);
   eq(target.childNodes.length, 0, 'nothing to show leaves the box empty');
+});
+
+test('markdown: each kind of layout becomes its own elements', async () => {
+  const html = (source: string) => renderMarkdown(source).innerHTML;
+  eq(html('a **b** *c* ~~d~~ `e < f && g`'), '<p>a <strong>b</strong> <em>c</em> <del>d</del> <code>e &lt; f &amp;&amp; g</code></p>', 'inline');
+  eq(html('a < b && "c" \\* &lt;p&gt; &copy; &nosuch;'), '<p>a &lt; b &amp;&amp; "c" * &lt;p&gt; © &amp;nosuch;</p>', 'characters are neither lost nor escaped twice');
+  eq(html('one\ntwo\n\nthree'), '<p>one<br>two</p><p>three</p>', 'line breaks');
+  eq(html('# A\n###### B'), '<h3>A</h3><h6>B</h6>', 'headings start below those of the pane');
+  eq(html('3. x\n   - y'), '<ol start="3"><li>x<ul><li>y</li></ul></li></ol>', 'nested lists and the first number');
+  eq(html('- [x] a\n- [ ] b'), '<ul><li class="task">☑ a</li><li class="task">☐ b</li></ul>', 'tasks');
+  eq(html('| a |\n|--:|\n| 1<br>2 |'), '<div class="agent-table"><table><thead><tr><th style="text-align: right;">a</th></tr></thead><tbody><tr><td style="text-align: right;">1<br>2</td></tr></tbody></table></div>', 'table');
+  eq(html('```js\na\n\n  b < c\n```\n> q\n\n---'), '<pre><code>a\n\n  b &lt; c</code></pre><blockquote><p>q</p></blockquote><hr>', 'code, quote, rule');
+});
+
+test('markdown: an answer cannot run, load or link to anything unexpected', async () => {
+  const hostile = [
+    '<img src=x onerror=alert(1)>', 'text <img src=x onerror=alert(1)> text', '<script>alert(1)</script>', '<iframe src="https://e.co"></iframe>', '<a href="javascript:alert(1)">x</a>',
+    '![x](https://e.co/leak?key=1)', '[x](javascript:alert(1))', '[x](JaVaScRiPt:alert(1))', '[x](java&#115;cript:alert(1))', '[x](data:text/html,<script>1</script>)', '[x](blob:https://e.co/1)',
+    '[x](src/a.js)', '[x](//e.co/a)', '[x](#top)', '<javascript:alert(1)>', '[r]\n\n[r]: javascript:alert(1)', '&lt;img src=x onerror=alert(1)&gt;',
+    '| <img src=x onerror=alert(1)> |\n|---|\n| [x](javascript:alert(1)) |', '```"><img src=x onerror=alert(1)>\ncode\n```', '[x](https://e.co/"onclick="alert(1))',
+  ];
+  const allowed = new Set(['DIV', 'P', 'A', 'CODE', 'PRE', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'BR']);
+  for (const source of hostile) {
+    for (const element of renderMarkdown(source).querySelectorAll('*')) {
+      ok(allowed.has(element.tagName), `${element.tagName} from ${source}`);
+      for (const { name } of element.attributes) ok(['class', 'href', 'title', 'target', 'rel'].includes(name), `${name} from ${source}`);
+      if (element instanceof HTMLAnchorElement) ok(/^https:\/\/e\.co\//.test(element.href) && element.rel === 'noopener noreferrer', `${element.href} from ${source}`);
+    }
+  }
+  ok(renderMarkdown(hostile[0]!).textContent!.includes('onerror'), 'HTML is shown as text');
+  eq(renderMarkdown('[me](mailto:a@b.co)').querySelector('a')?.protocol, 'mailto:', 'mail links work');
+});
+
+test('markdown: streaming, notices, keys and unchanged parts', async () => {
+  const sample = '# T\n\n1. a\n   - **b** [c](https://e.co/x) `d`\n\n| h |\n|---|\n| 1 |\n\n```js\nlet x = 1;\n```\n\n> q <b>x</b> &amp;\n\n---\nend';
+  for (let length = 0; length <= sample.length; length++) ok(renderMarkdown(sample.slice(0, length)).className === 'agent-text', `prefix ${length} is laid out`);
+  const target = document.createElement('div');
+  const redact = (text: string) => text.split('sk_a_b_c').join('[redacted]');
+  renderOutput(target, [{ kind: 'notice', text: '**x** <b>' }, { kind: 'text', text: 'one [l](https://e.co/sk_a_b_c)' }], redact);
+  eq(target.children[0]!.textContent, '**x** <b>', 'a notice is not Markdown');
+  ok(!target.innerHTML.includes('sk_a_b_c') && target.innerHTML.includes('redacted'), 'no key in a link');
+  const [first, second] = target.children;
+  renderOutput(target, [{ kind: 'notice', text: '**x** <b>' }, { kind: 'text', text: 'one two' }], redact);
+  ok(target.children[0] === first && target.children[1] !== second && target.children.length === 2, 'only the changed part is replaced');
+  const long = `${sample}\n\n`.repeat(Math.ceil(30_000 / sample.length));
+  const started = performance.now();
+  for (let i = 0; i < 5; i++) renderMarkdown(long);
+  const each = (performance.now() - started) / 5;
+  console.log(`markdown: 30 KB in ${each.toFixed(1)} ms`);
+  ok(each < 200, `a 30 KB answer is laid out in ${each.toFixed(1)} ms`);
 });
 
 test('agent tools: a question accepts eight options', async () => {

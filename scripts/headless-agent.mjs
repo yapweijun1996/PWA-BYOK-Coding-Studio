@@ -1665,6 +1665,39 @@ async function runFeatures() {
   assert.deepEqual(await conversation(), expectedConversation, 'a reload shows the same conversation');
   console.log('PASS the conversation shows answers, questions and short steps instead of tool data, also after a reload');
 
+  // An answer is laid out from Markdown; nothing in it can run, load or leave the page by itself.
+  await click(tab, '#new-session');
+  await waitFor('new session', async () => (await sessionText(tab)) === 'New session');
+  await sendText(tab, 'Please format your answer.');
+  await finished(tab);
+  const layout = () => evaluate(tab, `(() => {
+    const root = document.querySelector('#result .agent-text');
+    const count = (selector) => root.querySelectorAll(selector).length;
+    return {
+      headings: [...root.querySelectorAll('h1, h2, h3, h4')].map((h) => h.tagName + ' ' + h.textContent),
+      nested: count('ol > li > ul > li > ul > li'), tasks: [...root.querySelectorAll('li.task')].map((li) => li.textContent),
+      cells: count('table td'), breaks: count('td br'), code: root.querySelector('pre code').textContent.split('\\n').length,
+      links: [...root.querySelectorAll('a')].map((a) => a.textContent + ' ' + a.href + ' ' + a.target + ' ' + a.rel),
+      unsafe: count('img, script, iframe, style, b, [onerror]'), pwned: window.__pwned ?? null,
+      literal: root.textContent.includes('<script>window.__pwned = 1</script>'),
+      overflow: document.querySelector('.output-panel').scrollWidth - document.querySelector('.output-panel').clientWidth,
+    };
+  })()`);
+  const expectedLayout = {
+    headings: ['H3 Singapore', 'H4 Topics'], nested: 1, tasks: ['☑ Collect facts', '☐ Write the report'], cells: 6, breaks: 1, code: 2,
+    links: ['the source https://example.com/sg?a=1&b=2 _blank noopener noreferrer', 'a chart https://tracker.example/chart.png _blank noopener noreferrer'],
+    unsafe: 0, pwned: null, literal: true, overflow: 0,
+  };
+  for (const width of [1280, 375]) {
+    await viewportOf(tab, width, 800);
+    await switchPanel(tab, 'agent');
+    assert.deepEqual(await layout(), expectedLayout, `layout at ${width}px`);
+  }
+  await viewportOf(tab, 1280, 720);
+  await reloadReady(tab);
+  assert.deepEqual(await layout(), expectedLayout, 'a reload shows the same layout');
+  console.log('PASS an answer is laid out from Markdown, stays inert and fits the pane, also after a reload');
+
   // 3. Plan review: revision, dismissal and approval. Approval selects Code mode for the user; it never grants a write.
   await sendText(tab, 'Please submit the plan.', 'plan');
   await panelOpen();

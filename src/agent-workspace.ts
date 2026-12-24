@@ -154,7 +154,7 @@ function setIdleStatus() {
 }
 
 const problemOf = (code = '') => t((toolStatus[code]?.[0] ?? 'status.toolFailed') as 'status.toolFailed');
-const notice = (text: string): OutputItem => ({ kind: 'text', text });
+const notice = (text: string): OutputItem => ({ kind: 'notice', text });
 
 function userText(message: AgentMessage): string {
   if (message.role !== 'user') return '';
@@ -382,7 +382,7 @@ function main() {
   const renderSession = () => {
     sentPrompt.textContent = '';
     sentPrompt.hidden = true;
-    result.textContent = '';
+    renderOutput(result, [], redact);
     outputEmpty.hidden = false;
     if (!session) {
       sessionInfo.textContent = sessionError || t('status.sessionUnavailable');
@@ -597,7 +597,7 @@ function main() {
     outputEmpty.hidden = false;
     sentPrompt.textContent = '';
     sentPrompt.hidden = true;
-    result.textContent = '';
+    renderOutput(result, [], redact);
     setStatus(t('status.opening'));
     void files.setActiveWorkspace(undefined);
     try {
@@ -613,7 +613,7 @@ function main() {
       session = undefined;
       sessionInfo.textContent = sessionError || t('status.sessionUnavailable');
       setStatus(t('status.workspaceUnavailable'), 'error');
-      result.textContent = errorText(error);
+      renderOutput(result, [notice(errorText(error))], redact);
       outputEmpty.hidden = true;
       retryWorkspace.hidden = false;
     } finally {
@@ -757,7 +757,7 @@ function main() {
     sentPrompt.textContent = request;
     sentPrompt.hidden = false;
     outputEmpty.hidden = true;
-    result.textContent = '';
+    renderOutput(result, [], redact);
     output.scrollTop = 0;
     setStatus(t('status.running'));
     const worker = new WasmTools();

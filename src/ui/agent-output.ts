@@ -2,9 +2,13 @@
 // A tool result is data for the model and is never shown here; Session history keeps it in full.
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { t } from '../i18n';
+import { renderMarkdown } from './markdown';
 
 export type OutputItem =
+  /** The model's own words, laid out as Markdown. */
   | { kind: 'text'; text: string }
+  /** The app's words, such as a provider error, shown exactly as they are. */
+  | { kind: 'notice'; text: string }
   /** Without an answer the user skipped the question. */
   | { kind: 'question'; question: string; answer?: string }
   | { kind: 'step'; text: string; problem?: string };
@@ -63,26 +67,50 @@ export function outputItems(messages: readonly AgentMessage[], problemOf: (code?
   return items;
 }
 
-export function renderOutput(target: HTMLElement, items: readonly OutputItem[], redact: (text: string) => string): void {
-  const line = (className: string, text: string) => {
-    const p = document.createElement('p');
-    p.className = className;
-    p.textContent = redact(text);
-    return p;
-  };
-  target.replaceChildren(...items.map((item) => {
-    if (item.kind === 'text') return line('agent-text', item.text);
-    if (item.kind === 'step') {
+const line = (className: string, text: string) => {
+  const p = document.createElement('p');
+  p.className = className;
+  p.textContent = text;
+  return p;
+};
+
+function renderItem(item: OutputItem): HTMLElement {
+  switch (item.kind) {
+    case 'text': return renderMarkdown(item.text);
+    case 'notice': return line('agent-plain', item.text);
+    case 'step': {
       const step = line('agent-step', item.problem ? `${item.text} · ${item.problem}` : item.text);
       step.dataset.state = item.problem ? 'failed' : 'done';
       return step;
     }
-    const block = document.createElement('div');
-    block.className = 'agent-question';
-    block.append(
-      line('question', item.question),
-      line('answer', item.answer === undefined ? t('step.skipped') : t('step.answer', { answer: item.answer })),
-    );
-    return block;
-  }));
+    case 'question': {
+      const block = document.createElement('div');
+      block.className = 'agent-question';
+      block.append(
+        line('question', item.question),
+        line('answer', item.answer === undefined ? t('step.skipped') : t('step.answer', { answer: item.answer })),
+      );
+      return block;
+    }
+  }
+}
+
+/** What each box shows now, one entry per child. Nothing else may change the content of a box. */
+const shown = new WeakMap<HTMLElement, string[]>();
+
+/**
+ * Called for every streamed piece of an answer, so items that did not change keep their nodes, and with them the selection and
+ * scroll position. Keys are removed before anything is laid out: afterwards one could be split over several nodes.
+ */
+export function renderOutput(target: HTMLElement, items: readonly OutputItem[], redact: (text: string) => string): void {
+  const safe = items.map((item) => Object.fromEntries(
+    Object.entries(item).map(([key, value]) => [key, key === 'kind' ? value : redact(value)]),
+  ) as unknown as OutputItem);
+  const next = safe.map((item) => JSON.stringify(item));
+  const before = shown.get(target) ?? [];
+  let same = 0;
+  while (same < next.length && next[same] === before[same]) same++;
+  for (const old of [...target.childNodes].slice(same)) old.remove();
+  target.append(...safe.slice(same).map(renderItem));
+  shown.set(target, next);
 }

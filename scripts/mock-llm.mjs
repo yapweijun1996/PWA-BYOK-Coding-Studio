@@ -13,6 +13,41 @@ const tries = (tag, user) => { const key = tag + '|' + user; counts.set(key, (co
 const failWith = (status, message, type, headers = {}) => ({ kind: 'http', status, headers, body: { error: { message, type } } });
 const textOf = (content) => (typeof content === 'string' ? content : JSON.stringify(content));
 
+// Every kind of layout, plus what must stay inert: HTML, a script link, a relative link and a remote image.
+const FORMATTED = `# Singapore
+
+A **city-state** in *Southeast Asia* with \`5.9 million\` people & a port.
+Second line, see [the source](https://example.com/sg?a=1&b=2).
+
+## Topics
+
+1. Geography
+   - Main island
+   - 63 smaller islands
+     - Pulau Ubin
+2. Economy
+
+- [x] Collect facts
+- [ ] Write the report
+
+| Area | Share of GDP | Notes about the sector and its companies |
+|:-----|-----:|---|
+| Manufacturing | 20% | Electronics<br>Chemicals |
+| Finance and insurance | 14% | Banks, funds and insurers from the whole region |
+
+> Quoted remark.
+
+\`\`\`js
+const answer = 42; // a long line that has to scroll sideways instead of making the whole agent pane wider than the screen
+if (answer < 43 && answer > 41) console.log("<b>kept as text</b>");
+\`\`\`
+
+---
+
+<img src="https://tracker.example/x.png" onerror="window.__pwned = 1"><script>window.__pwned = 1</script>
+
+[click me](javascript:window.__pwned=1), [a file](src/a.js) and ![a chart](https://tracker.example/chart.png)`;
+
 function plan(messages) {
   const last = messages[messages.length - 1] || {};
   // A summary request (src/session/context.ts): hold it open when the transcript asks to hang, otherwise answer at once.
@@ -21,6 +56,7 @@ function plan(messages) {
     if (transcript.includes('hang summary')) return { kind: 'slow', text: 'SUMMARY: ' };
     return { kind: 'text', text: 'SUMMARY: the user asked several questions and the assistant answered them.' };
   }
+  if (textOf(last.content).toLowerCase().includes('format your answer')) return { kind: 'text', text: FORMATTED };
   // Too many options, then eight, then a failing and a working file step, and an answer that does not echo any tool result.
   const lastUser = messages.map((m) => m.role).lastIndexOf('user');
   if (lastUser >= 0 && textOf(messages[lastUser].content).includes('offer me many options')) {
