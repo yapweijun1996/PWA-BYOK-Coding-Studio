@@ -2224,6 +2224,9 @@ async function runTools() {
   await reloadReady(tab);
   await openListed('src/long.js');
   await diffBecomes(['What the agent changed in 2 edits, oldest first · +2 −2', '-// line 20', '+// line 20 changed', '-// line 70', '+// line 70 changed']);
+  // The other tab deleted a file that an earlier turn created: nobody undid that turn.
+  const earlierMarks = await evaluate(tab, "[...document.querySelectorAll('#earlier-turns .agent-changes li')].map((li) => li.textContent).filter((text) => text.includes(' · '))");
+  assert.deepEqual(earlierMarks, ['Created src/a.js · no longer there']);
   // A file listed by an earlier turn opens with the diff of that turn.
   await evaluate(tab, "[...document.querySelectorAll('#earlier-turns .agent-changes button')].filter((button) => button.textContent === 'src/long.js').at(-1).click()");
   await diffBecomes(['What the agent changed · +1 −1 · These changes cannot be undone here: the file was changed later, or the saved copy is not exact. A checkpoint from before can bring the old content back.', '-// line 60', '+// line 60 changed']);

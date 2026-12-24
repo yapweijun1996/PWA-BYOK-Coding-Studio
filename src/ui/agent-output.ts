@@ -15,10 +15,10 @@ export type OutputItem =
   | { kind: 'question'; question: string; answer?: string }
   /** `plan` and `decision` are for the transcript: the screen shows a plan only while it is reviewed. */
   | { kind: 'step'; text: string; problem?: string; plan?: string; decision?: string }
-  /** The files the turn changed, and whether each change is undone now. */
+  /** The files the turn changed. */
   | { kind: 'changes'; files: ShownFile[] };
-/** `note` says why there is no diff of an edited or deleted file. */
-type ShownFile = ChangedFile & { undone: boolean; opens: boolean; note?: string };
+/** `mark` says that the file is back to what it was before the turn, `note` why there is no diff of an edited or deleted file. */
+type ShownFile = ChangedFile & { opens: boolean; mark?: string; note?: string };
 
 export function userText(message: AgentMessage): string {
   if (message.role !== 'user') return '';
@@ -81,14 +81,20 @@ export function outputItems(messages: readonly AgentMessage[], problemOf: (code?
   return items;
 }
 
-/** The list below an answer; nothing when no file changed. `hashOf` reads the workspace as it is now, null for no file. */
-export function changesItem(messages: readonly AgentMessage[], hashOf?: (path: string) => string | null): OutputItem[] {
+const NOW = { created: 'changes.now.created', edited: 'changes.now.edited', deleted: 'changes.now.deleted', moved: 'changes.now.moved' } as const;
+
+/**
+ * The list below an answer; nothing when no file changed. `hashOf` reads the workspace as it is now, null for no file. In an
+ * `earlier` turn a later one can have changed the file back, so the mark says how the file is now and not that it was undone.
+ */
+export function changesItem(messages: readonly AgentMessage[], hashOf?: (path: string) => string | null, earlier = false): OutputItem[] {
   const files = changedFiles(messages).map((file) => {
     const undone = !!hashOf && isUndone(file, hashOf);
     const gone = file.kind === 'deleted';
     const noDiff = (gone || file.kind === 'edited') && !undone && !editDiffs(messages, file).length;
     const opens = file.kind === 'edited' || (gone ? !noDiff : !undone);
-    return { ...file, undone, opens, ...(noDiff ? { note: gone ? noContentText(messages, file) : t('changes.noDiff') } : {}) };
+    const mark = undone ? { mark: t(earlier ? NOW[file.kind] : 'changes.undone') } : {};
+    return { ...file, opens, ...mark, ...(noDiff ? { note: gone ? noContentText(messages, file) : t('changes.noDiff') } : {}) };
   });
   return files.length ? [{ kind: 'changes', files }] : [];
 }
@@ -103,11 +109,11 @@ const line = (className: string, text: string) => {
 /** The path of a file with something to show is a button; the page opens `data-path` in the editor, at `data-line`. */
 function changeEntry(file: ShownFile): HTMLElement {
   const entry = document.createElement('li');
-  const undone = file.undone ? ` · ${t('changes.undone')}` : '';
+  const mark = file.mark ? ` · ${file.mark}` : '';
   const note = document.createElement('small');
   note.textContent = file.note ?? '';
   if (!file.opens) {
-    entry.append(changeText(file, (path) => path) + undone, ...(file.note ? [note] : []));
+    entry.append(changeText(file, (path) => path) + mark, ...(file.note ? [note] : []));
     return entry;
   }
   const open = document.createElement('button');
@@ -116,7 +122,7 @@ function changeEntry(file: ShownFile): HTMLElement {
   if (file.line) open.dataset.line = String(file.line);
   // A path has no control characters, so NUL marks where the translated line has the button.
   const [before = '', after = ''] = changeText(file, (path) => path === file.path ? '\0' : path).split('\0');
-  entry.append(before, open, after + undone, ...(file.note ? [note] : []));
+  entry.append(before, open, after + mark, ...(file.note ? [note] : []));
   return entry;
 }
 

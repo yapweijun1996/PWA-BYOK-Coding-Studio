@@ -273,7 +273,7 @@ function main() {
     const storage = kind === 'idb' ? t('bar.localIdb') : t('bar.localOpfs');
     revision.textContent = workspace ? t('bar.revision', { storage, revision: workspace.revision }) : t('bar.noWorkspace');
     if (workspace && workspace === target?.workspace) {
-      for (const [box, { items, toolResults }] of shownTurns) renderTurn(box, items, toolResults); // a change may be undone now
+      for (const [box, { items, toolResults }] of shownTurns) renderTurn(box, items, toolResults); // a file may be back to what it was
     }
   };
   const files = workspaceFiles({
@@ -405,7 +405,7 @@ function main() {
   const hashOf = (path: string) => target ? fileHash(target.workspace, path) : null;
   const renderTurn = (box: HTMLElement, items: OutputItem[], toolResults: AgentMessage[]) => {
     shownTurns.set(box, { items, toolResults });
-    renderOutput(box, [...items, ...changesItem(toolResults, target && hashOf)], redact);
+    renderOutput(box, [...items, ...changesItem(toolResults, target && hashOf, box !== result)], redact);
   };
   /** The latest turn; the ones before it are in `earlierTurns`. */
   const renderResult = (items: OutputItem[], toolResults: AgentMessage[] = []) => {

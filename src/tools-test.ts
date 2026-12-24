@@ -488,8 +488,8 @@ test('markdown: streaming, notices, keys and unchanged parts', async () => {
     { kind: 'text', text: '# One sk_a_b_c\n' }, { kind: 'step', text: 'Read a.js' }, { kind: 'question', question: 'Which?', answer: 'x' },
     { kind: 'text', text: '- two' }, { kind: 'notice', text: 'Stopped' }, {
       kind: 'changes', files: [
-        { kind: 'edited', path: '<b>.js', line: 7, before: [], undone: false, opens: true }, { kind: 'moved', from: 'a.js', path: 'b.js', before: [], undone: false, opens: true },
-        { kind: 'deleted', path: 'd.js', before: [], undone: false, opens: false }, { kind: 'created', path: 'sk_a_b_c', before: [], undone: false, opens: true },
+        { kind: 'edited', path: '<b>.js', line: 7, before: [], opens: true }, { kind: 'moved', from: 'a.js', path: 'b.js', before: [], opens: true },
+        { kind: 'deleted', path: 'd.js', before: [], opens: false }, { kind: 'created', path: 'sk_a_b_c', before: [], opens: true },
       ],
     },
   ], redact);
@@ -501,7 +501,7 @@ test('markdown: streaming, notices, keys and unchanged parts', async () => {
   eq(answerText(target), '# One [redacted]\n\n- two', 'the answer to copy is only what the model wrote, without the key');
   renderOutput(target, [{ kind: 'notice', text: 'Stopped' }], redact);
   eq(answerText(target), '', 'a notice is not an answer');
-  const files = { kind: 'changes' as const, files: [{ kind: 'edited' as const, path: 'a.js', before: [], undone: false, opens: true }] };
+  const files = { kind: 'changes' as const, files: [{ kind: 'edited' as const, path: 'a.js', before: [], opens: true }] };
   renderOutput(target, [{ kind: 'text', text: 'one' }, files], redact);
   const [answer, list] = target.children;
   renderOutput(target, [{ kind: 'text', text: 'one two' }, files], redact);
@@ -536,9 +536,9 @@ test('changed files: first changed line and undone changes', async () => {
     result([['e.js', 'e0', 'e1'], ['n.js', null, 'n1'], ['d.js', 'd0', null], ['from.js', 'm', null], ['to.js', null, 'm']], { lines: [{ path: 'e.js', line: 3 }] }),
     result([['e.js', 'e1', 'e2']], { lines: [{ path: 'e.js', line: 9 }] }),
   ];
-  const shown = (now?: Record<string, string>) => {
+  const shown = (now?: Record<string, string>, earlier = false) => {
     const target = document.createElement('div');
-    renderOutput(target, changesItem(turn, now && ((path) => now[path] ?? null)), (value) => value);
+    renderOutput(target, changesItem(turn, now && ((path) => now[path] ?? null), earlier), (value) => value);
     return [...target.querySelectorAll('li')].map((li) => [li.textContent, li.querySelector('button')?.dataset.line ?? Boolean(li.querySelector('button'))]);
   };
   const lines = [t('changes.edited', { path: 'e.js' }), t('changes.deleted', { path: 'd.js' }), t('changes.moved', { from: 'from.js', to: 'to.js' }), t('changes.created', { path: 'n.js' })];
@@ -548,6 +548,9 @@ test('changed files: first changed line and undone changes', async () => {
   eq(shown(), applied, 'without a workspace nothing counts as undone');
   const undone = (text?: string) => `${text} · ${t('changes.undone')}`;
   eq(shown({ 'e.js': 'e0', 'd.js': 'd0', 'from.js': 'm' }), [[undone(lines[0]), '9'], [undone(lines[1]), true], [undone(lines[2]), false], [undone(lines[3]), false]], 'back to the content before the turn');
+  // A later turn can have done that, so in an earlier turn the mark only says how the file is now.
+  const now = [t('changes.now.edited'), t('changes.now.deleted'), t('changes.now.moved'), t('changes.now.created')];
+  eq(shown({ 'e.js': 'e0', 'd.js': 'd0', 'from.js': 'm' }, true).map(([text]) => text), lines.map((text, i) => `${text} · ${now[i]}`), 'in an earlier turn');
 
   const edits = [
     result([['e.js', 'e0', 'e1'], ['n.js', null, 'n1']], { lines: [{ path: 'e.js', line: 3, diff: 'first' }] }),
