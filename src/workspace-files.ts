@@ -3,6 +3,7 @@ import { deflateRawSupported, quotaState, requestPersistence, storageEstimate } 
 import { codeHighlight } from './tools/code-highlight';
 import { renderUnifiedDiff } from './tools/diff-view';
 import { renderFileTree } from './tools/file-tree';
+import { storageSummary } from './tools/storage-summary';
 import { PREVIEW_SAMPLE_ID, previewSampleFiles } from './tools/preview-sample';
 import { WasmTools } from './tools/worker-client';
 import { workspaceCheckpoints } from './tools/workspace-checkpoints';
@@ -217,6 +218,8 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
   const syntax = codeHighlight(preview, document.querySelector<HTMLPreElement>('#code-highlight')!);
   const lineForm = document.querySelector<HTMLFormElement>('#file-line-form')!;
   const lineInput = document.querySelector<HTMLInputElement>('#file-line-input')!;
+  const lineButton = document.querySelector<HTMLButtonElement>('#open-line-form')!;
+  const editorPane = document.querySelector<HTMLElement>('#editor-pane')!;
   const gutter = document.querySelector<HTMLElement>('#file-gutter')!;
   const lineNumbers = document.querySelector<HTMLElement>('#file-line-numbers')!;
   const unlockButton = document.querySelector<HTMLButtonElement>('#unlock-file')!;
@@ -278,21 +281,17 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     const estimate = await storageEstimate();
     if (!estimate) {
       storageStatus.textContent = '';
+      storageStatus.title = '';
       return;
     }
     const persisted = await navigator.storage?.persisted?.().catch(() => false);
     const state = quotaState(estimate.usage, estimate.quota);
-    const percent = estimate.quota > 0 ? Math.round((estimate.usage / estimate.quota) * 100) : 0;
-    if (state === 'critical') {
-      storageStatus.dataset.state = 'critical';
-      storageStatus.textContent = `Storage ${percent}% full · export a ZIP now`;
-    } else if (state === 'warning') {
-      storageStatus.dataset.state = 'warning';
-      storageStatus.textContent = `Storage ${percent}% full · export a backup`;
-    } else {
-      storageStatus.dataset.state = persisted ? 'ready' : '';
-      storageStatus.textContent = `Local storage ${persisted ? 'persisted' : 'not persisted'} · ${formatBytes.format(estimate.usage)} / ${formatBytes.format(estimate.quota)} (${percent}%)`;
-    }
+    const summary = storageSummary(estimate.usage, estimate.quota, Boolean(persisted));
+    storageStatus.dataset.state = state === 'ok' ? (persisted ? 'ready' : '') : state;
+    storageStatus.textContent = state === 'critical' ? `Storage ${summary.percent}% full · export a ZIP now`
+      : state === 'warning' ? `Storage ${summary.percent}% full · export a backup`
+      : summary.text;
+    storageStatus.title = summary.title;
   }
 
   let pendingLine: { path: string; line: number } | undefined;
@@ -335,6 +334,32 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     showLineNumbers();
     syntax.syncScroll();
   }
+  function setLineFormOpen(open: boolean) {
+    lineForm.hidden = !open;
+    lineButton.setAttribute('aria-expanded', String(open));
+  }
+  function openLineForm() {
+    if (editor.hidden) return;
+    setLineFormOpen(true);
+    lineInput.focus();
+    lineInput.select();
+  }
+  function closeLineForm() {
+    setLineFormOpen(false);
+    preview.focus();
+  }
+  lineButton.onclick = () => lineForm.hidden ? openLineForm() : closeLineForm();
+  editorPane.onkeydown = (event) => {
+    if (event.isComposing || editor.hidden) return;
+    if (event.key === 'Escape' && !lineForm.hidden) {
+      event.preventDefault();
+      closeLineForm();
+    } else if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'g') {
+      // Ctrl on every platform: Cmd+G stays the browser's find-next on macOS.
+      event.preventDefault();
+      openLineForm();
+    }
+  };
   preview.onscroll = syncEditorScroll;
   new ResizeObserver(syncEditorScroll).observe(preview);
   lineForm.onsubmit = (event) => {
@@ -344,7 +369,8 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     const text = preview.value;
     let offset = 0;
     for (let current = 1; current < line; current++) offset = text.indexOf('\n', offset) + 1;
-    preview.focus();
+    // Close first so the scroll position is computed against the full editor height.
+    closeLineForm();
     preview.setSelectionRange(offset, offset);
     preview.scrollLeft = 0;
     preview.scrollTop = (line - 1) * Number.parseFloat(getComputedStyle(preview).lineHeight);
@@ -420,7 +446,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     if (request !== restoreListRequest) return;
     const selected = workspacePicker.value;
     workspacePicker.replaceChildren(
-      new Option('Current demo workspace', ''),
+      new Option('My workspace', ''),
       ...ids.map(({ id }) => new Option(id === PREVIEW_SAMPLE_ID ? 'Preview sample' : `Restored workspace ${id.slice(RESTORE_PREFIX.length)}`, id)),
     );
     if (ids.some(({ id }) => id === selected)) workspacePicker.value = selected;
@@ -456,6 +482,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     openedFile = undefined;
     unlockButton.disabled = true;
     editor.hidden = true;
+    setLineFormOpen(false);
     editorEmpty.hidden = false;
     fileEmpty.textContent = path ? 'Loading file…' : 'Open a file from the sidebar.';
     fileName.textContent = path || 'No file open';
@@ -532,6 +559,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     fileListEmpty.textContent = 'Loading files…';
     exportButton.disabled = true;
     editor.hidden = true;
+    setLineFormOpen(false);
     editorEmpty.hidden = false;
     fileEmpty.textContent = 'Loading workspace…';
     fileName.textContent = 'No file open';
