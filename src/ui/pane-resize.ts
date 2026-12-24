@@ -76,7 +76,10 @@ export function initPaneResize(workbench: HTMLElement): void {
     render();
   };
   const resize = (side: Side, width: number) => {
-    preferred[side] = Math.round(clamp(width, PANE_LIMITS[side].min, current![side].max));
+    const next = Math.round(clamp(width, PANE_LIMITS[side].min, current![side].max));
+    // A gesture that cannot move the pane must not replace a wider stored preference or pin a default.
+    if (next === Math.round(current![side].width)) return;
+    preferred[side] = next;
     render();
   };
   const reset = (side: Side) => {

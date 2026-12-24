@@ -1998,6 +1998,10 @@ console.log(_);`).toString('base64'),
 
 // Drag, keyboard and persistence of the pane separators, in its own tab so the preview flow above is unaffected.
 async function runPaneResize() {
+  // Close earlier tabs first: a hidden one still reading would keep the workspace lock the new tab needs.
+  for (const target of (await send('Target.getTargets')).targetInfos) {
+    if (target.type === 'page' && target.url.startsWith(url.origin)) await send('Target.closeTarget', { targetId: target.targetId });
+  }
   const tab = await open();
   const viewport = (width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }, tab);
   const widths = () => evaluate(tab, `['#files-pane', '#agent-pane'].map((pane) => Math.round(document.querySelector(pane).getBoundingClientRect().width))`);
@@ -2068,6 +2072,8 @@ async function runPaneResize() {
   const middle = () => evaluate(tab, `['#editor-pane', '#preview-pane'].reduce((sum, pane) => sum + document.querySelector(pane).getBoundingClientRect().width, 0)`);
   await waitFor('split preview keeps 720px after a window resize', async () => (await middle()) >= 719);
   const preferred = (await stored()).agent;
+  await press('agent', 'ArrowLeft', 37);
+  assert.equal((await stored()).agent, preferred, 'a keypress against the limit keeps the wider preference');
   await click(tab, '#close-preview');
   await waitFor('closing split re-clamps to the preferred width', async () => (await widths())[1] === Math.min(preferred, 1440 - 44 - 3 - 360 - 259));
 
