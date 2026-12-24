@@ -25,7 +25,8 @@ import { interactiveTools, MAX_OPTIONS, type AskAnswer, type AskSpec } from './a
 import { createInteraction } from './agent/interaction';
 import { latestTodos, parseTodos } from './agent/todo';
 import { answerText, changesItem, outputItems, renderOutput } from './ui/agent-output';
-import { changedFiles, editDiffs } from './ui/changed-files';
+import { sha256Hex } from './vfs/hash';
+import { changedFiles, deletedBytes, editDiffs } from './ui/changed-files';
 import { closeFence, updateMarkdown } from './ui/markdown';
 import { transcriptMarkdown } from './ui/transcript';
 import { highlightBlock } from './tools/code-highlight';
@@ -570,6 +571,26 @@ test('changed files: first changed line and undone changes', async () => {
   eq(buttons([edited, result([['e.js', 'e1', null]])])[0]![1], false, 'an edit is not what a deletion without a diff removed');
   eq(buttons([edited, result([['e.js', 'e1', null], ['to.js', null, 'e1']])]).map(([, open]) => open), [false, true], 'nor what a move left behind');
   eq([diffsOf([edited, deleted, recreated], 'e.js'), buttons([edited, deleted, recreated])], [[], [[lines[0], true, undefined]]], 'a file made again has nothing of the old one');
+
+  // Restoring a deleted file: its exact bytes from the real diff, or nothing.
+  const deletion = async (text: string, logged = (diff: string) => diff) => {
+    const { unified } = await engine.diff(text, '');
+    return result([['x', await sha256Hex(new TextEncoder().encode(text)), null]], { lines: [{ path: 'x', line: 1, diff: logged(unified.slice(unified.indexOf('@@ '))) }] });
+  };
+  const restored = async (...messages: AgentMessage[]) => {
+    const bytes = await deletedBytes(messages, changedFiles(messages)[0]!);
+    return bytes && new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
+  };
+  for (const content of [
+    text(60), 'one', 'one\n', '\n', '\n\n\n', 'a\n\nb', '-a\n--b\n+c\n@@ -1 +1 @@\n\\ No newline at end of file\n', '\\ No newline at end of file',
+    'a\r\n-b\r\n\r\n', 'a\r-b\r\rc', 'a\rb\nc\r\nd', '\uFEFFa\n', '\u{1F600}\u2028-é\n', '  \t\n',
+  ]) eq(await restored(await deletion(content)), content, `restores ${JSON.stringify(content.slice(0, 40))}`);
+  eq(await restored(await deletion('key = abc123\n', (diff) => diff.replace('abc123', '[redacted]'))), undefined, 'not without a secret that was removed from the log');
+  eq(await restored(result([['x', 'x0', null]])), undefined, 'not without a diff');
+  eq(await restored(edited), undefined, 'not a file that was edited');
+  const last = await deletion('last\n');
+  const { before } = changedFiles([last])[0]!;
+  eq(await restored(result([['x', 'x0', before[0]!.hash]], { lines: [{ path: 'x', line: 1, diff: '-first\n+last\n' }] }), last), 'last\n', 'as it was when it was deleted');
 });
 
 test('transcript: a session becomes one Markdown file', async () => {

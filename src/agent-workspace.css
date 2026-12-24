@@ -632,7 +632,7 @@ pre {
 /* A change that waits for approval needs the room more than one that is already applied. */
 #file-diff-panel:not(.deleted-content):has(~ #review:not([hidden])) { display: none; }
 /* The content of a deleted file takes the place of the editor. */
-.editor-empty:has(~ .deleted-content:not([hidden])) { flex: none; min-height: 0; }
+.editor-empty:has(~ .deleted-content:not([hidden])) { flex: none; min-height: 0; display: flex; flex-wrap: wrap; justify-content: center; gap: .5rem .9rem; }
 .deleted-content:not([hidden]) { flex: 1 1 10rem; max-height: none; }
 .changes-panel > p, .review-heading p { color: var(--muted); font-size: .78rem; margin-block: .15rem .55rem; }
 .review-heading { display: flex; justify-content: space-between; align-items: start; flex-wrap: wrap; gap: .55rem; }

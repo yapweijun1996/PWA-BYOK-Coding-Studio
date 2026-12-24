@@ -2235,6 +2235,8 @@ async function runTools() {
   await waitFor('the deletion listed and the note under review', async () => (await changesShown(tab))[0] === 'Deleted src/a.js' && await evaluate(tab, "!document.querySelector('#review').hidden"));
   await deletedShown();
   assert.equal(await evaluate(tab, "document.querySelector('#review').checkVisibility()"), true, 'the note still waits for approval');
+  const restoreButton = () => evaluate(tab, "(({ hidden, disabled }) => ({ hidden, disabled }))(document.querySelector('#restore-file'))");
+  assert.deepEqual(await restoreButton(), { hidden: false, disabled: true }, 'a restore now would invalidate the note');
   await click(tab, '#approve');
   await finished(tab);
   await deletedShown();
@@ -2251,8 +2253,17 @@ async function runTools() {
   await diffBecomes(null);
   await deletedShown();
 
-  await turnOf('Edit src/a.js please.');
-  await finished(tab);
+  // Undo would only take back the note.
+  assert.deepEqual(await restoreButton(), { hidden: false, disabled: false });
+  const { revision: beforeRestore } = await state(tab);
+  await click(tab, '#restore-file');
+  await editorShows('src/a.js', 'export const answer = 43;\n');
+  await waitFor('restored status', () => evaluate(tab, `document.querySelector('#file-status').textContent === 'Restored src/a.js · revision ${beforeRestore + 1}' && document.activeElement.id === 'unlock-file'`));
+  await marked('Deleted src/a.js · Undone');
+  assert.equal(await diffShown(), null);
+  assert.equal((await restoreButton()).hidden, true);
+  assert.equal(await evaluate(tab, "Boolean(document.querySelector('#file-list [data-path=\"src/gone.txt\"]'))"), true, 'the later change stays');
+
   await turnOf('Please delete it.');
   await finished(tab);
   await deletedShown();
@@ -2267,7 +2278,19 @@ async function runTools() {
   await openListed('src/a.js');
   await editorShows('src/a.js', 'export const answer = 43;\n');
   assert.equal(await diffShown(), null, 'the file is there again');
-  console.log('PASS a deleted file opens to the content it had');
+
+  await turnOf('Please delete it.');
+  await finished(tab);
+  await deletedShown();
+  await sendText(second, 'Change the answer and update the note.', 'code');
+  await reviewed(second);
+  await click(second, '#approve');
+  await finished(second);
+  await click(tab, '#restore-file');
+  await waitFor('the restore is refused', () => evaluate(tab, "document.querySelector('#file-status').textContent.startsWith('Could not restore the file.')"));
+  await openListed('src/a.js');
+  await editorShows('src/a.js', answer);
+  console.log('PASS a deleted file opens to the content it had and can be restored');
 }
 
 async function runSession() {

@@ -8,6 +8,12 @@ export function firstChangedLine(diff: string): number | undefined {
   return context < 0 ? undefined : Math.max(1, start + context);
 }
 
+/** The text that the hunk of a deleted file removes. The diff engine starts a line after each LF, CRLF or lone CR. */
+export function removedText(diff: string): string {
+  const lines = diff.slice(diff.indexOf('\n', diff.indexOf('@@ ')) + 1);
+  return lines.replace(/\n\\ No newline at end of file\n$/, '').replace(/(^|[\r\n])-/g, '$1');
+}
+
 export function renderUnifiedDiff(target: HTMLPreElement, diff: string) {
   const content = document.createDocumentFragment();
   let inHunk = false;

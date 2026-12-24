@@ -235,6 +235,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
   const diffPanel = document.querySelector<HTMLElement>('#file-diff-panel')!;
   const diffStatus = document.querySelector<HTMLElement>('#file-diff-status')!;
   const diffText = document.querySelector<HTMLPreElement>('#file-diff')!;
+  const restoreFileButton = document.querySelector<HTMLButtonElement>('#restore-file')!;
   const saveButton = document.querySelector<HTMLButtonElement>('#save-file')!;
   const cancelButton = document.querySelector<HTMLButtonElement>('#cancel-file-edit')!;
   const copyDraftButton = document.querySelector<HTMLButtonElement>('#copy-file-draft')!;
@@ -301,8 +302,8 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
   }
 
   let pendingLine: { path: string; line: number } | undefined;
-  /** The agent's edits shown below a file that is not being edited, until its content is no longer the one with `hash`: null for a deleted file. */
-  let agentEdits: { workspace: Workspace; path: string; diffs: string[]; hash: string | null } | undefined;
+  /** The agent's edits shown below a file that is not being edited, until its content is no longer the one with `hash`: null for a deleted file, which `content` can restore. */
+  let agentEdits: { workspace: Workspace; path: string; diffs: string[]; hash: string | null; content?: Uint8Array } | undefined;
   const showsDeleted = (path: string) => agentEdits?.hash === null && agentEdits.path === path && agentEdits.workspace === viewedWorkspace;
   const sitePreview = workspacePreview({ allowsPath: allowsExport, openSample: openPreviewSample, onClose: onClosePreview, openSource, onSelectionRequest });
   function publishWorkspace(workspace?: Workspace, kind?: StoreKind) {
@@ -441,6 +442,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     agentEdits = edits;
     diffButton.hidden = !edits;
     diffPanel.classList.toggle('deleted-content', edits?.hash === null);
+    restoreFileButton.hidden = !edits?.content;
     setDiffOpen(!!edits);
   }
 
@@ -563,7 +565,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
         pendingLine = jump;
         applyPendingLine();
         pendingLine = undefined;
-      } else if (path) fileEmpty.textContent = t(agentEdits?.hash === null ? 'editor.deleted' : 'editor.unavailable');
+      } else if (path) fileEmpty.textContent = t(agentEdits?.hash !== null ? 'editor.unavailable' : agentEdits.content ? 'editor.deleted' : 'editor.deletedInexact');
     } catch (error) {
       if (request === fileRequest) {
         fileStatus.textContent = errorText(error);
@@ -852,6 +854,24 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
       }
     }
   };
+  restoreFileButton.onclick = async () => {
+    if (!agentEdits?.content) return;
+    const { workspace, path, content } = agentEdits;
+    restoreFileButton.disabled = true;
+    try {
+      const { revision } = await workspace.writeFile(path, content, { expectHash: null, trackUndo: true });
+      await showWorkspace();
+      if (openedFile?.path === path && openedFile.workspace === workspace) {
+        fileStatus.textContent = t('editor.restored', { path, revision });
+        unlockButton.focus();
+      }
+      void updateStorageStatus();
+    } catch (error) {
+      fileStatus.textContent = t('editor.restoreFailed', { message: errorText(error) });
+    } finally {
+      restoreFileButton.disabled = agentWriting || archiveWorking;
+    }
+  };
   refreshButton.onclick = async () => {
     try {
       await refreshRestores();
@@ -888,6 +908,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     verifyButton.disabled = busy || !deflateSupported || !archiveInput.files?.length;
     restoreButton.disabled = busy || editing || !importPlan || !deflateSupported;
     unlockButton.disabled = busy || agentWriting || !openedFile;
+    restoreFileButton.disabled = busy || agentWriting; // it would invalidate a change that waits for approval
     updateCheckpointButton();
     sitePreview.setEditing(editing || agentWriting || busy);
   }
@@ -998,7 +1019,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
      * Shows a file of the agent's workspace, also when another workspace is on screen. A file that `change` deleted has only its
      * diffs to show. Returns the reason when it cannot.
      */
-    async openFile(path: string, change?: { line?: number; deleted: boolean; diffs: string[] }): Promise<string | undefined> {
+    async openFile(path: string, change?: { line?: number; deleted: boolean; diffs: string[]; content?: Uint8Array }): Promise<string | undefined> {
       const workspace = activeWorkspace;
       if (editing) {
         if (path !== selectedFilePath || viewedWorkspace !== workspace) return t('editor.finishFirst');
@@ -1018,7 +1039,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
       fileFilter.value = '';
       selectedFilePath = path;
       pendingLine = change?.line ? { path, line: change.line } : undefined;
-      showAgentEdits(diffs.length ? { workspace, path, diffs, hash } : undefined);
+      showAgentEdits(diffs.length ? { workspace, path, diffs, hash, content: hash === null ? change?.content : undefined } : undefined);
       onFileSelected();
       await showWorkspace();
       return undefined;

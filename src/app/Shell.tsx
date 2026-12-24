@@ -141,6 +141,9 @@ export function Shell() {
             <p>
 {t('editor.openFromSidebar')}
             </p>
+            <button id="restore-file" className="compact" type="button" hidden>
+{t('editor.restoreFile')}
+            </button>
           </div>
           <div id="file-editor" hidden>
             <form id="file-line-form" hidden>

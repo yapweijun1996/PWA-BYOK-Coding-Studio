@@ -2,7 +2,9 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { ToolResultMessage } from '@earendil-works/pi-ai';
 import { t } from '../i18n';
 import type { Edit } from '../tools/agent-adapter';
+import { removedText } from '../tools/diff-view';
 import { MUTATING } from '../tools/dispatcher';
+import { sha256Hex } from '../vfs/hash';
 import type { Change } from '../vfs/workspace';
 
 /** What a tool answered, or an empty object when that is not JSON: not every tool answers with JSON. */
@@ -79,6 +81,16 @@ export function editDiffs(messages: readonly AgentMessage[], { kind, path }: Cha
     diffs = change.before === null || change.after === null ? logged : [...diffs, ...logged];
   }
   return diffs;
+}
+
+/** What a deleted file contained, or undefined when the log does not have it exactly: secrets are removed there. */
+export async function deletedBytes(messages: readonly AgentMessage[], file: ChangedFile): Promise<Uint8Array | undefined> {
+  const [diff] = file.kind === 'deleted' ? editDiffs(messages, file) : [];
+  if (!diff) return undefined;
+  // Not `file.before`: the turn can have edited the file before it deleted it.
+  const deletion = writes(messages).flatMap(({ changes }) => changes).filter(({ path, after }) => path === file.path && after === null).at(-1);
+  const bytes = new TextEncoder().encode(removedText(diff));
+  return await sha256Hex(bytes) === deletion?.before ? bytes : undefined;
 }
 
 /** One line about a file, with its paths written by `show`. */
