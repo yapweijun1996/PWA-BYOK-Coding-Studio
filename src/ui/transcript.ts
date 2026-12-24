@@ -3,7 +3,7 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { intlLocale, t } from '../i18n';
 import type { LogEvent, TurnEndReason } from '../session/types';
 import { outputItems, userText, type OutputItem } from './agent-output';
-import { changedFiles } from './changed-files';
+import { changedFiles, changeText } from './changed-files';
 import { closeFence } from './markdown';
 
 type Exchange = { request: string; messages: AgentMessage[]; end?: TurnEndReason };
@@ -44,8 +44,8 @@ export function transcriptMarkdown(events: readonly LogEvent[]): string {
     if (end === 'aborted') answer.push(`*${t('status.stopped')}*`);
     else if (end === 'interrupted') answer.push(`*${t('agent.interrupted')}*`);
     else if (end === 'error') answer.push(`*${t('status.agentFailed')}*`);
-    const files = changedFiles(messages, code);
-    if (files.length) answer.push(`**${t('changes.heading')}**`, files.map((file) => `- ${file}`).join('\n'));
+    const files = changedFiles(messages);
+    if (files.length) answer.push(`**${t('changes.heading')}**`, files.map((file) => `- ${changeText(file, code)}`).join('\n'));
     return [`**${t('transcript.user')}**`, quote(request), `**${t('transcript.agent')}**`, ...answer].join('\n\n');
   });
   return `${[`# ${t('transcript.title')}\n\n${started}`, ...parts].join('\n\n---\n\n')}\n`;

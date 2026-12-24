@@ -2078,6 +2078,67 @@ async function runTools() {
   assert.deepEqual(changedFiles, [undefined, '- Created `src/order.txt`', '- Created `src/big.txt`', undefined, undefined, undefined,
     '- Edited `src/a.js`\n- Created `src/note.txt`', '- Moved `src/a.js` to `src/answer.js`']);
   console.log('PASS the answer and the downloaded conversation list the files each turn changed');
+
+  // 5. A listed file opens in the editor: on a phone, from another workspace and while the answer is still being written.
+  const openListed = (path) => evaluate(tab, `[...document.querySelectorAll('.agent-changes button')].find((button) => button.textContent === ${JSON.stringify(path)}).click()`);
+  const editorShows = (path, text) => waitFor(`editor shows ${path}`, () => evaluate(tab, `!document.querySelector('#file-editor').hidden
+    && document.querySelector('#file-list [aria-current]')?.dataset.path === ${JSON.stringify(path)} && document.querySelector('#file-preview').value === ${JSON.stringify(text)}`));
+  const statusSays = (text) => waitFor(`status "${text}"`, async () => (await state(tab)).status === text);
+  const answer = 'export const answer = 44;\n';
+  await viewportOf(tab, 375, 812);
+  await switchPanel(tab, 'agent');
+  await openListed('src/answer.js');
+  await waitFor('a phone moves to the editor', () => evaluate(tab, "document.body.dataset.panel === 'editor'"));
+  await editorShows('src/answer.js', answer);
+  await viewportOf(tab, 1280, 800);
+  await click(tab, '#open-preview-sample');
+  await waitFor('sample workspace on screen', () => evaluate(tab, "document.querySelector('#file-workspace').value === 'byok-agent-preview-sample' && Boolean(document.querySelector('#file-list .file-entry'))"));
+  await openListed('src/answer.js');
+  await editorShows('src/answer.js', answer);
+  assert.equal(await evaluate(tab, "document.querySelector('#file-workspace').value"), '', "the agent's workspace is on screen again");
+
+  await sendText(tab, 'Edit src/a.js please.', 'code');
+  await reviewed(tab);
+  await click(tab, '#approve');
+  await finished(tab);
+  await chooseFile(tab, 'src/note.txt');
+  await click(tab, '#unlock-file');
+  await setFilter(tab, '#file-preview', 'My draft.\n');
+  await openListed('src/a.js');
+  await statusSays('Finish or cancel the current edit before opening another location.');
+  assert.equal(await evaluate(tab, "document.querySelector('#file-preview').value"), 'My draft.\n', 'the draft stays');
+  await click(tab, '#cancel-file-edit');
+  await openListed('src/a.js');
+  await editorShows('src/a.js', 'export const answer = 43;\n');
+
+  const second = await open();
+  await sendText(second, 'Please delete it.', 'code');
+  await reviewed(second);
+  await click(second, '#approve');
+  await finished(second);
+  assert.equal(await evaluate(second, "document.querySelector('.agent-changes').querySelector('button')"), null, 'a deleted file cannot be opened');
+  await openListed('src/a.js');
+  await statusSays('That file is no longer available. Refresh the list.');
+
+  await sendText(tab, 'Please write and keep talking.', 'code');
+  await reviewed(tab);
+  await click(tab, '#approve');
+  const reviewsNext = "!document.querySelector('#review').hidden && document.querySelector('#proposal').textContent.includes('src/next.txt')";
+  await waitFor('second change under review', () => evaluate(tab, reviewsNext));
+  assert.deepEqual(await changesShown(tab), ['Created src/live.txt'], 'the first change is listed already');
+  await openListed('src/live.txt');
+  await editorShows('src/live.txt', 'live\n');
+  assert.equal(await evaluate(tab, reviewsNext), true, 'the second change still waits for approval');
+  await click(tab, '#approve');
+  await waitFor('answer is being written', async () => /partial/.test((await state(tab)).result));
+  assert.deepEqual(await changesShown(tab), ['Created src/live.txt', 'Created src/next.txt']);
+  await openListed('src/next.txt');
+  await editorShows('src/next.txt', 'next\n');
+  assert.equal((await state(tab)).ready, false, 'the run goes on');
+  await click(tab, '#stop');
+  await finished(tab);
+  await editorShows('src/next.txt', 'next\n');
+  console.log('PASS a changed file opens in the editor and an open draft or a missing file is explained');
 }
 
 async function runSession() {

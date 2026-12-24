@@ -3,7 +3,7 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { PlanDecision } from '../agent/agent-tools';
 import { t } from '../i18n';
-import { changedFiles, resultData } from './changed-files';
+import { changedFiles, changeText, resultData, type ChangedFile } from './changed-files';
 import { updateMarkdown } from './markdown';
 
 export type OutputItem =
@@ -15,8 +15,8 @@ export type OutputItem =
   | { kind: 'question'; question: string; answer?: string }
   /** `plan` and `decision` are for the transcript: the screen shows a plan only while it is reviewed. */
   | { kind: 'step'; text: string; problem?: string; plan?: string; decision?: string }
-  /** The files the turn changed, one per line. */
-  | { kind: 'changes'; text: string };
+  /** The files the turn changed. */
+  | { kind: 'changes'; files: ChangedFile[] };
 
 export function userText(message: AgentMessage): string {
   if (message.role !== 'user') return '';
@@ -82,7 +82,7 @@ export function outputItems(messages: readonly AgentMessage[], problemOf: (code?
 /** The list below an answer; nothing when no file changed. */
 export function changesItem(messages: readonly AgentMessage[]): OutputItem[] {
   const files = changedFiles(messages);
-  return files.length ? [{ kind: 'changes', text: files.join('\n') }] : [];
+  return files.length ? [{ kind: 'changes', files }] : [];
 }
 
 const line = (className: string, text: string) => {
@@ -91,6 +91,22 @@ const line = (className: string, text: string) => {
   p.textContent = text;
   return p;
 };
+
+/** The path of a file that still exists is a button; the page opens `data-path` in the editor. */
+function changeEntry(file: ChangedFile): HTMLElement {
+  const entry = document.createElement('li');
+  if (file.kind === 'deleted') {
+    entry.textContent = changeText(file, (path) => path);
+    return entry;
+  }
+  const open = document.createElement('button');
+  open.type = 'button';
+  open.dataset.path = open.textContent = file.path;
+  // A path has no control characters, so NUL marks where the translated line has the button.
+  const [before = '', after = ''] = changeText(file, (path) => path === file.path ? '\0' : path).split('\0');
+  entry.append(before, open, after);
+  return entry;
+}
 
 function renderItem(item: OutputItem): HTMLElement {
   switch (item.kind) {
@@ -109,11 +125,7 @@ function renderItem(item: OutputItem): HTMLElement {
       const block = document.createElement('div');
       block.className = 'agent-changes';
       const list = document.createElement('ul');
-      list.append(...item.text.split('\n').map((file) => {
-        const entry = document.createElement('li');
-        entry.textContent = file;
-        return entry;
-      }));
+      list.append(...item.files.map(changeEntry));
       block.append(line('', t('changes.heading')), list);
       return block;
     }
@@ -137,15 +149,18 @@ const shown = new WeakMap<HTMLElement, OutputItem[]>();
  * scroll position. Keys are removed before anything is laid out: afterwards one could be split over several nodes.
  */
 export function renderOutput(target: HTMLElement, items: readonly OutputItem[], redact: (text: string) => string): void {
-  const safe = items.map((item) => Object.fromEntries(
-    Object.entries(item).map(([key, value]) => [key, key === 'kind' ? value : redact(value)]),
-  ) as unknown as OutputItem);
+  const safe = items.map((item) => JSON.parse(JSON.stringify(item), (key, value: unknown) => (
+    typeof value === 'string' && key !== 'kind' ? redact(value) : value
+  )) as OutputItem);
   const before = shown.get(target) ?? [];
   let same = 0;
-  while (same < safe.length && JSON.stringify(safe[same]) === JSON.stringify(before[same])) same++;
-  // The answer that is still being written is extended in place.
-  const [old, item] = [before[same], safe[same]];
-  if (old?.kind === 'text' && item?.kind === 'text') updateMarkdown(target.children[same++] as HTMLElement, item.text);
+  for (; same < safe.length; same++) {
+    const [old, item] = [before[same], safe[same]!];
+    if (JSON.stringify(old) === JSON.stringify(item)) continue;
+    // The answer that is still being written is extended in place, and the files listed below it stay clickable.
+    if (old?.kind !== 'text' || item.kind !== 'text') break;
+    updateMarkdown(target.children[same] as HTMLElement, item.text);
+  }
   for (const stale of [...target.children].slice(same)) stale.remove();
   target.append(...safe.slice(same).map(renderItem));
   shown.set(target, safe);

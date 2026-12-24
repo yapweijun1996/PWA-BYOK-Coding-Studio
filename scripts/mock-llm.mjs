@@ -70,6 +70,11 @@ function plan(messages) {
   if (!compacted && textOf(messages[lastUser]?.content).includes('write and overflow')) {
     return last.role === 'tool' ? { kind: 'overflow' } : { kind: 'tool', name: 'write_file', args: { path: 'src/kept.txt', content: 'kept\n' } };
   }
+  // Two writes to approve, then an answer that stays unfinished.
+  if (textOf(messages[lastUser]?.content).includes('write and keep talking')) {
+    return last.role === 'tool' ? { kind: 'slow', text: 'partial ' }
+      : { kind: 'tools', calls: ['live', 'next'].map((name) => ['write_file', { path: `src/${name}.txt`, content: `${name}\n` }]) };
+  }
   if (last.role === 'tool') {
     const text = typeof last.content === 'string' ? last.content : JSON.stringify(last.content);
     return { kind: 'text', text: `TOOL_RESULT_SEEN: ${text}` };

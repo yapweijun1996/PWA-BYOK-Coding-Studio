@@ -483,12 +483,23 @@ test('markdown: streaming, notices, keys and unchanged parts', async () => {
   ok(target.children[0] === first && target.children[1] === second && second!.textContent === 'one two', 'a growing answer is extended in place');
   renderOutput(target, [
     { kind: 'text', text: '# One sk_a_b_c\n' }, { kind: 'step', text: 'Read a.js' }, { kind: 'question', question: 'Which?', answer: 'x' },
-    { kind: 'text', text: '- two' }, { kind: 'notice', text: 'Stopped' }, { kind: 'changes', text: 'Edited <b>.js\nCreated sk_a_b_c' },
+    { kind: 'text', text: '- two' }, { kind: 'notice', text: 'Stopped' }, {
+      kind: 'changes', files: [{ kind: 'edited', path: '<b>.js' }, { kind: 'moved', from: 'a.js', path: 'b.js' }, { kind: 'deleted', path: 'd.js' }, { kind: 'created', path: 'sk_a_b_c' }],
+    },
   ], redact);
-  eq([...target.querySelectorAll('.agent-changes li')].map((li) => li.textContent), ['Edited <b>.js', 'Created [redacted]'], 'one line per changed file, as text');
+  eq([...target.querySelectorAll('.agent-changes li')].map((li) => li.textContent), [
+    t('changes.edited', { path: '<b>.js' }), t('changes.moved', { from: 'a.js', to: 'b.js' }), t('changes.deleted', { path: 'd.js' }), t('changes.created', { path: '[redacted]' }),
+  ], 'one line per changed file, as text');
+  eq([...target.querySelectorAll<HTMLElement>('.agent-changes button')].map((button) => [button.textContent, button.dataset.path]),
+    [['<b>.js', '<b>.js'], ['b.js', 'b.js'], ['[redacted]', '[redacted]']], 'a file that still exists can be opened');
   eq(answerText(target), '# One [redacted]\n\n- two', 'the answer to copy is only what the model wrote, without the key');
   renderOutput(target, [{ kind: 'notice', text: 'Stopped' }], redact);
   eq(answerText(target), '', 'a notice is not an answer');
+  const files = { kind: 'changes' as const, files: [{ kind: 'edited' as const, path: 'a.js' }] };
+  renderOutput(target, [{ kind: 'text', text: 'one' }, files], redact);
+  const [answer, list] = target.children;
+  renderOutput(target, [{ kind: 'text', text: 'one two' }, files], redact);
+  ok(target.children[0] === answer && target.children[1] === list && answer!.textContent === 'one two', 'the files below a growing answer keep their buttons');
   renderOutput(target, [{ kind: 'text', text: 'other' }], redact);
   eq([...target.children].map((child) => child.textContent), ['other'], 'what is gone is removed');
   const long = `${sample}\n\n`.repeat(Math.ceil(30_000 / sample.length));

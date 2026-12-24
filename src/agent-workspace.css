@@ -612,6 +612,8 @@ footer.studio-status { padding-bottom: calc(.2rem + env(safe-area-inset-bottom))
 .agent-changes { font-size: .8rem; }
 .agent-changes p { margin: 0; font-weight: 600; }
 .agent-changes ul { margin: .2rem 0 0; padding-inline-start: 1.2rem; }
+.agent-changes button { min-height: 0; padding: 0; border: 0; background: none; color: var(--accent); font-weight: inherit; text-align: start; text-decoration: underline; white-space: normal; overflow-wrap: anywhere; }
+.agent-changes button:hover:not(:disabled) { background: none; }
 #result:empty { display: none; }
 #answer-actions { margin-top: .6rem; }
 #retry-workspace { margin-top: .6rem; }

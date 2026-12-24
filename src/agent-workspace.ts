@@ -386,6 +386,10 @@ function main() {
     renderOutput(result, items, redact);
     answerActions.hidden = !answerText(result);
   };
+  result.addEventListener('click', (event) => {
+    const path = event.target instanceof Element ? event.target.closest<HTMLElement>('.agent-changes [data-path]')?.dataset.path : undefined;
+    if (path) void files.openFile(path).then((problem) => { if (problem) setStatus(problem); }, (error) => setStatus(errorText(error)));
+  });
   copyOnClick(copyAnswer, () => answerText(result), result);
   const downloadMarkdown = (name: string, text: string) => {
     const now = new Date();

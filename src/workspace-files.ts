@@ -418,6 +418,11 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     if (!open) diffWorker.dispose();
   }
 
+  /** Adds every folder that contains `path`. */
+  function expandTo(expanded: Set<string>, path: string) {
+    for (let slash = path.lastIndexOf('/'); slash > 0; slash = path.lastIndexOf('/', slash - 1)) expanded.add(path.slice(0, slash));
+  }
+
   function renderFileList(selected: string) {
     const query = searchText(fileFilter.value.trim());
     const paths = query
@@ -428,9 +433,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     let expanded = workspaceId ? expandedFolders.get(workspaceId) : undefined;
     if (!expanded) {
       expanded = new Set();
-      for (let slash = selectedFilePath.lastIndexOf('/'); slash > 0; slash = selectedFilePath.lastIndexOf('/', slash - 1)) {
-        expanded.add(selectedFilePath.slice(0, slash));
-      }
+      expandTo(expanded, selectedFilePath);
       if (workspaceId && paths.length) expandedFolders.set(workspaceId, expanded);
     }
     renderFileTree(fileList, paths, selectedFilePath, expanded, Boolean(query));
@@ -959,6 +962,26 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     get viewed() { return viewedWorkspace; },
     /** An open draft or a running restore that a page reload would lose. */
     get unsaved() { return editing || archiveWorking; },
+    /** Shows a file of the agent's workspace, also when another workspace is on screen. Returns the reason when it cannot. */
+    async openFile(path: string): Promise<string | undefined> {
+      const workspace = activeWorkspace;
+      if (editing) {
+        if (path !== selectedFilePath || viewedWorkspace !== workspace) return t('editor.finishFirst');
+        onFileSelected();
+        return undefined;
+      }
+      if (!workspace || !await readWorkspace(workspace, () => workspace.stat(path)?.type === 'file')) return t('editor.thatFileGone');
+      if (editing) return t('editor.finishFirst'); // unlocked during the wait
+      const expanded = expandedFolders.get(workspace.id);
+      if (expanded) expandTo(expanded, path);
+      // The whole view is loaded again: during a run the list on screen can be older than the file.
+      workspacePicker.value = '';
+      fileFilter.value = '';
+      selectedFilePath = path;
+      onFileSelected();
+      await showWorkspace();
+      return undefined;
+    },
     openPreview() {
       sitePreview.open(selectedFilePath);
     },
