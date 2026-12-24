@@ -34,6 +34,9 @@ function link({ href, text, title }: Tokens.Link | Tokens.Image, children: Child
   if (!anchor.textContent?.trim()) anchor.append(url.href);
   anchor.href = url.href;
   anchor.title = url.href; // the text of a link can claim another address
+  // Where a tooltip is not enough, the style sheet writes this behind the text. A bare address is not repeated.
+  const bare = (address: string) => address.trim().replace(/^mailto:|\/$/g, '');
+  if (bare(anchor.textContent ?? '') !== bare(url.href)) anchor.dataset.address = url.href;
   anchor.target = '_blank';
   anchor.rel = 'noopener noreferrer';
   return [anchor, note];

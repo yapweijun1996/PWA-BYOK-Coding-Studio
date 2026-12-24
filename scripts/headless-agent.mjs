@@ -1703,6 +1703,7 @@ async function runFeatures() {
   await viewportOf(tab, 1280, 720);
   await reloadReady(tab);
   assert.deepEqual(await layout(), expectedLayout, 'a reload shows the same layout');
+  assert.equal(await evaluate(tab, "getComputedStyle(document.querySelector('#result a'), '::after').content"), 'none', 'an answer keeps its links short');
   // Code has colours, and Copy takes exactly the code; without clipboard access the code is selected instead.
   await waitFor('coloured code', () => evaluate(tab, "document.querySelector('.agent-code .hljs-keyword')?.textContent === 'const'"));
   const colours = await evaluate(tab, "['.hljs-keyword', '.hljs-comment'].map((s) => getComputedStyle(document.querySelector('.agent-code ' + s)).color)");
@@ -1765,6 +1766,7 @@ async function runFeatures() {
       const box = (element) => element.getBoundingClientRect();
       const buttons = [...panel.querySelectorAll('.actions button')];
       return {
+        addresses: [...body.querySelectorAll('a')].map((a) => a.textContent + getComputedStyle(a, '::after').content),
         layout: ['h4', 'table td', '.agent-code button', 'li.task'].map((s) => body.querySelectorAll(s).length),
         unsafe: body.querySelectorAll('img, script, iframe, [onerror]').length, pwned: window.__pwned ?? null,
         written: ['(src/a.js)', '(javascript:window.__pwned=1)', '<script>window.__pwned = 1</script>'].every((text) => body.textContent.includes(text)),
@@ -1773,7 +1775,7 @@ async function runFeatures() {
         stop: box(document.querySelector('#stop')).bottom <= innerHeight, page: document.documentElement.scrollWidth - innerWidth,
       };
     })()`);
-    assert.deepEqual(plan, { layout: [1, 6, 1, 2], unsafe: 0, pwned: null, written: true, scrolls: true, wide: 0, buttons: true, readable: true, stop: true, page: 0 }, `plan at ${width}x${height}`);
+    assert.deepEqual(plan, { addresses: ['the source" (https://example.com/sg?a=1&b=2)"', 'a chart" (https://tracker.example/chart.png)"'], layout: [1, 6, 1, 2], unsafe: 0, pwned: null, written: true, scrolls: true, wide: 0, buttons: true, readable: true, stop: true, page: 0 }, `plan at ${width}x${height}`);
     await press('Ask for changes');
     assert.equal(await panelClosed(), false, 'asking for changes without saying which keeps the plan open');
     assert.equal(await evaluate(tab, `(() => {

@@ -717,7 +717,9 @@ dialog::backdrop { background: var(--backdrop, #050810b8); }
 .todo-list li[data-status="in_progress"] { font-weight: 600; }
 .ask-panel { flex: 0 1 auto; min-height: 0; overflow: auto; scroll-padding-bottom: 4.5rem; border: 1px solid var(--border); border-radius: 6px; padding: 0.5rem 0.75rem; margin-block: 0.5rem; }
 .ask-panel > h3 { margin: 0 0 0.25rem; font-size: 1em; }
-.ask-panel > .agent-text { margin-block: .35rem .6rem; }
+.ask-panel > .agent-text { margin-block: .35rem .6rem; overflow-wrap: anywhere; }
+/* A plan is approved from this text, and a touch screen has no tooltip. */
+.ask-panel a[data-address]::after { content: ' (' attr(data-address) ')'; color: var(--muted); font-size: .85em; unicode-bidi: isolate; }
 /* However long the plan is, the decision stays in view while the panel scrolls. */
 .ask-panel > .agent-text ~ .actions { position: sticky; bottom: -.5rem; margin: .5rem -.75rem -.5rem; padding: .5rem .75rem; border-top: 1px solid var(--border); background: var(--panel); }
 .ask-panel textarea { display: block; width: 100%; box-sizing: border-box; }

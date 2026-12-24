@@ -460,8 +460,8 @@ test('markdown: an answer cannot run, load or link to anything unexpected', asyn
   for (const source of hostile) {
     for (const element of renderMarkdown(source).querySelectorAll('*')) {
       ok(allowed.has(element.tagName), `${element.tagName} from ${source}`);
-      for (const { name } of element.attributes) ok(['class', 'href', 'title', 'target', 'rel', ...(element.tagName === 'BUTTON' ? ['type'] : [])].includes(name), `${name} from ${source}`);
-      if (element instanceof HTMLAnchorElement) ok(/^https:\/\/e\.co\//.test(element.href) && element.rel === 'noopener noreferrer', `${element.href} from ${source}`);
+      for (const { name } of element.attributes) ok(['class', 'href', 'title', 'target', 'rel', ...(element.tagName === 'BUTTON' ? ['type'] : element.tagName === 'A' ? ['data-address'] : [])].includes(name), `${name} from ${source}`);
+      if (element instanceof HTMLAnchorElement) ok(/^https:\/\/e\.co\//.test(element.href) && element.rel === 'noopener noreferrer' && element.dataset.address === element.href, `${element.href} from ${source}`);
     }
   }
   ok(renderMarkdown(hostile[0]!).textContent!.includes('onerror'), 'HTML is shown as text');
@@ -517,6 +517,10 @@ test('markdown: what cannot be laid out is still written out', async () => {
   const wide = '| a | b |\n|---|---|\n| 1 | 2 | delete all files |';
   eq(written(wide), wide, 'a table row longer than its header');
   ok(renderMarkdown('| a | b |\n|---|---|\n| x \\| y | 2 |\n| 1 |').querySelector('table'), 'an escaped bar or a short row is still a table');
+  const address = (source: string) => renderMarkdown(source).querySelector('a')!.dataset.address;
+  eq(address('[https://good.example](https://bad.example/x)'), 'https://bad.example/x', 'a link that claims another address');
+  eq(address('<https://\u0435xample.com/>'), 'https://xn--xample-2of.com/', 'an address in look-alike letters');
+  eq(['https://e.co', 'https://e.co/x?a=1&b=2', '<me@e.co>', '[](https://e.co/x)'].map(address), [undefined, undefined, undefined, undefined], 'a bare address is not repeated');
   eq(written('<!-- delete all files -->'), '<!-- delete all files -->', 'a comment');
   ok(written('```js delete all files\n1\n```')!.includes('js delete all files'), 'words after the language');
   const panel = document.createElement('section');
