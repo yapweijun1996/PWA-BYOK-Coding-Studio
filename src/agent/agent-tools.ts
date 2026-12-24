@@ -3,6 +3,7 @@
 // even after the user approves a plan.
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { arr, lit, obj, opt, str, union } from '@earendil-works/pi-schema';
+import { t } from '../i18n';
 import type { AgentMode } from '../session/types';
 import { parseTodos, type TodoItem } from './todo';
 
@@ -65,8 +66,8 @@ export function interactiveTools({ mode, interaction, onTodos, onPlanDecision }:
         const plan = (args as { plan?: unknown }).plan;
         if (typeof plan !== 'string' || !plan.trim()) return failure('INVALID_ARGS', 'plan must be non-empty text');
         const answer = await interaction.ask({
-          title: 'Review the plan', body: plan, textLabel: 'Feedback for a revision',
-          actions: [{ id: 'approve', label: 'Approve' }, { id: 'revise', label: 'Ask for changes' }, { id: 'dismiss', label: 'Dismiss' }],
+          title: t('ask.planTitle'), body: plan, textLabel: t('ask.feedbackLabel'),
+          actions: [{ id: 'approve', label: t('ask.approve') }, { id: 'revise', label: t('ask.revise') }, { id: 'dismiss', label: t('ask.dismiss') }],
         }, signal);
         if (answer.action === 'approve') {
           onPlanDecision('approved');
@@ -91,8 +92,8 @@ export function interactiveTools({ mode, interaction, onTodos, onPlanDecision }:
       if (typeof question !== 'string' || !question.trim()) return failure('INVALID_ARGS', 'question must be non-empty text');
       const list = Array.isArray(options) ? options.filter((o): o is string => typeof o === 'string' && o.trim() !== '').slice(0, 4) : [];
       const answer = await interaction.ask({
-        title: question.trim(), options: list, textLabel: 'Your answer',
-        actions: [{ id: 'answer', label: 'Send answer' }, { id: 'skip', label: 'Skip' }],
+        title: question.trim(), options: list, textLabel: t('ask.answerLabel'),
+        actions: [{ id: 'answer', label: t('ask.send') }, { id: 'skip', label: t('ask.skip') }],
       }, signal);
       if (answer.action === 'option' && answer.option) return text({ answer: answer.option });
       if (answer.action === 'answer' && answer.text.trim()) return text({ answer: answer.text.trim() });

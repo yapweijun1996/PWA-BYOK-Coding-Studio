@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { generate, ident, parse, walk, type Url } from 'css-tree';
 import type { PreviewDiagnostic } from './preview-assets';
 
@@ -27,14 +28,14 @@ export async function previewCss(
       context,
       positions: true,
       parseCustomProperty: true,
-      onParseError: () => report(`${source}: unsupported or invalid CSS`),
+      onParseError: () => report(t('issues.badCss', { where: source })),
     });
     walk(ast, (node, item, list) => {
       const where = `${source}:${node.loc?.start.line ?? 1}`;
       if ((node.type === 'Atrule' && (!groups.has(ident.decode(node.name).toLowerCase()) || node.prelude?.type === 'Raw'))
         || (node.type === 'Rule' && node.prelude.type === 'Raw') || node.type === 'Raw') {
         if (item && list) list.remove(item);
-        report(`${where}: omitted CSS ${node.type === 'Atrule' ? '@' + node.name : 'rule'}`);
+        report(node.type === 'Atrule' ? t('issues.omittedAtRule', { where, name: node.name }) : t('issues.omittedRule', { where }));
         return walk.skip;
       }
       if (node.type !== 'Declaration') return;
@@ -48,7 +49,7 @@ export async function previewCss(
       });
       if (unsupported) {
         if (item && list) list.remove(item);
-        report(`${where}: omitted CSS value for ${node.property}`);
+        report(t('issues.omittedValue', { where, property: node.property }));
       } else {
         for (const url of urls) images.push({ node: url, where });
       }
@@ -57,7 +58,7 @@ export async function previewCss(
     for (const { node, where } of images) node.value = (await image(node.value, where)) ?? 'data:,';
     return generate(ast);
   } catch {
-    report(`${source}: could not render CSS`);
+    report(t('issues.cssFailed', { where: source }));
     return '';
   }
 }

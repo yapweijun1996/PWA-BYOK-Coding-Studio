@@ -1,4 +1,5 @@
 import { parse, type DefaultTreeAdapterTypes } from 'parse5';
+import { t } from '../i18n';
 import { readWorkspace } from '../vfs/read-lock';
 import type { Workspace } from '../vfs/workspace';
 import { previewAssets } from './preview-assets';
@@ -44,17 +45,17 @@ const afterParsing = (body: string) => `{ const __run = () => { ${body}\n}; docu
 /** With `scripts`, local classic and inline module scripts run in the sandbox. Without it the page is inert. */
 export function buildStaticPreview(workspace: Workspace, entry: string, allowsPath: (path: string) => boolean, signal: AbortSignal, scripts?: PreviewScripts) {
   return readWorkspace(workspace, async () => {
-    if (!isHtmlPage(entry) || !allowsPath(entry)) throw new Error('Choose an HTML file from this workspace.');
+    if (!isHtmlPage(entry) || !allowsPath(entry)) throw new Error(t('preview.chooseHtml'));
     const revision = workspace.revision;
     const diagnostics = new Set<string>();
     const pickSources = new Set<string>([entry]);
     const report = (text: string) => {
       if (diagnostics.size < 30) diagnostics.add(text);
-      else diagnostics.add('Additional omissions are not shown.');
+      else diagnostics.add(t('issues.more'));
     };
     const assets = previewAssets(workspace, allowsPath, report, signal);
     const source = await assets.entry(entry);
-    if (source === undefined) throw new Error([...diagnostics][0] ?? 'Could not read the selected page.');
+    if (source === undefined) throw new Error([...diagnostics][0] ?? t('preview.pageUnreadable'));
     // In pick-only mode no project script runs, so <noscript> fallback content stays visible as in the inert preview.
     const projectScripts = Boolean(scripts) && scripts?.project !== false;
     const document = parse(source, { sourceCodeLocationInfo: true, scriptingEnabled: projectScripts });
@@ -65,7 +66,7 @@ export function buildStaticPreview(workspace: Workspace, entry: string, allowsPa
       const parts: string[] = [];
       for (const child of element.childNodes) {
         if (nodes >= 8000) {
-          report('Preview markup limit reached.');
+          report(t('issues.markupLimit'));
           break;
         }
         parts.push(await render(child, depth + 1));
@@ -81,7 +82,7 @@ export function buildStaticPreview(workspace: Workspace, entry: string, allowsPa
       signal.throwIfAborted();
       nodes++;
       if (depth > 64) {
-        report('Deeply nested elements were omitted.');
+        report(t('issues.tooDeep'));
         return '';
       }
       if ('value' in node && node.nodeName === '#text') return encode(node.value);
@@ -91,13 +92,13 @@ export function buildStaticPreview(workspace: Workspace, entry: string, allowsPa
       if (tag === 'noscript' && projectScripts) return '';
       if (tag === 'head' || tag === 'noscript' || tag === 'picture') return children(node, depth);
       if (tag === 'script' && scripts && scripts.project === false) {
-        report(`${from}: omitted <script>`);
+        report(t('issues.omittedTag', { where: from, tag: 'script' }));
         return '';
       }
       if (tag === 'script' && scripts) {
         const kind = (attribute(node, 'type') ?? '').trim().toLowerCase();
         if (!scriptTypes.has(kind) || attribute(node, 'nomodule') !== undefined) {
-          report(`${from}: omitted <script> of unsupported type`);
+          report(t('issues.unsupportedScript', { where: from }));
           return '';
         }
         const src = attribute(node, 'src');
@@ -105,7 +106,7 @@ export function buildStaticPreview(workspace: Workspace, entry: string, allowsPa
           // Modules and TypeScript, JSX or Vue sources are compiled in the browser into one script.
           const path = resolvePreviewPath(entry, src);
           if (!path || !allowsPath(path)) {
-            report(`${from}: blocked or unsupported resource`);
+            report(t('issues.blocked', { where: from }));
             return '';
           }
           const { compileProject } = await import('./project-compiler');
@@ -128,7 +129,7 @@ export function buildStaticPreview(workspace: Workspace, entry: string, allowsPa
         const inline = node.childNodes.map((child) => 'value' in child ? child.value : '').join('');
         const code = src === undefined ? assets.addScript(inline, from) : await assets.script(entry, src, from);
         if (code === undefined) return '';
-        if (kind === 'module' && /(^|[;\n])\s*(import|export)\b/.test(code)) report(`${from}: module imports are not supported in the sandbox`);
+        if (kind === 'module' && /(^|[;\n])\s*(import|export)\b/.test(code)) report(t('issues.moduleImports', { where: from }));
         if (kind !== 'module' && src !== undefined && attribute(node, 'defer') !== undefined && attribute(node, 'async') === undefined) {
           // A deferred classic script runs after parsing, in document order. Re-inserting it as a script element keeps its
           // declarations global, which a function wrapper would not (and CSP forbids eval).
@@ -138,7 +139,7 @@ export function buildStaticPreview(workspace: Workspace, entry: string, allowsPa
         return `<script${kind === 'module' ? ' type="module"' : ''}>${scriptMarkup(code)}</script>`;
       }
       if (tag === 'title' || tag === 'meta') {
-        if (tag === 'meta' && attribute(node, 'http-equiv') !== undefined) report(`${from}: omitted document directive`);
+        if (tag === 'meta' && attribute(node, 'http-equiv') !== undefined) report(t('issues.directive', { where: from }));
         return '';
       }
       if (tag === 'style' || tag === 'link') {
@@ -151,14 +152,14 @@ export function buildStaticPreview(workspace: Workspace, entry: string, allowsPa
         }
         const rel = attribute(node, 'rel')?.trim().toLowerCase().split(/\s+/) ?? [];
         if (!rel.includes('stylesheet') || rel.includes('alternate') || attribute(node, 'disabled') !== undefined) {
-          report(`${from}: omitted <link>`);
+          report(t('issues.omittedTag', { where: from, tag: 'link' }));
           return '';
         }
         const sheet = await assets.stylesheet(entry, attribute(node, 'href') ?? '', from);
         return sheet ? cssMarkup(await stylesheet(sheet.source, sheet.path), mediaQuery) : '';
       }
       if (node.namespaceURI !== 'http://www.w3.org/1999/xhtml' || (!tags.has(tag) && tag !== 'html' && tag !== 'body')) {
-        report(`${from}: omitted <${tag}>`);
+        report(t('issues.omittedTag', { where: from, tag }));
         return tag === 'form' ? children(node, depth) : '';
       }
       const attrs: string[] = [];
@@ -169,13 +170,13 @@ export function buildStaticPreview(workspace: Workspace, entry: string, allowsPa
         } else if (name === 'style') {
           attrs.push(` style="${encode(await stylesheet(value, entry, 'declarationList'))}"`);
         } else if (name.startsWith('on') || (tag === 'img' && name === 'srcset')) {
-          report(`${from}: omitted ${name.startsWith('on') ? 'event handler' : name}`);
+          report(t(name.startsWith('on') ? 'issues.eventHandler' : 'issues.srcset', { where: from }));
         }
       }
       if (scripts?.pick && tag !== 'html' && node.sourceCodeLocation) {
         attrs.push(` data-studio-src="${encode(entry)}:${node.sourceCodeLocation.startLine}:${node.sourceCodeLocation.startCol}"`);
       }
-      if (tag === 'a' && attribute(node, 'href') !== undefined) report(`${from}: link navigation disabled`);
+      if (tag === 'a' && attribute(node, 'href') !== undefined) report(t('issues.linkDisabled', { where: from }));
       if (tag === 'button') attrs.push(' type="button"');
       if (tag === 'img') {
         const data = await assets.image(entry, attribute(node, 'src') ?? '', from);
@@ -184,7 +185,7 @@ export function buildStaticPreview(workspace: Workspace, entry: string, allowsPa
       if (tag === 'html') {
         const head = node.childNodes.find((child): child is Element => isElement(child) && child.tagName === 'head');
         const body = node.childNodes.find((child): child is Element => isElement(child) && child.tagName === 'body');
-        if (!body) report('This document has no supported body.');
+        if (!body) report(t('issues.noBody'));
         return `<html${attrs.join('')}><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${scripts ? SCRIPT_CSP : INERT_CSP}"><meta name="viewport" content="width=device-width, initial-scale=1">${scripts ? `<script>${scriptMarkup(scripts.bootstrap)}</script>` : ''}`
           + `${head ? await children(head, depth + 1) : ''}</head>${body ? await render(body, depth + 1) : '<body></body>'}</html>`;
       }
@@ -193,7 +194,7 @@ export function buildStaticPreview(workspace: Workspace, entry: string, allowsPa
     }
 
     const html = document.childNodes.find(isElement);
-    if (!html) throw new Error('The saved file has no HTML document.');
+    if (!html) throw new Error(t('preview.noDocument'));
     const markup = '<!doctype html>' + await render(html, 0);
     signal.throwIfAborted();
     return { revision, markup, diagnostics: [...diagnostics], pickSources: [...pickSources] };

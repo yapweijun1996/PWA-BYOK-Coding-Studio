@@ -1,5 +1,6 @@
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { arr, bool, lit, num, obj, opt, str, union } from '@earendil-works/pi-schema';
+import { t } from '../i18n';
 import type { Workspace } from '../vfs/workspace';
 import type { ApprovalRequest } from './approvals';
 import { PATCH_LIMITS, type FileOperation, type ToolDispatcher, type ToolResult } from './dispatcher';
@@ -94,7 +95,7 @@ async function previewChange(
   await workspace.refresh();
   if (workspace.revision !== request.revision) throw new Error('Workspace changed before the preview was ready');
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-  const preview: ChangePreview = { summary: request.summary, revision: request.revision, files: [], added: 0, removed: 0 };
+  const preview: ChangePreview = { summary: t('review.patch', { count: operations.length }), revision: request.revision, files: [], added: 0, removed: 0 };
   let totalBytes = 0;
   for (const operation of operations) {
     signal?.throwIfAborted();
@@ -117,8 +118,14 @@ async function previewChange(
     const newText = operation.type === 'move' ? oldText : decoder.decode(nextBytes);
     const diff = await worker.diff(oldText, newText, signal);
     if (diff.error) throw new Error(diff.error);
-    const title = operation.type === 'move' ? `Move ${path} to ${operation.to}` :
-      `${operation.type === 'delete' ? 'Delete' : entry ? 'Edit' : 'Create'} ${path}`;
+    const title = operation.type === 'move' ? t('review.moveTitle', { from: path, to: operation.to })
+      : t(operation.type === 'delete' ? 'review.deleteTitle' : entry ? 'review.editTitle' : 'review.createTitle', { path });
+    // request.summary is English for the session log; the panel gets the same facts in the user's language.
+    if (request.tool !== 'propose_patch') {
+      preview.summary = operation.type === 'move' ? t('review.move', { from: path, to: operation.to })
+        : operation.type === 'delete' ? t('review.delete', { path })
+          : t(entry ? 'review.write' : 'review.create', { path, bytes: nextBytes.length });
+    }
     preview.files.push({ title, diff: diff.unified });
     preview.added += diff.added;
     preview.removed += diff.removed;

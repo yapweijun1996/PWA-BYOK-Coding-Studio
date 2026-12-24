@@ -1,13 +1,16 @@
 // IndexedDB storage for session logs (docs/ARCHITECTURE.md section 11). Events are added with `add`, never `put`.
+import { localized, type Localized } from '../i18n';
 import { SESSION_FORMAT_VERSION, type LogEvent } from './types';
 
 export class SessionLogError extends Error {
+  readonly localized?: () => string;
   constructor(
     readonly code: 'CONFLICT' | 'IO' | 'UNAVAILABLE',
-    message: string,
+    message: string | Localized,
   ) {
-    super(message);
+    super(typeof message === 'string' ? message : message.english);
     this.name = 'SessionLogError';
+    if (typeof message !== 'string') this.localized = message.localized;
   }
 }
 
@@ -28,8 +31,8 @@ function committed(tx: IDBTransaction): Promise<void> {
 }
 
 function toError(e: DOMException | null): SessionLogError {
-  if (e?.name === 'ConstraintError') return new SessionLogError('CONFLICT', 'session event already exists (another tab or a bug wrote the same seq)');
-  return new SessionLogError('IO', 'IndexedDB error: ' + String(e?.message ?? e));
+  if (e?.name === 'ConstraintError') return new SessionLogError('CONFLICT', localized('sessionError.duplicate'));
+  return new SessionLogError('IO', localized('sessionError.idb', { message: String(e?.message ?? e) }));
 }
 
 function request<T>(req: IDBRequest<T>): Promise<T> {
@@ -43,7 +46,7 @@ export class SessionDb {
   private constructor(private readonly db: IDBDatabase) {}
 
   static async open(name = DEFAULT_NAME): Promise<SessionDb> {
-    if (typeof indexedDB === 'undefined') throw new SessionLogError('UNAVAILABLE', 'IndexedDB is not available in this browser');
+    if (typeof indexedDB === 'undefined') throw new SessionLogError('UNAVAILABLE', localized('sessionError.noIdb'));
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
       const req = indexedDB.open(name, 1);
       req.onupgradeneeded = () => {
@@ -52,8 +55,8 @@ export class SessionDb {
         d.createObjectStore('events', { keyPath: ['sessionId', 'seq'] });
       };
       req.onsuccess = () => resolve(req.result);
-      req.onerror = () => reject(new SessionLogError('IO', 'cannot open IndexedDB: ' + String(req.error?.message ?? req.error)));
-      req.onblocked = () => reject(new SessionLogError('IO', 'IndexedDB open is blocked by another tab'));
+      req.onerror = () => reject(new SessionLogError('IO', localized('sessionError.open', { message: String(req.error?.message ?? req.error) })));
+      req.onblocked = () => reject(new SessionLogError('IO', localized('sessionError.blocked')));
     });
     return new SessionDb(db);
   }
@@ -67,7 +70,7 @@ export class SessionDb {
     await new Promise<void>((resolve, reject) => {
       const req = indexedDB.deleteDatabase(name);
       req.onsuccess = () => resolve();
-      req.onerror = () => reject(new SessionLogError('IO', 'cannot delete IndexedDB database'));
+      req.onerror = () => reject(new SessionLogError('IO', localized('sessionError.delete')));
       req.onblocked = () => resolve();
     });
   }
@@ -110,7 +113,7 @@ export class SessionDb {
     } catch (e) {
       tx.abort();
       done.catch(() => {});
-      throw new SessionLogError('IO', 'cannot append: ' + String((e as Error).message));
+      throw new SessionLogError('IO', localized('sessionError.append', { message: String((e as Error).message) }));
     }
     await done;
   }

@@ -1,3 +1,4 @@
+import { errorText, t } from '../i18n';
 import { VfsError } from '../vfs/errors';
 import type { Workspace } from '../vfs/workspace';
 
@@ -42,9 +43,9 @@ export function workspaceCheckpoints(
 
   async function load(target: Workspace) {
     history = await target.history();
-    current.textContent = `${getWorkspaceName()} · Revision ${history.revision}`;
+    current.textContent = t('checkpoints.current', { name: getWorkspaceName(), revision: history.revision });
     const selected = picker.value;
-    picker.replaceChildren(new Option('Choose a checkpoint', ''), ...[...history.snapshots].reverse().map(
+    picker.replaceChildren(new Option(t('checkpoints.choose'), ''), ...[...history.snapshots].reverse().map(
       ({ label, revision }) => new Option(`r${revision} · ${label}`, String(revision)),
     ));
     if (history.snapshots.some(({ revision }) => String(revision) === selected)) picker.value = selected;
@@ -60,14 +61,13 @@ export function workspaceCheckpoints(
       await action(target);
     } catch (error) {
       const conflict = error instanceof VfsError && error.code === 'CONFLICT';
-      status.textContent = conflict ? 'Workspace changed in another tab. Review the updated revision and try again.'
-        : error instanceof Error ? error.message : String(error);
+      status.textContent = conflict ? t('checkpoints.conflict') : errorText(error);
       if (conflict) {
         history = undefined;
         try {
           await load(target);
         } catch {
-          status.textContent = 'Could not refresh checkpoints. Close and reopen this dialog to retry.';
+          status.textContent = t('checkpoints.refreshFailed');
         }
       }
     } finally {
@@ -80,7 +80,7 @@ export function workspaceCheckpoints(
     workspace = getWorkspace();
     if (!workspace) return;
     history = pending = undefined;
-    current.textContent = 'Loading checkpoints…';
+    current.textContent = t('checkpoints.loading');
     picker.value = '';
     label.value = '';
     dialog.showModal();
@@ -95,18 +95,18 @@ export function workspaceCheckpoints(
     if (save.disabled || !history) return;
     const base = history.revision;
     void run(async (target) => {
-      const revision = await target.snapshot(label.value.trim() || 'Checkpoint', base);
+      const revision = await target.snapshot(label.value.trim() || t('checkpoints.defaultName'), base);
       label.value = '';
       await load(target);
       picker.value = String(revision);
-      status.textContent = `Checkpoint saved at revision ${revision}.`;
+      status.textContent = t('checkpoints.savedAt', { revision });
     });
   };
 
   function propose(revision: number, action: Restore['action']) {
     if (!history) return;
     pending = { revision, action };
-    confirmText.textContent = `Restore all files from revision ${revision} as a new revision. Undo can restore the current state.`;
+    confirmText.textContent = t('checkpoints.confirm', { revision });
     updateControls();
     cancel.focus();
   }
@@ -131,7 +131,7 @@ export function workspaceCheckpoints(
         : await target.restore(revision, { baseRevision, trackUndo: true });
       await onRestored(target);
       await load(target);
-      status.textContent = `Restored revision ${revision} as revision ${applied.revision}.`;
+      status.textContent = t('checkpoints.restored', { from: revision, to: applied.revision });
       close.focus();
     });
   };

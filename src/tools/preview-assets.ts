@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { imageSize } from 'image-size';
 import type { Workspace } from '../vfs/workspace';
 import { resolvePreviewPath } from './preview-path';
@@ -29,13 +30,13 @@ export function previewAssets(workspace: Workspace, allowsPath: (path: string) =
     if (files.has(path)) return files.get(path);
     const entry = workspace.stat(path);
     if (entry?.type !== 'file') {
-      report(`Missing file: ${path}`);
+      report(t('issues.missingFile', { path }));
     } else if (entry.size > maxBytes || totalBytes + entry.size > 6 * 1024 * 1024 || files.size >= 48) {
-      report(`Preview resource limit reached: ${path}`);
+      report(t('issues.resourceLimit', { path }));
     } else {
       totalBytes += entry.size;
       const { bytes } = await workspace.readBytes(path);
-      if (bytes.length !== entry.size) throw new Error(`Size changed while reading ${path}`);
+      if (bytes.length !== entry.size) throw new Error(t('issues.sizeChanged', { path }));
       files.set(path, bytes);
       return bytes;
     }
@@ -45,7 +46,7 @@ export function previewAssets(workspace: Workspace, allowsPath: (path: string) =
   function allow(from: string, reference: string, type: RegExp, where: string): string | undefined {
     const path = resolvePreviewPath(from, reference);
     if (path && type.test(path) && allowsPath(path)) return path;
-    report(`${where}: blocked or unsupported resource`);
+    report(t('issues.blocked', { where }));
   }
 
   async function text(path: string, size: number): Promise<string | undefined> {
@@ -54,7 +55,7 @@ export function previewAssets(workspace: Workspace, allowsPath: (path: string) =
     try {
       return textDecoder.decode(bytes);
     } catch {
-      report(`Expected UTF-8 text: ${path}`);
+      report(t('issues.notUtf8', { path }));
     }
   }
 
@@ -66,7 +67,7 @@ export function previewAssets(workspace: Workspace, allowsPath: (path: string) =
       const source = await text(path, 256_000);
       if (source === undefined) return;
       if (stylesheetUnits + source.length > 512_000) {
-        report(`${where}: stylesheet limit reached`);
+        report(t('issues.stylesheetLimit', { where }));
         return;
       }
       stylesheetUnits += source.length;
@@ -81,7 +82,7 @@ export function previewAssets(workspace: Workspace, allowsPath: (path: string) =
     },
     addScript(source: string, where: string) {
       if (scriptUnits + source.length > 512_000) {
-        report(`${where}: script limit reached`);
+        report(t('issues.scriptLimit', { where }));
         return;
       }
       scriptUnits += source.length;
@@ -104,14 +105,14 @@ export function previewAssets(workspace: Workspace, allowsPath: (path: string) =
           // The file extension does not establish the bitmap format.
         }
         if (!images.has(path)) {
-          report(`Invalid or oversized raster image: ${path}`);
+          report(t('issues.badImage', { path }));
           images.set(path, undefined);
         }
       }
       const data = images.get(path);
       if (!data) return;
       if (embeddedUnits + data.length > 8_000_000) {
-        report('Preview image output limit reached');
+        report(t('issues.imageLimit'));
         return;
       }
       embeddedUnits += data.length;

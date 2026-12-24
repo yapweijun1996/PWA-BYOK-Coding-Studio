@@ -2,6 +2,7 @@
 // what to tell the user about the key, and how to build the pi-ai model. Everything runs in the browser: the key stays in
 // tab memory and goes straight to the provider.
 import { createModels } from '@earendil-works/pi-ai';
+import { t } from '../i18n';
 import { anthropicProvider } from '@earendil-works/pi-ai/providers/anthropic';
 import { openaiProvider } from '@earendil-works/pi-ai/providers/openai';
 import { openrouterProvider } from '@earendil-works/pi-ai/providers/openrouter';
@@ -11,7 +12,6 @@ export type RealProviderId = 'openai' | 'openrouter' | 'anthropic';
 export interface ProviderSpec {
   id: RealProviderId;
   label: string;
-  keyLabel: string;
   defaultModel: string;
   /** Where the live list of models this key can use is read from. */
   modelsUrl: string;
@@ -20,12 +20,12 @@ export interface ProviderSpec {
 }
 
 export const PROVIDERS: readonly ProviderSpec[] = [
-  { id: 'openai', label: 'OpenAI', keyLabel: 'OpenAI API key', defaultModel: 'gpt-4.1-mini',
+  { id: 'openai', label: 'OpenAI', defaultModel: 'gpt-4.1-mini',
     modelsUrl: 'https://api.openai.com/v1/models', modelsHeaders: (key) => ({ authorization: `Bearer ${key}` }) },
-  { id: 'anthropic', label: 'Anthropic', keyLabel: 'Anthropic API key', defaultModel: 'claude-sonnet-5-5',
+  { id: 'anthropic', label: 'Anthropic', defaultModel: 'claude-sonnet-5-5',
     modelsUrl: 'https://api.anthropic.com/v1/models?limit=1000',
     modelsHeaders: (key) => ({ 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' }) },
-  { id: 'openrouter', label: 'OpenRouter', keyLabel: 'OpenRouter API key', defaultModel: 'anthropic/claude-sonnet-5.5',
+  { id: 'openrouter', label: 'OpenRouter', defaultModel: 'anthropic/claude-sonnet-5.5',
     modelsUrl: 'https://openrouter.ai/api/v1/models/user', modelsHeaders: (key) => ({ authorization: `Bearer ${key}` }) },
 ];
 
@@ -41,7 +41,7 @@ export const isValidModelId = (text: string): boolean => MODEL_ID.test(text) && 
 export function realModel(id: RealProviderId, apiKey: string, modelId = '') {
   const spec = providerSpec(id)!;
   const wanted = modelId.trim() || spec.defaultModel;
-  if (!isValidModelId(wanted)) throw new Error(`"${wanted.slice(0, 40)}" is not a valid model id`);
+  if (!isValidModelId(wanted)) throw new Error(t('provider.badModelId', { model: wanted.slice(0, 40) }));
   const models = createModels();
   if (id === 'openai') models.setProvider(openaiProvider());
   else if (id === 'anthropic') models.setProvider(anthropicProvider());
@@ -73,7 +73,7 @@ function customModel(id: RealProviderId, modelId: string): CatalogModel {
   const template = id === 'openrouter'
     ? all.find((m) => m.api === 'openai-completions' && !m.reasoning && vendorOf(m.id) === vendorOf(modelId)) ?? all.find((m) => m.api === 'openai-completions' && !m.reasoning)
     : all.find((m) => m.id === spec.defaultModel);
-  if (!template) throw new Error(`${spec.label} has no model to base "${modelId}" on`);
+  if (!template) throw new Error(t('provider.noTemplate', { provider: spec.label, model: modelId }));
   return {
     ...template, id: modelId, name: modelId, reasoning: false, input: ['text'],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, ...CUSTOM_LIMITS,
@@ -156,12 +156,12 @@ export async function loadModels(id: RealProviderId, apiKey: string, signal?: Ab
   try {
     response = await fetch(spec.modelsUrl, { headers: { accept: 'application/json', ...spec.modelsHeaders(apiKey) }, signal });
   } catch {
-    throw new Error(`Could not reach ${spec.label}. Check the connection.`);
+    throw new Error(t('provider.unreachable', { provider: spec.label }));
   }
-  if (response.status === 401 || response.status === 403) throw new Error(`${spec.label} rejected the key (HTTP ${response.status}).`);
-  if (!response.ok) throw new Error(`${spec.label} could not list models (HTTP ${response.status}).`);
+  if (response.status === 401 || response.status === 403) throw new Error(t('provider.keyRejected', { provider: spec.label, status: response.status }));
+  if (!response.ok) throw new Error(t('provider.listFailed', { provider: spec.label, status: response.status }));
   const body = await response.json().catch(() => undefined) as { data?: { id?: unknown }[] } | undefined;
-  if (!Array.isArray(body?.data)) throw new Error(`${spec.label} returned an unexpected model list.`);
+  if (!Array.isArray(body?.data)) throw new Error(t('provider.badList', { provider: spec.label }));
   const offered = new Set(body.data.map((m) => m?.id).filter((v): v is string => typeof v === 'string'));
   const known = new Set(catalogModelIds(id));
   const learned = new Set<string>();
@@ -196,25 +196,25 @@ interface ListedEndpoint {
 
 /** The companies that serve one OpenRouter model (DeepInfra, Together, ...). Throws a short message on failure. */
 export async function loadEndpoints(modelId: string, signal?: AbortSignal): Promise<RoutingChoice[]> {
-  if (!isValidModelId(modelId)) throw new Error('Pick a model first.');
+  if (!isValidModelId(modelId)) throw new Error(t('settings.pickModel'));
   let response: Response;
   try {
     response = await fetch(`https://openrouter.ai/api/v1/models/${modelId}/endpoints`, { headers: { accept: 'application/json' }, signal });
   } catch {
-    throw new Error('Could not reach OpenRouter to list its providers.');
+    throw new Error(t('provider.endpointsUnreachable'));
   }
-  if (response.status === 404) throw new Error('OpenRouter lists no providers for this model.');
-  if (!response.ok) throw new Error(`OpenRouter could not list providers (HTTP ${response.status}).`);
+  if (response.status === 404) throw new Error(t('provider.noEndpoints'));
+  if (!response.ok) throw new Error(t('provider.endpointsFailed', { status: response.status }));
   const body = await response.json().catch(() => undefined) as { data?: { endpoints?: ListedEndpoint[] } } | undefined;
   const endpoints = body?.data?.endpoints;
-  if (!Array.isArray(endpoints)) throw new Error('OpenRouter returned an unexpected provider list.');
+  if (!Array.isArray(endpoints)) throw new Error(t('provider.badEndpoints'));
   const out = new Map<string, RoutingChoice>();
   for (const e of endpoints) {
     const slug = e.tag?.split('/')[0]?.trim();
     // The agent needs tools, so an endpoint that says it has none is not offered.
     if (!slug || !e.provider_name || out.has(slug) || (e.supported_parameters && !e.supported_parameters.includes('tools'))) continue;
-    const price = e.pricing ? ` · $${perMillion(e.pricing.prompt)}/${perMillion(e.pricing.completion)} per M tokens` : '';
-    out.set(slug, { value: slug, text: `${e.provider_name}${price}` });
+    const text = e.pricing ? t('provider.price', { name: e.provider_name, input: perMillion(e.pricing.prompt), output: perMillion(e.pricing.completion) }) : e.provider_name;
+    out.set(slug, { value: slug, text });
   }
   return [...out.values()].sort((a, b) => a.text.localeCompare(b.text));
 }

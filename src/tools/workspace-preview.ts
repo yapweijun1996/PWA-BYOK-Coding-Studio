@@ -1,3 +1,4 @@
+import { errorText, t } from '../i18n';
 import type { Workspace } from '../vfs/workspace';
 import { Bridge, probeScriptIsolation, projectBootstrap, type BridgeSession, type ElementPick, type ScriptGate } from './preview-bridge';
 import { isHtmlPage } from './preview-path';
@@ -75,7 +76,7 @@ export function workspacePreview({
     if (!rendered) return;
     rendered.frame.style.width = width.value === 'fit' ? '100%' : `${width.value}px`;
     const pixels = Math.round(rendered.frame.getBoundingClientRect().width);
-    summary.textContent = `Saved r${rendered.revision}${pixels ? ` · ${pixels} px` : ''}`;
+    summary.textContent = `${t('preview.saved', { revision: rendered.revision })}${pixels ? ` · ${pixels} px` : ''}`;
   }
 
   function clearFrame() {
@@ -107,9 +108,9 @@ export function workspacePreview({
     sample.disabled = editing || samplePending;
     sample.hidden = entries.length > 0;
     empty.hidden = Boolean(rendered) || failed;
-    empty.textContent = !workspace ? 'Select a workspace in Explorer.'
-      : !entries.length ? 'Open a workspace with an HTML file or try the local sample.'
-      : running ? 'Opening the saved page…' : 'Preview stopped.';
+    empty.textContent = !workspace ? t('preview.selectWorkspace')
+      : !entries.length ? t('preview.needPage')
+      : running ? t('preview.opening') : t('preview.stopped');
   }
 
   async function render() {
@@ -128,7 +129,7 @@ export function workspacePreview({
     const current = new AbortController();
     operation = current;
     requestedRevision = target.revision;
-    status.textContent = 'Reading saved page…';
+    status.textContent = t('preview.reading');
     controls();
     try {
       const { buildStaticPreview } = await import('./static-preview');
@@ -143,14 +144,14 @@ export function workspacePreview({
       if (current.signal.aborted || operation !== current) return;
       if (rendered?.session) bridge.detach(rendered.session);
       const frame = document.createElement('iframe');
-      frame.title = `Static preview of ${path}`;
+      frame.title = t('preview.frameTitle', { path });
       frame.setAttribute('sandbox', session ? 'allow-scripts' : '');
       frame.referrerPolicy = 'no-referrer';
       frame.srcdoc = result.markup;
       consoleList.replaceChildren();
       consolePanel.hidden = !projectOn;
       selection = undefined;
-      selectionText.textContent = pickMode ? 'Click an element in the preview.' : '';
+      selectionText.textContent = pickMode ? t('preview.clickElement') : '';
       sourceButton.hidden = true;
       askSelected.hidden = true;
       selectionScope.hidden = true;
@@ -176,10 +177,11 @@ export function workspacePreview({
             ...(pick.rule ? { rule: pick.rule, ruleMatches: pick.ruleMatches } : {}), scope: selectionScope.value === 'all' ? 'all' : 'one',
           };
           const sharedParts: string[] = [];
-          if (pick.same > 1) sharedParts.push(`Shared by ${pick.same} elements with the same tag and classes, so a change may affect all of them.`);
-          if (pick.rule && pick.ruleMatches && pick.ruleMatches > 1) sharedParts.push(`CSS rule ${pick.rule} matches ${pick.ruleMatches} elements.`);
+          if (pick.same > 1) sharedParts.push(t('preview.sharedElements', { count: pick.same }));
+          if (pick.rule && pick.ruleMatches && pick.ruleMatches > 1) sharedParts.push(t('preview.sharedRule', { rule: pick.rule, count: pick.ruleMatches }));
           const shared = sharedParts.length ? ` ${sharedParts.join(' ')}` : '';
-          selectionText.textContent = `<${pick.tag}${pick.classes ? ` class="${pick.classes}"` : ''}> at ${pick.src.replace(/:(\d+)$/, ' column $1')} · saved r${revision}.${shared}`;
+          const tag = `${pick.tag}${pick.classes ? ` class="${pick.classes}"` : ''}`;
+          selectionText.textContent = `${t('preview.selection', { tag, path: `${sourcePath}:${line}`, column: Number(match[3]), revision })}${shared}`;
           sourceButton.hidden = false;
           askSelected.hidden = false;
           selectionScope.hidden = false;
@@ -187,7 +189,7 @@ export function workspacePreview({
         bridge.attach(frame, session);
       }
       requestedRevision = result.revision;
-      issueTitle.textContent = `Omissions and resource issues (${result.diagnostics.length})`;
+      issueTitle.textContent = t('preview.issues', { count: result.diagnostics.length });
       issueList.replaceChildren(...result.diagnostics.map((diagnostic) => {
         const item = document.createElement('li');
         item.textContent = diagnostic;
@@ -199,9 +201,9 @@ export function workspacePreview({
       viewport();
     } catch (error) {
       if (current.signal.aborted || operation !== current) return;
-      const message = error instanceof Error ? error.message : String(error);
+      const message = errorText(error);
       failed = true;
-      status.textContent = rendered ? `Showing r${rendered.revision}. Refresh failed. ${message}` : message;
+      status.textContent = rendered ? t('preview.refreshFailed', { revision: rendered.revision, message }) : message;
     } finally {
       if (operation === current) {
         operation = undefined;
@@ -239,7 +241,7 @@ export function workspacePreview({
     if (!box.checked) setMode(box, false);
     else {
       scriptToggle.disabled = pickToggle.disabled = true;
-      scriptState.textContent = 'Checking isolation…';
+      scriptState.textContent = t('preview.checkingIsolation');
       gate ??= probeScriptIsolation();
       const result = await gate;
       scriptToggle.disabled = pickToggle.disabled = false;
@@ -247,14 +249,14 @@ export function workspacePreview({
         gate = undefined;
         box.checked = false;
         setMode(box, false);
-        scriptState.textContent = `Blocked. ${result.reason}`;
+        scriptState.textContent = t('preview.blocked', { reason: result.reason });
       } else {
         setMode(box, true);
         scriptState.textContent = '';
       }
     }
-    modeText.textContent = scriptsOn ? 'Sandboxed scripts on · No network or storage'
-      : pickOn ? 'Pick mode · Project scripts off' : 'Static preview · Scripts off';
+    modeText.textContent = scriptsOn ? t('preview.scriptsMode')
+      : pickOn ? t('preview.pickMode') : t('preview.staticMode');
     if (running && !panel.hidden) void render();
   }
   scriptToggle.onchange = () => allowed(scriptToggle);
@@ -262,17 +264,17 @@ export function workspacePreview({
   compareButton.onclick = () => {
     if (!rendered) return;
     const current = rendered;
-    const renderer = current.scripts ? 'Sandboxed scripts' : 'Inert static';
-    compareNote.textContent = `Entry ${current.entry} · saved revision r${current.revision} · renderer ${renderer}. Viewport checks only; real-device verification is separate.`;
+    const renderer = current.scripts ? t('compare.scripts') : t('compare.static');
+    compareNote.textContent = t('compare.note', { entry: current.entry, revision: current.revision, renderer });
     compareFrames.replaceChildren(...[390, 768, 1440].map((width) => {
       const card = document.createElement('article');
       card.className = 'compare-card';
       const heading = document.createElement('h3');
-      heading.textContent = `${width} px · ${renderer} · saved r${current.revision}`;
+      heading.textContent = t('compare.card', { width, renderer, revision: current.revision });
       const viewport = document.createElement('div');
       viewport.className = 'compare-viewport';
       const frame = document.createElement('iframe');
-      frame.title = `${width} px preview of ${current.entry}`;
+      frame.title = t('compare.frameTitle', { width, entry: current.entry });
       frame.setAttribute('sandbox', current.frame.getAttribute('sandbox') ?? '');
       frame.referrerPolicy = 'no-referrer';
       frame.style.width = `${width}px`;
@@ -304,14 +306,14 @@ export function workspacePreview({
     link.download = `layout-${rendered.entry.replace(/[^a-z0-9.-]+/gi, '-')}-r${rendered.revision}.json`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    compareStatus.textContent = 'Layout record saved.';
+    compareStatus.textContent = t('compare.saved');
   };
   const currentSelection = () => selection && workspace?.id === selection.workspaceId && workspace.revision === selection.revision ? selection : undefined;
   sourceButton.onclick = () => {
     if (!selection) return;
     const current = currentSelection();
     if (!current) {
-      selectionText.textContent = 'The saved page changed since this pick. Reload the preview and pick again.';
+      selectionText.textContent = t('preview.pageChanged');
       sourceButton.hidden = true;
       askSelected.hidden = true;
       selectionScope.hidden = true;
@@ -323,7 +325,7 @@ export function workspacePreview({
     if (!selection) return;
     const current = currentSelection();
     if (!current) {
-      selectionText.textContent = 'The saved page changed since this pick. Reload the preview and pick again.';
+      selectionText.textContent = t('preview.pageChanged');
       sourceButton.hidden = true;
       askSelected.hidden = true;
       selectionScope.hidden = true;
@@ -343,7 +345,7 @@ export function workspacePreview({
     try {
       await openSample();
     } catch (error) {
-      status.textContent = error instanceof Error ? error.message : String(error);
+      status.textContent = errorText(error);
     } finally {
       samplePending = false;
       controls();
@@ -378,7 +380,7 @@ export function workspacePreview({
       const selected = entry.value;
       if (switched || paths.length !== entries.length || paths.some((path, index) => path !== entries[index])) {
         entries = paths;
-        entry.replaceChildren(...(paths.length ? paths.map((path) => new Option(path, path)) : [new Option('No HTML pages', '')]));
+        entry.replaceChildren(...(paths.length ? paths.map((path) => new Option(path, path)) : [new Option(t('preview.noPages'), '')]));
         entry.value = !switched && paths.includes(selected) ? selected : paths.includes('index.html') ? 'index.html' : (paths[0] ?? '');
       }
       if (running && !panel.hidden && (switched || selected !== entry.value || requestedRevision !== target?.revision)) {
