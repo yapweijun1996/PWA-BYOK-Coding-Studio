@@ -1024,7 +1024,8 @@ test('i18n: errors stay English in message and are translated only for display',
   try { normalizePath('../x'); } catch (error) { caught = error; }
   ok(caught instanceof VfsError && caught.message === 'path traversal ("..") is not allowed', 'English message for the model and the log');
   eq(errorText(caught), caught.message, 'English display');
-  eq(errorText(new Error('raw')), 'raw', 'untranslated errors pass through');});
+  eq(errorText(new Error('raw')), 'raw', 'untranslated errors pass through');
+});
 
 // ---------- app updates ----------
 test('updates: the plan follows the builds of the page, the active worker and the waiting worker', async () => {
