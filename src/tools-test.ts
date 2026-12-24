@@ -542,7 +542,7 @@ test('changed files: first changed line and undone changes', async () => {
     return [...target.querySelectorAll('li')].map((li) => [li.textContent, li.querySelector('button')?.dataset.line ?? Boolean(li.querySelector('button'))]);
   };
   const lines = [t('changes.edited', { path: 'e.js' }), t('changes.deleted', { path: 'd.js' }), t('changes.moved', { from: 'from.js', to: 'to.js' }), t('changes.created', { path: 'n.js' })];
-  const applied = [[lines[0], '9'], [lines[1]! + t('changes.notSaved'), false], [lines[2], true], [lines[3], true]];
+  const applied = [[lines[0]! + t('changes.noDiff'), '9'], [lines[1]! + t('changes.notSaved'), false], [lines[2], true], [lines[3], true]];
   eq(shown({ 'e.js': 'e2', 'n.js': 'n1', 'to.js': 'm' }), applied, 'as the turn left them, at the line of the last edit');
   eq(shown({ 'e.js': 'e1', 'n.js': 'n2', 'd.js': 'other', 'to.js': 'x' }), applied, 'a later change is not an undo');
   eq(shown(), applied, 'without a workspace nothing counts as undone');
@@ -570,7 +570,7 @@ test('changed files: first changed line and undone changes', async () => {
   eq(buttons([edited, deleted], () => 'e0'), [[undone(lines[1]!.replace('d.js', 'e.js')), true, undefined]], 'and as a file once it is back');
   eq(buttons([edited, result([['e.js', 'e1', null]])])[0]![1], false, 'an edit is not what a deletion without a diff removed');
   eq(buttons([edited, result([['e.js', 'e1', null], ['to.js', null, 'e1']])]).map(([, open]) => open), [false, true], 'nor what a move left behind');
-  eq([diffsOf([edited, deleted, recreated], 'e.js'), buttons([edited, deleted, recreated])], [[], [[lines[0], true, undefined]]], 'a file made again has nothing of the old one');
+  eq([diffsOf([edited, deleted, recreated], 'e.js'), buttons([edited, deleted, recreated])], [[], [[lines[0]! + t('changes.noDiff'), true, undefined]]], 'a file made again has nothing of the old one');
 
   // Restoring a deleted file: its exact bytes from the real diff, or nothing.
   const deletion = async (text: string, logged = (diff: string) => diff) => {
@@ -602,7 +602,8 @@ test('changed files: first changed line and undone changes', async () => {
   eq([
     reason(result([['x', EMPTY_HASH, null]])), reason(result([['x', 'x0', null]], { lines: [{ path: 'x', line: 1 }] })), reason(result([['x', 'x0', null]])),
     reason(result([['x', 'x0', null], ['y', null, 'x0']]), result([['y', 'x0', 'y1']])), reason(last), reason(edited),
-  ], [t('changes.wasEmpty'), t('changes.tooLong'), t('changes.notSaved'), t('changes.notSaved'), undefined, undefined], 'the reason is given');
+    reason(result([['x', 'x0', 'x1']], { lines: [{ path: 'x', line: 1 }] })), reason(result([['x', null, 'x1']])),
+  ], [t('changes.wasEmpty'), t('changes.tooLong'), t('changes.notSaved'), t('changes.notSaved'), undefined, undefined, t('changes.noDiff'), undefined], 'the reason is given');
 
   // Undoing the edits of a turn: the exact bytes from before it, or nothing.
   const bytesOf = (value: string) => new TextEncoder().encode(value);

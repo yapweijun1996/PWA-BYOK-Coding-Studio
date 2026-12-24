@@ -106,6 +106,7 @@ function plan(messages) {
   if (u.includes('change line 60')) return { kind: 'tool', name: 'write_file', args: { path: 'src/long.js', content: long(60) } };
   if (u.includes('change two lines')) return { kind: 'tools', calls: [long(20, 60), long(20, 60, 70)].map((content) => ['write_file', { path: 'src/long.js', content }]) };
   if (u.includes('create big file')) return { kind: 'tool', name: 'write_file', args: { path: 'src/big.txt', content: big } };
+  if (u.includes('rewrite the big file')) return { kind: 'tool', name: 'write_file', args: { path: 'src/big.txt', content: `${big}!` } };
   if (u.includes('read big file window')) return { kind: 'tool', name: 'read_file', args: { path: 'src/big.txt', offset: 70000, max_chars: 20000 } };
   if (u.includes('read big file')) return { kind: 'tool', name: 'read_file', args: { path: 'src/big.txt' } };
   if (u.includes('list the files')) return { kind: 'tool', name: 'read_dir', args: {} };

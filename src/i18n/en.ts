@@ -332,6 +332,7 @@ export const en = {
   'changes.deleted': 'Deleted {path}',
   'changes.moved': 'Moved {from} to {to}',
   'changes.undone': 'Undone',
+  'changes.noDiff': 'No diff was kept here, for example because it was too long. To get the old content back, use a checkpoint from before, or Undo if nothing changed since.',
   'changes.wasEmpty': 'The file was empty, so there is nothing to show.',
   'changes.tooLong': 'Its content was too long to keep here. Use a checkpoint to get it back, or Undo if nothing changed since.',
   'changes.notSaved': 'Its content was not kept here. Use a checkpoint to get it back, or Undo if nothing changed since.',

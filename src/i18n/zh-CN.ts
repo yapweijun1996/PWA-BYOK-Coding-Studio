@@ -332,6 +332,7 @@ export const zhCN: Record<Key, Message> = {
   'changes.deleted': '删除 {path}',
   'changes.moved': '移动 {from} 到 {to}',
   'changes.undone': '已撤销',
+  'changes.noDiff': '这里没有保留这次改动的 diff，例如因为内容太长。想找回原来的内容，请用改动之前的检查点；如果之后没有别的改动，也可以用“撤销”。',
   'changes.wasEmpty': '这个文件是空的，没有内容可以显示。',
   'changes.tooLong': '内容太长，这里没有保留。请用检查点找回；如果之后没有别的改动，也可以用“撤销”。',
   'changes.notSaved': '这里没有保留它的内容。请用检查点找回；如果之后没有别的改动，也可以用“撤销”。',

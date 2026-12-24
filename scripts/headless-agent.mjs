@@ -2255,12 +2255,24 @@ async function runTools() {
   assert.equal((await restoreButton()).hidden, true, 'the later change is safe');
   console.log('PASS the edits of a turn can be undone in one click, but never over a later change');
 
-  // 8. A deleted file opens to the content it had, until it is back.
+  // 8. A change that is too long for the log says so, and the file still opens.
   const turnOf = async (text) => {
     await sendText(tab, text, 'code');
     await reviewed(tab);
     await click(tab, '#approve');
   };
+  await turnOf('Please rewrite the big file.');
+  await finished(tab);
+  const noDiff = ['Edited src/big.txtNo diff was kept here, for example because it was too long. To get the old content back, use a checkpoint from before, or Undo if nothing changed since.'];
+  assert.deepEqual(await changesShown(tab), noDiff);
+  await reloadReady(tab);
+  assert.deepEqual(await changesShown(tab), noDiff, 'a reload says the same');
+  await openListed('src/big.txt');
+  await editorShows('src/big.txt', `${'abcdefghij'.repeat(8000)}!`);
+  assert.equal(await diffShown(), null);
+  console.log('PASS an edited file without a diff says why');
+
+  // 9. A deleted file opens to the content it had, until it is back.
   const content = ['What the agent changed · +0 −1', '-export const answer = 43;'];
   const deletedShown = async () => {
     await openListed('src/a.js');

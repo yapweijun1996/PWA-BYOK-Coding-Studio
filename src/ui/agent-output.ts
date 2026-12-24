@@ -17,7 +17,7 @@ export type OutputItem =
   | { kind: 'step'; text: string; problem?: string; plan?: string; decision?: string }
   /** The files the turn changed, and whether each change is undone now. */
   | { kind: 'changes'; files: ShownFile[] };
-/** `note` says why a deleted file does not open. */
+/** `note` says why there is no diff of an edited or deleted file. */
 type ShownFile = ChangedFile & { undone: boolean; opens: boolean; note?: string };
 
 export function userText(message: AgentMessage): string {
@@ -85,8 +85,10 @@ export function outputItems(messages: readonly AgentMessage[], problemOf: (code?
 export function changesItem(messages: readonly AgentMessage[], hashOf?: (path: string) => string | null): OutputItem[] {
   const files = changedFiles(messages).map((file) => {
     const undone = !!hashOf && isUndone(file, hashOf);
-    const opens = file.kind === 'edited' || (file.kind === 'deleted' ? undone || editDiffs(messages, file).length > 0 : !undone);
-    return { ...file, undone, opens, ...(file.kind === 'deleted' && !opens ? { note: noContentText(messages, file) } : {}) };
+    const gone = file.kind === 'deleted';
+    const noDiff = (gone || file.kind === 'edited') && !undone && !editDiffs(messages, file).length;
+    const opens = file.kind === 'edited' || (gone ? !noDiff : !undone);
+    return { ...file, undone, opens, ...(noDiff ? { note: gone ? noContentText(messages, file) : t('changes.noDiff') } : {}) };
   });
   return files.length ? [{ kind: 'changes', files }] : [];
 }
@@ -102,13 +104,10 @@ const line = (className: string, text: string) => {
 function changeEntry(file: ShownFile): HTMLElement {
   const entry = document.createElement('li');
   const undone = file.undone ? ` · ${t('changes.undone')}` : '';
+  const note = document.createElement('small');
+  note.textContent = file.note ?? '';
   if (!file.opens) {
-    entry.textContent = changeText(file, (path) => path) + undone;
-    if (file.note) {
-      const note = document.createElement('small');
-      note.textContent = file.note;
-      entry.append(note);
-    }
+    entry.append(changeText(file, (path) => path) + undone, ...(file.note ? [note] : []));
     return entry;
   }
   const open = document.createElement('button');
@@ -117,7 +116,7 @@ function changeEntry(file: ShownFile): HTMLElement {
   if (file.line) open.dataset.line = String(file.line);
   // A path has no control characters, so NUL marks where the translated line has the button.
   const [before = '', after = ''] = changeText(file, (path) => path === file.path ? '\0' : path).split('\0');
-  entry.append(before, open, after + undone);
+  entry.append(before, open, after + undone, ...(file.note ? [note] : []));
   return entry;
 }
 
