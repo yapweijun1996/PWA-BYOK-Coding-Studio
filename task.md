@@ -89,6 +89,7 @@ Owner direction 2026-12-19: we can always build our own engine in Rust WASM. [do
 - [ ] Real-key runs of OpenAI, Anthropic and OpenRouter (tool calling, `/models/user` and `/endpoints` response shapes, CORS) are still unverified — blocked in this environment: no provider keys in env or `.env`; fake-key/provider shape tests pass.
 - [x] Export the session log so recordings can come from real runs (History dialog and Export log download verified in headless Chrome)
 - [x] Phase F browser engine replay done, E5 search index done, E8 independent compiler built: lazy first-use caching measured; `crates/studio-compiler` uses Oxc and passes native tests; WASM loads in Node and measures 2.4 MB raw / 863 KB gzip vs esbuild wasm 14 MB raw / 3.8 MB gzip. Preview bundling still uses esbuild; Vue SFC/module bundler integration remains a future integration task.
+- [x] Workspace UI rework (2026-12-24): Local mock removed from the product, first-run key prompt and example requests, session menu, resizable panels, light/dark theme, English and Simplified Chinese, app version with automatic updates when idle. iOS pinch zoom and safe areas remain unverified on a device.
 
 ## Later
 - [x] Local Git, code-execution sandbox decision (`docs/EVALUATIONS.md`)
