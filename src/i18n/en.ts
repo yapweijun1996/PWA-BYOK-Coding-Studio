@@ -193,6 +193,7 @@ export const en = {
   'agent.todoLabel': 'Agent task list',
   'agent.sentLabel': 'Sent request',
   'agent.responseLabel': 'Agent response',
+  'agent.earlierLabel': 'Earlier in this conversation',
   'agent.emptyHeading': 'What should we work on?',
   'agent.emptyHint': 'Pick an example to put it in the box below, or write your own request.',
   'agent.examplesLabel': 'Example requests',

@@ -193,6 +193,7 @@ export const zhCN: Record<Key, Message> = {
   'agent.todoLabel': 'Agent 任务列表',
   'agent.sentLabel': '已发送的请求',
   'agent.responseLabel': 'Agent 回复',
+  'agent.earlierLabel': '此会话之前的内容',
   'agent.emptyHeading': '接下来做什么？',
   'agent.emptyHint': '选一个示例填入下方输入框，或直接写下你的请求。',
   'agent.examplesLabel': '示例请求',

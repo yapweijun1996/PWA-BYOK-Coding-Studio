@@ -539,7 +539,8 @@ footer.studio-status { padding-bottom: calc(.2rem + env(safe-area-inset-bottom))
 .output-empty h3 { color: var(--text); font-size: .95rem; }
 .output-empty ul { display: grid; gap: .35rem; margin: .2rem 0 0; padding: 0; list-style: none; }
 .output-empty button { width: 100%; min-height: 44px; text-align: start; white-space: normal; }
-.session-bar { display: flex; align-items: center; gap: .5rem; margin: 0 0 .5rem; color: var(--muted); font-size: .78rem; }
+/* Stays in reach while the conversation scrolls below it. */
+.session-bar { position: sticky; z-index: 1; top: -.65rem; display: flex; align-items: center; gap: .5rem; margin: -.65rem 0 0; padding: .65rem 0 .5rem; background: var(--panel); color: var(--muted); font-size: .78rem; }
 .session-meta { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 0 .75rem; overflow-wrap: anywhere; }
 .session-menu { position: fixed; inset: auto; margin: 0; padding: .3rem; border: 1px solid var(--border); border-radius: .45rem; background: var(--panel); box-shadow: 0 6px 20px var(--shadow); }
 .session-menu:popover-open { display: grid; gap: .3rem; }
@@ -567,7 +568,7 @@ footer.studio-status { padding-bottom: calc(.2rem + env(safe-area-inset-bottom))
 .session-history li { margin-block: .35rem; }
 .session-history .event-type { color: var(--accent); }
 .session-history .event-detail { color: var(--muted); }
-#sent-prompt {
+.sent-prompt {
   width: fit-content;
   max-width: 100%;
   margin-inline-start: auto;
@@ -577,7 +578,7 @@ footer.studio-status { padding-bottom: calc(.2rem + env(safe-area-inset-bottom))
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-#result {
+.turn-result {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: .5rem;
@@ -621,7 +622,8 @@ footer.studio-status { padding-bottom: calc(.2rem + env(safe-area-inset-bottom))
 .agent-changes button { min-height: 0; padding: 0; border: 0; background: none; color: var(--accent); font-weight: inherit; text-align: start; text-decoration: underline; white-space: normal; overflow-wrap: anywhere; }
 .agent-changes button:hover:not(:disabled) { background: none; }
 .agent-changes small { display: block; color: var(--muted); font-size: .75rem; }
-#result:empty { display: none; }
+.turn-result:empty { display: none; }
+.earlier-turn { margin-bottom: 1.1rem; }
 #answer-actions { margin-top: .6rem; }
 #retry-workspace { margin-top: .6rem; }
 

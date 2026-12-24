@@ -228,6 +228,12 @@ async function chooseSessionAction(tab, selector) {
 }
 /** The changed files listed below the answer. */
 const changesShown = (tab) => evaluate(tab, "[...document.querySelectorAll('#result > .agent-changes:last-child li')].map((li) => li.textContent)");
+/** The requests on screen, oldest first, and whether the latest one is inside the visible part of the panel. */
+const requestsShown = (tab) => evaluate(tab, "[...document.querySelectorAll('.output-panel .sent-prompt')].filter((p) => !p.hidden).map((p) => p.textContent)");
+const latestInView = (tab) => evaluate(tab, `(() => {
+  const [panel, bar, request] = ['.output-panel', '.session-bar', '#sent-prompt'].map((s) => document.querySelector(s).getBoundingClientRect());
+  return panel.height > 0 && request.top >= bar.bottom - 1 && request.top < panel.bottom && bar.top >= panel.top - 1;
+})()`);
 /** Downloads the whole session and returns the text of the file. */
 async function downloadConversation(tab) {
   const folder = await mkdtemp(join(profile, 'conversation-'));
@@ -1938,6 +1944,13 @@ async function runContext() {
   const whole = await downloadConversation(tab);
   assert.deepEqual(whole.match(/^> .*$/gm), ['> Give a long answer.', '> Give a long answer please.', '> Please count messages.'], 'the download has the compacted turns');
   assert.doesNotMatch(whole, /SUMMARY:/);
+  const asked = ['Give a long answer.', 'Give a long answer please.', 'Please count messages.'];
+  assert.deepEqual(await requestsShown(tab), asked, 'the compacted turns stay on screen');
+  await reloadReady(tab);
+  assert.deepEqual(await requestsShown(tab), asked, 'also after a reload');
+  assert.doesNotMatch(await evaluate(tab, "document.querySelector('.output-panel').textContent"), /SUMMARY:/);
+  await switchPanel(tab, 'agent');
+  await waitFor('the latest request in view', () => latestInView(tab));
   console.log('PASS pressure compacts before the request that would overflow and the log and the downloaded conversation keep the full transcript');
 
   // 2. Overflow: the provider refuses once, the host compacts once and retries once.
@@ -2081,7 +2094,7 @@ async function runTools() {
   console.log('PASS the answer and the downloaded conversation list the files each turn changed');
 
   // 5. A listed file opens in the editor: on a phone, from another workspace and while the answer is still being written.
-  const openListed = (path) => evaluate(tab, `[...document.querySelectorAll('.agent-changes button')].find((button) => button.textContent === ${JSON.stringify(path)}).click()`);
+  const openListed = (path) => evaluate(tab, `[...document.querySelectorAll('#result .agent-changes button')].find((button) => button.textContent === ${JSON.stringify(path)}).click()`);
   const editorShows = (path, text) => waitFor(`editor shows ${path}`, () => evaluate(tab, `!document.querySelector('#file-editor').hidden
     && document.querySelector('#file-list [aria-current]')?.dataset.path === ${JSON.stringify(path)} && document.querySelector('#file-preview').value === ${JSON.stringify(text)}`));
   const statusSays = (text) => waitFor(`status "${text}"`, async () => (await state(tab)).status === text);
@@ -2211,6 +2224,10 @@ async function runTools() {
   await reloadReady(tab);
   await openListed('src/long.js');
   await diffBecomes(['What the agent changed in 2 edits, oldest first · +2 −2', '-// line 20', '+// line 20 changed', '-// line 70', '+// line 70 changed']);
+  // A file listed by an earlier turn opens with the diff of that turn.
+  await evaluate(tab, "[...document.querySelectorAll('#earlier-turns .agent-changes button')].filter((button) => button.textContent === 'src/long.js').at(-1).click()");
+  await diffBecomes(['What the agent changed · +1 −1 · These changes cannot be undone here: the file was changed later, or the saved copy is not exact. A checkpoint from before can bring the old content back.', '-// line 60', '+// line 60 changed']);
+  assert.equal(await evaluate(tab, "document.querySelector('#restore-file').hidden"), true, 'a later turn changed the file, so this one cannot be taken back');
   await chooseFile(tab, 'src/note.txt');
   await diffBecomes(null);
   console.log('PASS the diff of a change opens with its file');
@@ -2521,10 +2538,30 @@ async function runSession() {
   await waitFor('focus back on the menu button', async () => (await focused(tab)) === 'session-menu-button');
   assert.equal(await ownId(), own);
   assert.equal((await state(tab)).status, 'Ready');
+  const conversation = await requestsShown(tab);
+  assert.deepEqual(conversation, (await downloadConversation(tab)).match(/^> .*$/gm).map((line) => line.slice(2)).filter((line) => line !== 'You approved the plan'), 'every turn is shown once and in order');
+  assert.equal(conversation.length, turnsBefore + 5);
+  assert.equal(await evaluate(tab, "document.querySelectorAll('#earlier-turns .turn-result').length"), conversation.length - 1);
+  assert.match(await evaluate(tab, "document.querySelector('#earlier-turns .turn-result').textContent"), /TOOL_RESULT_SEEN/);
+  assert.equal(await latestInView(tab), true, 'the panel is at the latest request');
   assert.equal((await readLog(tab)).sessions, sessionsBefore, 'opening one creates none');
   assert.ok(await countMessages() > messagesBefore + 6, 'and the model gets its history');
+  assert.deepEqual(await requestsShown(tab), [...conversation, 'Please count messages.'], 'the turn that was the latest stays above the new one');
+  assert.equal(await latestInView(tab), true);
   await reloadReady(tab);
   assert.equal(await sessionText(tab), `Session · ${turnsBefore + 6} earlier turns`, 'also after a reload');
+  assert.deepEqual(await requestsShown(tab), [...conversation, 'Please count messages.']);
+  // A phone that opens on another panel: the hidden conversation cannot scroll until it is shown.
+  await viewportOf(tab, 390, 700);
+  await send('Page.bringToFront', {}, tab); // a tab in the background is not laid out until it is shown
+  await switchPanel(tab, 'files');
+  await reloadReady(tab);
+  assert.equal(await evaluate(tab, "document.querySelector('.output-panel').clientHeight"), 0, 'the agent panel starts hidden');
+  await switchPanel(tab, 'agent');
+  await waitFor('the latest request in view', () => latestInView(tab));
+  assert.ok(await evaluate(tab, "document.querySelector('.output-panel').scrollTop > 0"), 'the conversation is longer than the panel');
+  await chooseSessionAction(tab, '#open-conversations');
+  await click(tab, '#close-conversations');
   await send('Target.closeTarget', { targetId: (await send('Target.getTargetInfo', {}, tab)).targetInfo.targetId });
   const again = await open();
   assert.equal(await sessionText(again), `Session · ${turnsBefore + 6} earlier turns`, 'a new tab goes on with the last used conversation');

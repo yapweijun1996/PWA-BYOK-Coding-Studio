@@ -28,7 +28,7 @@ import { copyOnClick } from './ui/copy-button';
 import { downloadFile } from './ui/download';
 import { answerText, changesItem, outputItems, renderOutput, userText, type OutputItem } from './ui/agent-output';
 import { changedFiles, earlierContent, editDiffs } from './ui/changed-files';
-import { transcriptMarkdown } from './ui/transcript';
+import { endText, exchanges, transcriptMarkdown, type Exchange } from './ui/transcript';
 import { store, stored } from './tab-storage';
 import type { StoreKind } from './vfs/store';
 import { Workspace } from './vfs/workspace';
@@ -75,6 +75,8 @@ const result = document.querySelector<HTMLElement>('#result')!;
 const answerActions = document.querySelector<HTMLElement>('#answer-actions')!;
 const copyAnswer = document.querySelector<HTMLButtonElement>('#copy-answer')!;
 const downloadAnswer = document.querySelector<HTMLButtonElement>('#download-answer')!;
+const earlierTurns = document.querySelector<HTMLElement>('#earlier-turns')!;
+const sessionBar = document.querySelector<HTMLElement>('.session-bar')!;
 const sentPrompt = document.querySelector<HTMLElement>('#sent-prompt')!;
 const todoList = document.querySelector<HTMLElement>('#todo-list')!;
 const askPanel = document.querySelector<HTMLElement>('#ask-panel')!;
@@ -270,7 +272,9 @@ function main() {
     revision.dataset.state = workspace ? 'ready' : 'error';
     const storage = kind === 'idb' ? t('bar.localIdb') : t('bar.localOpfs');
     revision.textContent = workspace ? t('bar.revision', { storage, revision: workspace.revision }) : t('bar.noWorkspace');
-    if (workspace && workspace === target?.workspace) renderResult(shownOutput.items, shownOutput.toolResults); // a change may be undone now
+    if (workspace && workspace === target?.workspace) {
+      for (const [box, { items, toolResults }] of shownTurns) renderTurn(box, items, toolResults); // a change may be undone now
+    }
   };
   const files = workspaceFiles({
     allowsExport: agentPathAllowed,
@@ -396,18 +400,62 @@ function main() {
       return item;
     }));
   };
-  /** The output on screen. The files in `toolResults` are listed below it, compared with the workspace as it is now. */
-  let shownOutput: { items: OutputItem[]; toolResults: AgentMessage[] } = { items: [], toolResults: [] };
+  /** The turns on screen by their box. The files in `toolResults` are listed below each, compared with the workspace as it is now. */
+  const shownTurns = new Map<HTMLElement, { items: OutputItem[]; toolResults: AgentMessage[] }>();
   const hashOf = (path: string) => target ? fileHash(target.workspace, path) : null;
+  const renderTurn = (box: HTMLElement, items: OutputItem[], toolResults: AgentMessage[]) => {
+    shownTurns.set(box, { items, toolResults });
+    renderOutput(box, [...items, ...changesItem(toolResults, target && hashOf)], redact);
+  };
+  /** The latest turn; the ones before it are in `earlierTurns`. */
   const renderResult = (items: OutputItem[], toolResults: AgentMessage[] = []) => {
-    shownOutput = { items, toolResults };
-    renderOutput(result, [...items, ...changesItem(toolResults, target && hashOf)], redact);
+    renderTurn(result, items, toolResults);
     answerActions.hidden = !answerText(result);
   };
-  result.addEventListener('click', (event) => {
-    const path = event.target instanceof Element && event.target.closest<HTMLElement>('.agent-changes [data-path]')?.dataset.path;
-    if (!path) return;
-    const { toolResults } = shownOutput;
+  const loggedTurn = ({ messages, end }: Exchange): [OutputItem[], AgentMessage[]] => {
+    const ending = endText(end);
+    return [[...outputItems(messages, problemOf), ...(ending ? [notice(ending)] : [])], messages.filter(({ role }) => role === 'toolResult')];
+  };
+  /** Adds the turns that are not there yet: a log only grows, so the ones on screen stay as they are. */
+  const renderEarlier = (turns: Exchange[]) => {
+    for (const turn of turns.slice(earlierTurns.childElementCount)) {
+      const request = document.createElement('p');
+      request.className = 'sent-prompt';
+      request.textContent = redact(turn.request);
+      const box = document.createElement('div');
+      box.className = 'turn-result';
+      renderTurn(box, ...loggedTurn(turn));
+      const entry = document.createElement('div');
+      entry.className = 'earlier-turn';
+      entry.append(request, box);
+      earlierTurns.append(entry);
+    }
+  };
+  const clearOutput = () => {
+    earlierTurns.replaceChildren();
+    shownTurns.clear();
+    sentPrompt.textContent = '';
+    sentPrompt.hidden = true;
+    renderResult([]);
+    outputEmpty.hidden = false;
+  };
+  let latestWanted = false;
+  /** Scrolls to the latest request; the earlier turns are above it. A hidden pane scrolls once it is shown. */
+  const showLatest = () => {
+    latestWanted = output.clientHeight === 0;
+    if (latestWanted) return;
+    output.scrollTop = 0;
+    if (earlierTurns.childElementCount) {
+      output.scrollTop = earlierTurns.getBoundingClientRect().bottom - sessionBar.getBoundingClientRect().bottom;
+    }
+  };
+  new ResizeObserver(() => { if (latestWanted) showLatest(); }).observe(output);
+  output.addEventListener('click', (event) => {
+    const button = event.target instanceof Element && event.target.closest<HTMLElement>('.agent-changes [data-path]');
+    const path = button && button.dataset.path;
+    const turn = button && shownTurns.get(button.closest<HTMLElement>('.turn-result')!);
+    if (!path || !turn) return;
+    const { toolResults } = turn;
     const file = changedFiles(toolResults).find((changed) => changed.path === path);
     void (async () => {
       const problem = await files.openFile(path, file && {
@@ -425,10 +473,7 @@ function main() {
   };
   downloadAnswer.onclick = () => downloadMarkdown('answer', `${answerText(result)}\n`);
   const renderSession = () => {
-    sentPrompt.textContent = '';
-    sentPrompt.hidden = true;
-    renderResult([]);
-    outputEmpty.hidden = false;
+    clearOutput();
     if (!session) {
       sessionInfo.textContent = sessionError || t('status.sessionUnavailable');
       return;
@@ -437,19 +482,18 @@ function main() {
       sessionInfo.textContent = t('session.refused', { code: session.error.code });
       return;
     }
-    const { messages, turns } = session.derived;
+    const { turns } = session.derived;
     sessionInfo.textContent = turns.length === 0 ? t('session.new') : t('session.earlier', { count: turns.length });
-    const lastUser = messages.map((message) => message.role).lastIndexOf('user');
-    if (lastUser < 0) return;
-    const items = outputItems(messages.slice(lastUser) as AgentMessage[], problemOf);
-    if (turns.at(-1)?.reason === 'interrupted') items.push(notice(t('agent.interrupted')));
-    const { events } = session;
-    const toolResults = events.slice(events.map((event) => event.type).lastIndexOf('user/message'))
-      .flatMap((event) => event.type === 'tool/result' ? [event.data.message as unknown as AgentMessage] : []);
-    sentPrompt.textContent = userText(messages[lastUser] as AgentMessage);
+    // From the log and not from the model's history, because compaction replaces the older turns there.
+    const logged = exchanges(session.events);
+    const latest = logged.pop();
+    if (!latest) return;
+    renderEarlier(logged);
+    sentPrompt.textContent = redact(latest.request);
     sentPrompt.hidden = false;
     outputEmpty.hidden = true;
-    renderResult(items, toolResults);
+    renderResult(...loggedTurn(latest));
+    showLatest();
   };
   const loadSession = async (fresh: boolean, render = true): Promise<boolean> => {
     session = undefined;
@@ -691,10 +735,7 @@ function main() {
     renderExamples();
     updateConnection();
     retryWorkspace.hidden = true;
-    outputEmpty.hidden = false;
-    sentPrompt.textContent = '';
-    sentPrompt.hidden = true;
-    renderResult([]);
+    clearOutput();
     setStatus(t('status.opening'));
     void files.setActiveWorkspace(undefined);
     try {
@@ -854,8 +895,9 @@ function main() {
     sentPrompt.textContent = request;
     sentPrompt.hidden = false;
     outputEmpty.hidden = true;
+    renderEarlier(exchanges(session.events)); // with the turn that was the latest until now
     renderResult([]);
-    output.scrollTop = 0;
+    showLatest();
     setStatus(t('status.running'));
     const worker = new WasmTools();
     const opened = session;

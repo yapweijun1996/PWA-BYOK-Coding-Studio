@@ -6,12 +6,12 @@ import { outputItems, userText, type OutputItem } from './agent-output';
 import { changedFiles, changeText } from './changed-files';
 import { closeFence } from './markdown';
 
-type Exchange = { request: string; messages: AgentMessage[]; end?: TurnEndReason };
+export type Exchange = { request: string; messages: AgentMessage[]; end?: TurnEndReason };
 
 const quote = (text: string) => text.trim().split('\n').map((line) => `> ${line}`.trimEnd()).join('\n');
 
 /** Reads the log and not the model's history, because compaction replaces the older messages there. */
-function exchanges(events: readonly LogEvent[]): Exchange[] {
+export function exchanges(events: readonly LogEvent[]): Exchange[] {
   const all: Exchange[] = [];
   for (const event of events) {
     const current = all.at(-1);
@@ -23,6 +23,14 @@ function exchanges(events: readonly LogEvent[]): Exchange[] {
     else if (event.type === 'turn/end' && current) current.end = event.data.reason;
   }
   return all;
+}
+
+/** How a turn ended, when that was not with an answer. */
+export function endText(end?: TurnEndReason): string | undefined {
+  if (end === 'aborted') return t('status.stopped');
+  if (end === 'interrupted') return t('agent.interrupted');
+  if (end === 'error') return t('status.agentFailed');
+  return undefined;
 }
 
 function itemMarkdown(item: OutputItem): string[] {
@@ -41,9 +49,8 @@ export function transcriptMarkdown(events: readonly LogEvent[]): string {
   const started = new Date(events[0]?.time ?? 0).toLocaleString(intlLocale, { dateStyle: 'medium', timeStyle: 'short' });
   const parts = exchanges(events).map(({ request, messages, end }) => {
     const answer = outputItems(messages, () => '').flatMap(itemMarkdown);
-    if (end === 'aborted') answer.push(`*${t('status.stopped')}*`);
-    else if (end === 'interrupted') answer.push(`*${t('agent.interrupted')}*`);
-    else if (end === 'error') answer.push(`*${t('status.agentFailed')}*`);
+    const ending = endText(end);
+    if (ending) answer.push(`*${ending}*`);
     const files = changedFiles(messages);
     if (files.length) answer.push(`**${t('changes.heading')}**`, files.map((file) => `- ${changeText(file, code)}`).join('\n'));
     return [`**${t('transcript.user')}**`, quote(request), `**${t('transcript.agent')}**`, ...answer].join('\n\n');
