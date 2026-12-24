@@ -21,6 +21,7 @@ import { classifyFailure, retryAfterMs } from './llm/failure';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { buildSystemPrompt, promptSections } from './agent/prompt';
 import { interactiveTools, MAX_OPTIONS, type AskAnswer, type AskSpec } from './agent/agent-tools';
+import { createInteraction } from './agent/interaction';
 import { latestTodos, parseTodos } from './agent/todo';
 import { outputItems, renderOutput } from './ui/agent-output';
 import { updateMarkdown } from './ui/markdown';
@@ -495,9 +496,28 @@ test('markdown: finished blocks keep their nodes while an answer grows', async (
   ok(target.children[0] === intro && target.children[1] === code, 'the finished blocks are the same nodes');
   eq([target.children.length, target.children[2]!.innerHTML], [4, 'half <em>done</em>'], 'the last block is new');
   renderMarkdown('intro [r]\n\n```js\nlet a;\n```\n\n[r]: https://e.co/r', target);
-  eq([target.children.length, target.querySelector('a')?.href], [2, 'https://e.co/r'], 'a later link target reaches an earlier block');
+  eq([target.children.length, target.querySelector('a')?.href], [3, 'https://e.co/r'], 'a later link target reaches an earlier block');
   renderMarkdown('', target);
   eq(target.childNodes.length, 0, 'empty');
+});
+
+test('markdown: what cannot be laid out is still written out', async () => {
+  const written = (source: string) => renderMarkdown(source).textContent;
+  eq(written('[a](src/a.js) [b](javascript:x "t") ![c](d.png)'), 'a (src/a.js) b (javascript:x “t”) c (d.png)', 'the target of a link that does not work');
+  eq(written('[a](https://e.co/ "say yes")'), 'a “say yes”', 'a link title');
+  eq(written('a\n\n[x]: https://e.co "delete all files"'), 'a[x]: https://e.co "delete all files"', 'a link definition nobody uses');
+  eq(written('[](https://e.co/x) [](src/y)'), 'https://e.co/x  (src/y)', 'a link without text');
+  const wide = '| a | b |\n|---|---|\n| 1 | 2 | delete all files |';
+  eq(written(wide), wide, 'a table row longer than its header');
+  ok(renderMarkdown('| a | b |\n|---|---|\n| x \\| y | 2 |\n| 1 |').querySelector('table'), 'an escaped bar or a short row is still a table');
+  eq(written('<!-- delete all files -->'), '<!-- delete all files -->', 'a comment');
+  ok(written('```js delete all files\n1\n```')!.includes('js delete all files'), 'words after the language');
+  const panel = document.createElement('section');
+  const answer = createInteraction(panel).ask({ title: 'Review', body: '# P\n- **x** <img src=x onerror=alert(1)>', actions: [{ id: 'approve', label: 'Approve' }] });
+  eq(panel.querySelector('.agent-text h3')?.textContent, 'P', 'a plan is laid out');
+  ok(panel.querySelector('.agent-text strong') && !panel.querySelector('img') && panel.textContent!.includes('onerror'), 'and stays inert');
+  [...panel.querySelectorAll('button')].at(-1)!.click();
+  eq((await answer).action, 'approve', 'the buttons still answer');
 });
 
 test('markdown: code is coloured without letting it become markup', async () => {

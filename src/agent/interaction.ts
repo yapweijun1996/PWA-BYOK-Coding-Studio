@@ -1,4 +1,5 @@
 // The panel that blocks a run while the user answers a question or reviews a plan.
+import { updateMarkdown } from '../ui/markdown';
 import type { AskAnswer, AskSpec, Interaction } from './agent-tools';
 
 export function createInteraction(panel: HTMLElement, onOpen: () => void = () => undefined): Interaction {
@@ -10,8 +11,8 @@ export function createInteraction(panel: HTMLElement, onOpen: () => void = () =>
       title.tabIndex = -1;
       const parts: HTMLElement[] = [title];
       if (spec.body) {
-        const body = document.createElement('pre');
-        body.textContent = spec.body;
+        const body = document.createElement('div');
+        updateMarkdown(body, spec.body);
         parts.push(body);
       }
       let input: HTMLTextAreaElement | undefined;
@@ -37,7 +38,11 @@ export function createInteraction(panel: HTMLElement, onOpen: () => void = () =>
         const row = document.createElement('div');
         row.className = 'actions';
         for (const option of spec.options ?? []) row.append(button(option, () => ({ action: 'option', option, text: value() }), true));
-        for (const action of spec.actions) row.append(button(action.label, () => ({ action: action.id, text: value() })));
+        for (const action of spec.actions) {
+          const b = button(action.label, () => ({ action: action.id, text: value() }));
+          if (action.needsText) b.onclick = () => value().trim() ? finish({ action: action.id, text: value() }) : input?.focus();
+          row.append(b);
+        }
         parts.push(row);
         const onAbort = () => { clear(); reject(signal?.reason); };
         const clear = () => {
@@ -48,6 +53,7 @@ export function createInteraction(panel: HTMLElement, onOpen: () => void = () =>
         signal?.addEventListener('abort', onAbort, { once: true });
         panel.replaceChildren(...parts);
         panel.hidden = false;
+        panel.scrollTop = 0; // the last question may have been scrolled
         onOpen();
         title.focus({ preventScroll: true });
       });

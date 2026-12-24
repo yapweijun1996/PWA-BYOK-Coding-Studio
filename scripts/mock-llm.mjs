@@ -88,6 +88,7 @@ function plan(messages) {
   if (u.includes('make a todo list')) return { kind: 'tool', name: 'todo_write', args: { items: [{ content: 'Read src/a.js', status: 'completed' }, { content: 'Write the note', status: 'in_progress' }, { content: 'Run the checks', status: 'pending' }] } };
   if (u.includes('ask me a question')) return { kind: 'tool', name: 'ask_user_question', args: { question: 'Which file should I change?', options: ['src/a.js', 'src/note.txt'] } };
   if (u.includes('submit plan then write')) return { kind: 'tools', calls: [['exit_plan_mode', { plan: '# Plan\n1. Edit src/a.js' }], ['write_file', { path: 'src/sneaky.txt', content: 'should never exist\n' }]] };
+  if (u.includes('submit a detailed plan')) return { kind: 'tool', name: 'exit_plan_mode', args: { plan: FORMATTED } };
   if (u.includes('submit the plan')) return { kind: 'tool', name: 'exit_plan_mode', args: { plan: '# Plan\n1. Edit src/a.js\n2. Verify' } };
   if (u.includes('parallel reads')) return { kind: 'tools', calls: [['read_file', { path: 'src/a.js' }], ['read_dir', {}], ['search_text', { pattern: 'answer', literal: true }]] };
   if (u.includes('reads around a write')) return { kind: 'tools', calls: [['read_file', { path: 'src/a.js' }], ['write_file', { path: 'src/order.txt', content: 'ordered\n' }], ['read_file', { path: 'src/order.txt' }]] };

@@ -9,11 +9,13 @@ import { parseTodos, type TodoItem } from './todo';
 
 export interface AskSpec {
   title: string;
+  /** Markdown from the model. */
   body?: string;
   options?: string[];
   /** Label of a free text field; absent means no text field. */
   textLabel?: string;
-  actions: { id: string; label: string }[];
+  /** `needsText`: with an empty text field the button leads there instead of answering. */
+  actions: { id: string; label: string; needsText?: boolean }[];
 }
 export interface AskAnswer {
   /** The id of the action chosen, or `option` when an option button was used. */
@@ -69,7 +71,7 @@ export function interactiveTools({ mode, interaction, onTodos, onPlanDecision }:
         if (typeof plan !== 'string' || !plan.trim()) return failure('INVALID_ARGS', 'plan must be non-empty text');
         const answer = await interaction.ask({
           title: t('ask.planTitle'), body: plan, textLabel: t('ask.feedbackLabel'),
-          actions: [{ id: 'approve', label: t('ask.approve') }, { id: 'revise', label: t('ask.revise') }, { id: 'dismiss', label: t('ask.dismiss') }],
+          actions: [{ id: 'approve', label: t('ask.approve') }, { id: 'revise', label: t('ask.revise'), needsText: true }, { id: 'dismiss', label: t('ask.dismiss') }],
         }, signal);
         if (answer.action === 'approve') {
           onPlanDecision('approved');

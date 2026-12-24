@@ -1,6 +1,7 @@
 // Markdown from the model, turned into DOM nodes. The text is untrusted: it can repeat anything a file or a web page said, and
 // this page holds API keys. So `marked` only splits the text into tokens, every node is created here from an allowed set, and no
 // HTML string is ever parsed: HTML in an answer is shown as text, images are never loaded, and links leave through http(s) or mailto.
+// A plan is approved from this layout, so nothing the model wrote may disappear: what has no place in it is shown as text.
 // The one exception is the colouring of code: highlight.js writes its own markup around source text that it escapes.
 import { Lexer, type MarkedToken, type Token, type Tokens } from 'marked';
 import { t } from '../i18n';
@@ -19,26 +20,28 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, children: Child[], cl
 const decode = (text: string) => text.replace(/&(?:#\d{1,7}|#x[\da-f]{1,6}|[a-z][a-z\d]{1,31});/gi,
   (reference) => new DOMParser().parseFromString(reference, 'text/html').documentElement.textContent || reference);
 
-function link(href: string, children: Child[]): Child[] {
-  let url: URL;
+function link({ href, text, title }: Tokens.Link | Tokens.Image, children: Child[]): Child[] {
+  let url: URL | undefined;
   try {
     url = new URL(href); // no base: a relative link would leave the app for a page that does not exist
   } catch {
-    return children;
+    // Written out below.
   }
-  if (!['http:', 'https:', 'mailto:'].includes(url.protocol)) return children;
+  const note = title ? ` “${title}”` : '';
+  if (!url || !['http:', 'https:', 'mailto:'].includes(url.protocol)) return [...children, text === href ? note : ` (${href}${note})`];
   const anchor = el('a', children);
+  if (!anchor.textContent?.trim()) anchor.append(url.href);
   anchor.href = url.href;
   anchor.title = url.href; // the text of a link can claim another address
   anchor.target = '_blank';
   anchor.rel = 'noopener noreferrer';
-  return [anchor];
+  return [anchor, note];
 }
 
 function codeBlock(token: Tokens.Code): Child {
-  const name = token.lang?.trim().split(/\s/)[0] ?? '';
+  const label = token.lang?.trim() ?? '';
   const code = el('code', [token.text]);
-  void highlightBlock(code, name);
+  void highlightBlock(code, label.split(/\s/)[0]!);
   const copy = el('button', [t('code.copy')], 'compact');
   copy.type = 'button';
   let reset: ReturnType<typeof setTimeout> | undefined;
@@ -55,10 +58,13 @@ function codeBlock(token: Tokens.Code): Child {
     clearTimeout(reset);
     reset = setTimeout(() => { copy.textContent = t('code.copy'); }, 2000);
   };
-  return el('div', [el('div', [el('span', [name]), copy], 'agent-code-bar'), el('pre', [code])], 'agent-code');
+  return el('div', [el('div', [el('span', [label]), copy], 'agent-code-bar'), el('pre', [code])], 'agent-code');
 }
 
 function table(token: Tokens.Table): Child {
+  // Markdown drops the cells of a row that is longer than the header, so such a table is shown as it came.
+  const cellCount = (line: string) => line.replace(/\\./g, '').trim().replace(/^\||\|$/g, '').split('|').length;
+  if (token.raw.split('\n').some((line) => cellCount(line) > token.header.length)) return el('p', [token.raw.trim()], 'agent-plain');
   const row = (cells: Tokens.TableCell[], tag: 'th' | 'td') => el('tr', cells.map((cell) => {
     const element = el(tag, nodes(cell.tokens));
     if (cell.align) element.style.textAlign = cell.align;
@@ -81,8 +87,8 @@ function list(token: Tokens.List): Child {
 function node(generic: Token): Child[] {
   const token = generic as MarkedToken;
   switch (token.type) {
-    case 'space':
-    case 'def': return [];
+    case 'space': return [];
+    case 'def': return [el('p', [token.raw.trim()], 'agent-plain')];
     case 'paragraph': return [el('p', nodes(token.tokens))];
     // The pane already has its own headings, so an answer starts below them.
     case 'heading': return [el(`h${Math.min(6, token.depth + 2)}` as 'h3', nodes(token.tokens))];
@@ -98,8 +104,8 @@ function node(generic: Token): Child[] {
     case 'codespan': return [el('code', [token.text])];
     case 'br': return [el('br', [])];
     case 'escape': return [token.text];
-    case 'link': return link(token.href, nodes(token.tokens));
-    case 'image': return link(token.href, [token.text || token.href]);
+    case 'link': return link(token, nodes(token.tokens));
+    case 'image': return link(token, [token.text || token.href]);
     case 'text': return token.tokens ? nodes(token.tokens) : [decode(token.text)];
     case 'html':
       if (/^<br\s*\/?>$/i.test(token.raw.trim())) return [el('br', [])]; // the usual line break inside a table cell

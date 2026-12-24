@@ -1717,7 +1717,7 @@ async function runFeatures() {
   // 3. Plan review: revision, dismissal and approval. Approval selects Code mode for the user; it never grants a write.
   await sendText(tab, 'Please submit the plan.', 'plan');
   await panelOpen();
-  assert.match(await panelText(), /# Plan/);
+  assert.deepEqual(await evaluate(tab, "[...document.querySelectorAll('#ask-panel .agent-text :is(h3, li)')].map((e) => e.tagName + ' ' + e.textContent)"), ['H3 Plan', 'LI Edit src/a.js', 'LI Verify']);
   await typeAnswer('add tests');
   await press('Ask for changes');
   await finished(tab);
@@ -1738,6 +1738,38 @@ async function runFeatures() {
   assert.equal(await evaluate(tab, "document.querySelector('#agent-prompt').value"), 'Implement the approved plan.');
   assert.match(approved.status, /Plan approved/);
   console.log('PASS plan review supports revision, dismissal and approval that selects Code mode');
+
+  // A long plan is laid out like an answer, scrolls inside the panel and leaves every button in reach.
+  for (const [width, height] of [[1280, 720], [375, 667]]) {
+    await viewportOf(tab, width, height);
+    await sendText(tab, 'Please submit a detailed plan.', 'plan');
+    await panelOpen();
+    await switchPanel(tab, 'agent');
+    const plan = await evaluate(tab, `(() => {
+      const panel = document.querySelector('#ask-panel'); const body = panel.querySelector('.agent-text');
+      const box = (element) => element.getBoundingClientRect();
+      const buttons = [...panel.querySelectorAll('.actions button')];
+      return {
+        layout: ['h4', 'table td', '.agent-code button', 'li.task'].map((s) => body.querySelectorAll(s).length),
+        unsafe: body.querySelectorAll('img, script, iframe, [onerror]').length, pwned: window.__pwned ?? null,
+        written: ['(src/a.js)', '(javascript:window.__pwned=1)', '<script>window.__pwned = 1</script>'].every((text) => body.textContent.includes(text)),
+        scrolls: panel.scrollTop === 0 && panel.scrollHeight > panel.clientHeight, wide: body.scrollWidth - body.clientWidth,
+        buttons: buttons.every((b) => box(b).top >= box(panel).top && box(b).bottom <= box(panel).bottom + 1), readable: box(buttons[0]).top - box(body).top >= 80,
+        stop: box(document.querySelector('#stop')).bottom <= innerHeight, page: document.documentElement.scrollWidth - innerWidth,
+      };
+    })()`);
+    assert.deepEqual(plan, { layout: [1, 6, 1, 2], unsafe: 0, pwned: null, written: true, scrolls: true, wide: 0, buttons: true, readable: true, stop: true, page: 0 }, `plan at ${width}x${height}`);
+    await press('Ask for changes');
+    assert.equal(await panelClosed(), false, 'asking for changes without saying which keeps the plan open');
+    assert.equal(await evaluate(tab, `(() => {
+      const box = document.querySelector('#ask-panel textarea').getBoundingClientRect();
+      return document.activeElement.matches('#ask-panel textarea') && box.top >= document.querySelector('#ask-panel').getBoundingClientRect().top && box.bottom <= document.querySelector('#ask-panel .actions').getBoundingClientRect().top + 1;
+    })()`), true, `the feedback field is focused and in view at ${width}x${height}`);
+    await press('Dismiss');
+    await finished(tab);
+  }
+  await viewportOf(tab, 1280, 720);
+  console.log('PASS a long plan is laid out from Markdown, hides nothing, stays inert and keeps its buttons in reach');
 
   // 4. Plan mode still rejects a write the model asks for right after an approved plan.
   const before = await state(tab);
