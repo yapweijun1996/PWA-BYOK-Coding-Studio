@@ -1264,7 +1264,7 @@ async function runProviders() {
   await sendText(tab, 'List the files.', 'ask');
   await finished(tab);
   assert.equal(JSON.parse((await evaluate(tab, 'window.__calls'))[0].body).model, 'deepseek/deepseek-v4.1-flash-1214');
-  assert.match(await evaluate(tab, "document.querySelector('#context-info').textContent"), /1050k|1\.05M|1000k/, 'the context indicator uses the listed window');
+  assert.match(await evaluate(tab, "document.querySelector('#context-info').textContent"), /\/ (1\.05|1)M/, 'the context indicator uses the listed window');
   console.log('PASS a model missing from the catalog is selectable after Load models and reaches the request');
 
   // OpenRouter: pick the model first, then restrict it to some of the companies that serve it.

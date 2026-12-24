@@ -2,7 +2,7 @@ import { Agent, type AgentMessage } from '@earendil-works/pi-agent-core';
 import { Combobox } from './ui/combobox';
 import { KeyStore } from './llm/key-store';
 import { CUSTOM_LIMITS, isKnownModel, isValidModelId, loadEndpoints, loadModels, modelChoices, restoreExtraModels, routingPayload, PROVIDERS, providerSpec } from './llm/providers';
-import './register-service-worker';
+import { initPwa } from './pwa/updates';
 import { SessionDb, type SessionInfo } from './session/db';
 import { makeRecorder, newSession, openSession, type OpenedSession } from './session/open';
 import { PiEventLogger } from './session/pi-events';
@@ -166,6 +166,7 @@ function userText(message: AgentMessage): string {
 }
 
 function formatTokens(n: number): string {
+  if (n >= 1_000_000) return `${Number((n / 1_000_000).toFixed(2))}M`;
   return n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n);
 }
 
@@ -182,6 +183,8 @@ function main() {
   let session: OpenedSession | undefined;
   let sessionError = '';
   const releases = new Map<string, () => void>();
+  // Updating reloads the page, so it waits while that would lose work. The update module checks the page itself for the rest.
+  initPwa(() => fileEditing ? 'draft' : providerBusy ? 'working' : null);
   // A tab owns the session it runs: the Web Lock is held until the tab closes or moves to another session.
   const claimSession = (id: string) => new Promise<boolean>((resolve) => {
     if (releases.has(id)) return resolve(true);
@@ -675,8 +678,9 @@ function main() {
   KeyStore.open()
     .then((store) => credentials.load(store))
     .finally(() => {
-      // Start on a provider the user already has a key for.
-      provider.value = (PROVIDERS.find((spec) => saved.get(spec.id)?.key.trim()) ?? PROVIDERS[0]!).id;
+      // Start on a provider the user already has a key for, unless the selected one (restored after an update) has one.
+      const hasKey = (id: string) => Boolean(saved.get(id)?.key.trim());
+      if (!hasKey(provider.value)) provider.value = PROVIDERS.find((spec) => hasKey(spec.id))?.id ?? provider.value;
       void selectWorkspace();
     });
 
