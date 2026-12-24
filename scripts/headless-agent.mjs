@@ -206,11 +206,6 @@ const propose = async (tab, task) => {
     document.querySelector('#run').click();
   }`);
 };
-const pressKey = async (tab, key, code, windowsVirtualKeyCode) => {
-  const event = { key, code, windowsVirtualKeyCode, ...(key === 'Enter' ? { text: '\r' } : {}) };
-  await send('Input.dispatchKeyEvent', { type: 'keyDown', ...event }, tab);
-  await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event }, tab);
-};
 const shown = (tab, selector) => evaluate(tab, `document.querySelector(${JSON.stringify(selector)}).getClientRects().length > 0`);
 const height = (tab, selector) => evaluate(tab, `Math.round(document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect().height)`);
 const focused = (tab) => evaluate(tab, 'document.activeElement.id');
@@ -544,7 +539,7 @@ async function pressSaveShortcut(tab, modifier) {
   await send('Input.dispatchKeyEvent', { type: 'keyUp', ...key }, tab);
 }
 
-async function pressKey(tab, key, code, windowsVirtualKeyCode, modifiers = 0, text) {
+async function pressKey(tab, key, code, windowsVirtualKeyCode, modifiers = 0, text = key === 'Enter' ? '\r' : undefined) {
   const event = { key, code, windowsVirtualKeyCode, modifiers };
   // Implicit form submission needs a keyDown that carries text.
   await send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...event, ...(text ? { text } : {}) }, tab);
@@ -586,7 +581,7 @@ async function runManualEditing() {
   await click(first, '#open-line-form');
   assert.deepEqual(await lineForm(), opened);
   await send('Input.insertText', { text: '35' }, first);
-  await pressKey(first, 'Enter', 'Enter', 13, 0, '\r');
+  await pressKey(first, 'Enter', 'Enter', 13);
   assert.deepEqual(await lineForm(), closed, 'Enter jumps and hides the form');
   assert.equal(await evaluate(first, `(() => {
     const editor = document.querySelector('#file-preview');
@@ -2075,7 +2070,8 @@ console.log(_);`).toString('base64'),
     await chooseEntry('app/counter.html');
     await previewRevision(tab, 3);
     assert.equal(await evaluate(tab, "document.querySelector('#preview-scripts').checked"), false, 'scripts are off by default');
-    assert.equal(await inspectPreview(tab, "document.querySelector('#count').textContent"), '0');
+    // The revision text already matches the page shown before, so wait for the counter page itself.
+    await waitFor('counter page rendered', () => inspectPreview(tab, "document.querySelector('#count')?.textContent === '0'"));
     assert.equal(await inspectPreview(tab, "document.querySelector('#inc').click(), document.querySelector('#count').textContent"), '0', 'inert page ignores clicks');
     await evaluate(tab, "{ const box = document.querySelector('#preview-scripts'); box.checked = true; box.dispatchEvent(new Event('change')); }");
     await waitFor('script gate decided', () => evaluate(tab,
