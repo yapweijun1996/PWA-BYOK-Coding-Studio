@@ -1,6 +1,7 @@
 // What a run looks like to the user: the answers, the questions the user was asked, and one short line per tool step.
 // A tool result is data for the model and is never shown here; Session history keeps it in full.
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
+import type { ToolResultMessage } from '@earendil-works/pi-ai';
 import type { PlanDecision } from '../agent/agent-tools';
 import { t } from '../i18n';
 import { updateMarkdown } from './markdown';
@@ -49,6 +50,11 @@ function parse(text: string): Record<string, unknown> {
   }
 }
 
+/** What a tool answered, or an empty object when that is not JSON. */
+export function resultData(message: ToolResultMessage): Record<string, unknown> {
+  return parse(message.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join(''));
+}
+
 function planOf(details: unknown, args: Record<string, unknown>): { plan?: string; decision?: string } {
   if (typeof args.plan !== 'string' || !args.plan.trim()) return {};
   const { decision, feedback } = (details ?? {}) as { decision?: PlanDecision; feedback?: string };
@@ -71,7 +77,7 @@ export function outputItems(messages: readonly AgentMessage[], problemOf: (code?
       }
     } else if (message.role === 'toolResult') {
       const args = calls.get(message.toolCallId) ?? {};
-      const output = parse(message.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join(''));
+      const output = resultData(message);
       const plan = message.toolName === 'exit_plan_mode' ? planOf(message.details, args) : {};
       if (message.isError) {
         items.push({ kind: 'step', text: stepText(message.toolName, args), ...plan, problem: problemOf(typeof output.code === 'string' ? output.code : undefined) });

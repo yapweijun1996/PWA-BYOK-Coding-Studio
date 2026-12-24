@@ -44,7 +44,7 @@ export const LIMITS = {
   searchTotalBytes: 20_000_000,
 };
 
-const MUTATING = new Set(['write_file', 'delete_file', 'move_file', 'propose_patch']);
+export const MUTATING: ReadonlySet<string> = new Set(['write_file', 'delete_file', 'move_file', 'propose_patch']);
 
 export const PATCH_LIMITS = { operations: 16, fileBytes: 256_000, totalBytes: 1_024_000 };
 const encoder = new TextEncoder();

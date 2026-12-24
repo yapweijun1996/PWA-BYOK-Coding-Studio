@@ -2037,6 +2037,24 @@ async function runTools() {
   assert.equal(windowed.nextOffset, undefined);
   assert.equal(windowed.content, 'abcdefghij'.repeat(1000));
   console.log('PASS a big file returns head, tail and an offset, and a window reads the rest');
+
+  // 4. The downloaded conversation lists the files each turn really changed; a rejected write is not one of them.
+  await sendText(tab, 'Edit src/a.js please.', 'code');
+  await reviewed(tab);
+  await click(tab, '#reject');
+  await finished(tab);
+  await sendText(tab, 'Change the answer and update the note.', 'code');
+  await reviewed(tab);
+  await click(tab, '#approve');
+  await finished(tab);
+  await sendText(tab, 'Move src/a.js please.', 'code');
+  await reviewed(tab);
+  await click(tab, '#approve');
+  await finished(tab);
+  const changedFiles = (await downloadConversation(tab)).split('\n\n---\n\n**You**\n\n').slice(1).map((turn) => turn.split('**Changed files**\n\n')[1]?.trim());
+  assert.deepEqual(changedFiles, [undefined, '- Created `src/order.txt`', '- Created `src/big.txt`', undefined, undefined, undefined,
+    '- Edited `src/a.js`\n- Created `src/note.txt`', '- Moved `src/a.js` to `src/answer.js`']);
+  console.log('PASS the downloaded conversation lists the files each turn changed');
 }
 
 async function runSession() {
