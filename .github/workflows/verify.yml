@@ -20,3 +20,25 @@ jobs:
       - run: rustup target add wasm32-unknown-unknown
       - run: npm ci
       - run: npm run verify
+      # test steps may leave test pages in dist, so rebuild the product bundle before publishing.
+      - if: github.event_name == 'push'
+        run: npm run build
+      - if: github.event_name == 'push'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+  deploy:
+    if: github.event_name == 'push'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - id: pages
+        uses: actions/deploy-pages@v4

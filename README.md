@@ -2,6 +2,10 @@
 
 A browser-based coding workspace with local files, reviewable agent changes, session history and sandboxed HTML, TypeScript, React and Vue previews. The Rust engine runs through WebAssembly in a worker. A local scripted model is available for development; real providers require your own key.
 
+## Live test build
+
+Every push to `main` that passes verification is published to <https://yapweijun1996.github.io/PWA-BYOK-Coding-Studio/>. The local scripted model is not available there unless you run it on your own machine.
+
 ## Start from a clean checkout
 
 Use Node.js 24 with npm, stable Rust via rustup, and a browser with Web Locks and durable site storage. Use a secure origin (HTTPS or loopback). Install development dependencies; `wasm-pack` comes from the npm lockfile, not a global installation. The first build needs network access for toolchain downloads.
