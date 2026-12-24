@@ -254,7 +254,8 @@ footer.studio-status { padding-bottom: calc(.2rem + env(safe-area-inset-bottom))
 .pane-heading h2 { font-size: .95rem; font-weight: 650; }
 .pane-heading p { color: var(--muted); text-align: end; font-size: .75rem; overflow-wrap: anywhere; }
 .pane-heading p[data-state="ready"] { color: var(--success); }
-.composer-status { margin: 0; color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
+/* The status keeps its width, so a long model name is the part that gets shortened. */
+.composer-status { flex: none; max-width: 60%; margin: 0; color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
 .composer-status[data-state="ready"] { color: var(--success); }
 .composer-status[data-state="error"] { color: var(--error); font-weight: 600; }
 .composer-status[data-state="needs-key"] { color: var(--warning); }
@@ -571,16 +572,19 @@ footer.studio-status { padding-bottom: calc(.2rem + env(safe-area-inset-bottom))
   overflow-wrap: anywhere;
 }
 #result {
-  max-height: none;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: .5rem;
   margin-top: .6rem;
-  padding: 0;
-  overflow: visible;
-  border: 0;
-  background: none;
-  font: inherit;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+#result p { margin: 0; }
+.agent-step { color: var(--muted); font-size: .75rem; }
+.agent-step::before { content: '✓ '; }
+.agent-step[data-state="failed"]::before { content: '✕ '; }
+.agent-question { padding-inline-start: .65rem; border-inline-start: 2px solid var(--accent); }
+.agent-question .answer { color: var(--muted); }
 #result:empty { display: none; }
 #retry-workspace { margin-top: .6rem; }
 
@@ -686,7 +690,7 @@ dialog::backdrop { background: var(--backdrop, #050810b8); }
 .todo-list { margin: 0 0 0.5rem; padding-inline-start: 1.25rem; font-size: 0.9em; }
 .todo-list li[data-status="completed"] { text-decoration: line-through; opacity: 0.7; }
 .todo-list li[data-status="in_progress"] { font-weight: 600; }
-.ask-panel { border: 1px solid var(--border); border-radius: 6px; padding: 0.5rem 0.75rem; margin-block: 0.5rem; }
+.ask-panel { flex: 0 1 auto; min-height: 0; overflow: auto; border: 1px solid var(--border); border-radius: 6px; padding: 0.5rem 0.75rem; margin-block: 0.5rem; }
 .ask-panel h3 { margin: 0 0 0.25rem; font-size: 1em; }
 .ask-panel pre { max-height: 14rem; overflow: auto; white-space: pre-wrap; }
 .ask-panel textarea { display: block; width: 100%; box-sizing: border-box; }

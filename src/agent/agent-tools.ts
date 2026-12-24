@@ -36,6 +36,8 @@ export interface InteractiveToolOptions {
 }
 
 export const PLAN_LIMIT_CHARS = 20_000;
+/** Models often offer more than the 2 to 4 asked for; a call above this limit is refused. */
+export const MAX_OPTIONS = 8;
 
 const text = (value: unknown) => ({ details: {}, content: [{ type: 'text' as const, text: typeof value === 'string' ? value : JSON.stringify(value) }] });
 const failure = (code: string, message: string) => ({ isError: true, details: { code }, content: [{ type: 'text' as const, text: JSON.stringify({ code, message }) }] });
@@ -85,12 +87,12 @@ export function interactiveTools({ mode, interaction, onTodos, onPlanDecision }:
 
   tools.push({
     name: 'ask_user_question', label: 'Ask the user', executionMode: 'sequential',
-    description: 'Ask the user one question and wait for the answer. Offer 2 to 4 short options when the answers are known.',
-    parameters: obj({ question: str({ maxLength: 500 }), options: opt(arr(str({ maxLength: 120 }), { maxItems: 4 })) }),
+    description: `Ask the user one question and wait for the answer. Offer 2 to 4 short options when the answers are known, never more than ${MAX_OPTIONS}.`,
+    parameters: obj({ question: str({ maxLength: 500 }), options: opt(arr(str({ maxLength: 120 }), { maxItems: MAX_OPTIONS })) }),
     async execute(_id, args, signal) {
       const { question, options } = args as { question?: unknown; options?: unknown };
       if (typeof question !== 'string' || !question.trim()) return failure('INVALID_ARGS', 'question must be non-empty text');
-      const list = Array.isArray(options) ? options.filter((o): o is string => typeof o === 'string' && o.trim() !== '').slice(0, 4) : [];
+      const list = Array.isArray(options) ? options.filter((o): o is string => typeof o === 'string' && o.trim() !== '').slice(0, MAX_OPTIONS) : [];
       const answer = await interaction.ask({
         title: question.trim(), options: list, textLabel: t('ask.answerLabel'),
         actions: [{ id: 'answer', label: t('ask.send') }, { id: 'skip', label: t('ask.skip') }],

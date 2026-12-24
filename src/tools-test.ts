@@ -20,8 +20,9 @@ import { catalogModelIds, CUSTOM_LIMITS, isKnownModel, loadEndpoints, loadModels
 import { classifyFailure, retryAfterMs } from './llm/failure';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { buildSystemPrompt, promptSections } from './agent/prompt';
-import { interactiveTools, type AskAnswer, type AskSpec } from './agent/agent-tools';
+import { interactiveTools, MAX_OPTIONS, type AskAnswer, type AskSpec } from './agent/agent-tools';
 import { latestTodos, parseTodos } from './agent/todo';
+import { outputItems, renderOutput } from './ui/agent-output';
 import { agentPathAllowed } from './agent/path-policy';
 import { modelSummarizer } from './session/context';
 import { IdbStore, MemoryStore } from './vfs/store';
@@ -390,6 +391,51 @@ test('agent tools: plan review outcomes and questions come back as results', asy
   ok((await call(build({ action: 'skip', text: '' }), 'ask_user_question', { question: 'Which?' })).includes('skipped'), 'skip');
   const empty = await build({ action: 'skip', text: '' }).find((t) => t.name === 'exit_plan_mode')!.execute('c', { plan: ' ' } as never, undefined);
   ok(empty.isError, 'an empty plan is refused');
+});
+
+test('agent output: tool data becomes questions and short steps', async () => {
+  const usage = {} as AssistantMessage['usage'];
+  const says = (content: AssistantMessage['content'], stopReason: AssistantMessage['stopReason'] = 'toolUse') =>
+    ({ role: 'assistant', content, stopReason, usage, api: 'x', provider: 'x', model: 'x', timestamp: 1 }) as unknown as AgentMessage;
+  const calls = (id: string, name: string, args: unknown) => says([{ type: 'toolCall', id, name, arguments: args as never }]);
+  const gives = (toolCallId: string, toolName: string, text: string, isError = false) =>
+    ({ role: 'toolResult', toolCallId, toolName, content: [{ type: 'text', text }], isError, timestamp: 1 }) as unknown as AgentMessage;
+  const problemOf = (code?: string) => `problem ${code ?? 'unknown'}`;
+  const items = outputItems([
+    { role: 'user', content: 'hi', timestamp: 1 },
+    calls('call_1', 'ask_user_question', { question: 'Which?', options: [] }),
+    gives('call_1', 'ask_user_question', 'Validation failed for tool "ask_user_question": {"options": []}', true),
+    calls('call_1', 'ask_user_question', { question: 'Which topic?' }), // some servers reuse ids; the newest call counts
+    gives('call_1', 'ask_user_question', '{"answer":"sk-secret"}'),
+    calls('call_1', 'ask_user_question', { question: 'More?' }),
+    gives('call_1', 'ask_user_question', '{"skipped":true}'),
+    calls('call_2', 'read_file', { path: 'src/a.js' }),
+    gives('call_2', 'read_file', '{"code":"NOT_FOUND","message":"x"}', true),
+    calls('call_3', 'move_file', { from: 7 }),
+    gives('call_3', 'move_file', 'null'),
+    gives('call_4', 'some_new_tool', '{"raw":1}'),
+    says([{ type: 'text', text: 'half an answer' }], 'error'),
+    says([{ type: 'text', text: ' \n' }, { type: 'text', text: 'Done.' }, { type: 'toolCall', id: 'call_5', name: 'read_dir', arguments: {} }], 'stop'),
+  ], problemOf);
+  eq(items.map((item) => item.kind), ['step', 'question', 'question', 'step', 'step', 'step', 'text'], 'kinds in order');
+  const target = document.createElement('div');
+  renderOutput(target, items, (text) => text.replace('sk-secret', '[redacted]'));
+  const shown = [...target.querySelectorAll('p')].map((p) => p.textContent!);
+  ok(shown[0]!.endsWith('problem unknown') && shown[5]!.endsWith('problem NOT_FOUND'), 'failures are short: ' + shown.join(' | '));
+  ok(shown.includes('Which topic?') && shown.some((text) => text.includes('[redacted]')), 'the question and the redacted answer are shown');
+  ok(!/[{}]|Validation|undefined|sk-secret|half an answer/.test(shown.join('\n')), 'no tool data: ' + shown.join(' | '));
+  eq(shown.at(-1), 'Done.', 'the answer');
+  renderOutput(target, [], (text) => text);
+  eq(target.childNodes.length, 0, 'nothing to show leaves the box empty');
+});
+
+test('agent tools: a question accepts eight options', async () => {
+  const ask = interactiveTools({ mode: 'ask', onTodos: async () => undefined, onPlanDecision: () => undefined,
+    interaction: { ask: async (spec) => ({ action: 'option', option: spec.options!.at(-1)!, text: '' }) } })[0]!;
+  const options = Array.from({ length: 8 }, (_, i) => `option ${i + 1}`);
+  eq(MAX_OPTIONS, 8, 'the limit');
+  ok(JSON.stringify(ask.parameters).includes('"maxItems":8'), 'the schema uses it');
+  ok(JSON.stringify((await ask.execute('c', { question: 'Which?', options } as never, undefined)).content).includes('option 8'), 'the last option is offered');
 });
 
 // ---------- providers ----------

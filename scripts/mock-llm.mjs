@@ -21,6 +21,14 @@ function plan(messages) {
     if (transcript.includes('hang summary')) return { kind: 'slow', text: 'SUMMARY: ' };
     return { kind: 'text', text: 'SUMMARY: the user asked several questions and the assistant answered them.' };
   }
+  // Too many options, then eight, then a failing and a working file step, and an answer that does not echo any tool result.
+  const lastUser = messages.map((m) => m.role).lastIndexOf('user');
+  if (lastUser >= 0 && textOf(messages[lastUser].content).includes('offer me many options')) {
+    const topics = ['geography', 'history', 'culture', 'economy', 'tourism', 'food', 'law', 'sport', 'music'];
+    const ask = (count) => ({ kind: 'tool', name: 'ask_user_question', args: { question: 'Which topic should the report cover?', options: topics.slice(0, count) } });
+    const steps = [ask(9), ask(8), { kind: 'tool', name: 'read_file', args: { path: 'src/missing.js' } }, { kind: 'tool', name: 'read_dir', args: {} }];
+    return steps[messages.slice(lastUser).filter((m) => m.role === 'tool').length] ?? { kind: 'text', text: 'Here is the report.' };
+  }
   if (last.role === 'tool') {
     const text = typeof last.content === 'string' ? last.content : JSON.stringify(last.content);
     return { kind: 'text', text: `TOOL_RESULT_SEEN: ${text}` };

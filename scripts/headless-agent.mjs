@@ -322,11 +322,14 @@ async function runOpenAI() {
   assert.deepEqual(await openAIStorage(tab), original, 'waiting for approval leaves the manifest untouched');
   await click(tab, '#approve');
   const applied = await finished(tab);
-  const codes = [...applied.result.matchAll(/"code":"([A-Z_]+)"/g)].map((match) => match[1]);
+  // The page shows short steps; the tool data is in the session log.
+  const toolData = (await readLog(tab)).events.filter((event) => event.type === 'tool/result')
+    .flatMap((event) => event.data.message.content.map((part) => part.text ?? '')).join('\n');
+  const codes = [...toolData.matchAll(/"code":"([A-Z_]+)"/g)].map((match) => match[1]);
   assert.equal(applied.status, 'Changes applied', `OpenAI run ended at revision ${applied.revision}; tool codes: ${codes.join(', ') || 'none'}`);
   assert.equal(applied.revision, 2);
-  assert.equal(/"revision":2/.test(applied.result), true, 'the successful tool result is recorded');
-  assert.equal(/approvalId|argsHash|workspaceId/.test(applied.result), false);
+  assert.equal(/"revision":2/.test(toolData), true, 'the successful tool result is recorded');
+  assert.equal(/approvalId|argsHash|workspaceId/.test(toolData + applied.result), false);
 
   const reopened = await open();
   const persisted = await openAIStorage(reopened);
@@ -1334,6 +1337,25 @@ async function runProviders() {
   assert.equal(await evaluate(tab, "document.querySelector('label[for=agent-mode]').offsetParent !== null && document.querySelector('label[for=agent-mode]').textContent"), 'Mode', 'the mode has a visible label');
   assert.match(await evaluate(tab, "document.querySelector('#send-shortcut').textContent"), /^Enter to send/);
   assert.equal(await evaluate(tab, "document.querySelector('#status').getBoundingClientRect().bottom <= document.querySelector('#agent-prompt').getBoundingClientRect().top"), true, 'the status sits directly above the prompt');
+  // A long model name is shortened; it never squeezes the status into a second line or out of the pane.
+  for (const width of [1280, 375]) {
+    await viewportOf(tab, width, 800);
+    for (const [text, oneLine] of [['Ready', true], ['就绪', true], ['Waiting for your answer', true], ['Ask AI requires the active agent workspace. Samples and restored copies are local only.', false]]) {
+      const line = await evaluate(tab, `(() => {
+        const status = document.querySelector('#status'); const chip = document.querySelector('#model-chip');
+        const before = [status.textContent, chip.textContent];
+        status.textContent = ${JSON.stringify(text)}; chip.textContent = 'OpenRouter · nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free';
+        const box = (element) => element.getBoundingClientRect();
+        const found = { lines: Math.round(box(status).height / parseFloat(getComputedStyle(status).lineHeight)), gap: box(chip).left - box(status).right,
+          inside: box(chip).right <= box(document.querySelector('#run-form')).right, chip: box(chip).width };
+        [status.textContent, chip.textContent] = before;
+        return found;
+      })()`);
+      if (oneLine) assert.equal(line.lines, 1, `"${text}" stays on one line at ${width}px`);
+      assert.ok(line.gap >= 0 && line.inside && line.chip >= 100, `status and model fit at ${width}px: ${JSON.stringify(line)}`);
+    }
+  }
+  await viewportOf(tab, 1280, 800);
   for (const [selector, height] of Object.entries(sizes)) assert.ok(height >= 44, `${selector} is ${height}px tall, under 44px`);
   await click(tab, '#open-settings');
   await evaluate(tab, 'window.__calls.length = 0');
@@ -1602,6 +1624,46 @@ async function runFeatures() {
   assert.equal(await panelClosed(), true, 'a reload does not revive the question');
   assert.ok(toolResults(await events()).some((message) => message.details?.code === 'TOOL_OUTCOME_UNKNOWN'), 'the unanswered call is marked unknown');
   console.log('PASS ask_user_question blocks for options, typed answers and skip, and Stop or a reload ends it cleanly');
+
+  // The conversation shows the question, the answer and short steps; tool data stays in the log, also after a reload.
+  await click(tab, '#new-session');
+  await waitFor('new session', async () => (await sessionText(tab)) === 'New session');
+  await sendText(tab, 'Please offer me many options.');
+  await panelOpen();
+  assert.equal(await evaluate(tab, "document.querySelectorAll('#ask-panel [data-option]').length"), 8, 'nine options are refused, eight are offered');
+  // Eight long options on a small phone: the panel scrolls, and Stop and Skip stay usable.
+  await viewportOf(tab, 375, 600);
+  await switchPanel(tab, 'agent');
+  const small = await evaluate(tab, `(() => {
+    const options = [...document.querySelectorAll('#ask-panel [data-option]')];
+    const before = options.map((option) => option.textContent);
+    for (const option of options) option.textContent = 'a rather long option '.repeat(6).trim();
+    const panel = document.querySelector('#ask-panel').getBoundingClientRect();
+    const skip = [...document.querySelectorAll('#ask-panel button')].at(-1);
+    skip.scrollIntoView({ block: 'nearest' });
+    const last = skip.getBoundingClientRect();
+    const stop = document.querySelector('#stop').getBoundingClientRect();
+    options.forEach((option, index) => { option.textContent = before[index]; });
+    return { stop: stop.bottom <= innerHeight && stop.top >= panel.bottom, skip: last.top >= panel.top && last.bottom <= panel.bottom + 1, overflow: document.documentElement.scrollWidth - innerWidth, panel: panel.height };
+  })()`);
+  assert.ok(small.stop && small.skip && small.overflow <= 0 && small.panel >= 100, 'a long question fits a small screen: ' + JSON.stringify(small));
+  await viewportOf(tab, 1280, 720);
+  await press('geography');
+  await finished(tab);
+  const conversation = () => evaluate(tab, "[...document.querySelectorAll('#result p')].map((p) => (p.dataset.state ? p.dataset.state + ': ' : '') + p.textContent)");
+  const expectedConversation = [
+    'failed: Ask a question · Tool failed',
+    'Which topic should the report cover?', 'Your answer: geography',
+    'failed: Read src/missing.js · File not found', 'done: List /',
+    'Here is the report.',
+  ];
+  assert.deepEqual(await conversation(), expectedConversation);
+  const logged = JSON.stringify(toolResults(await events()));
+  assert.match(logged, /Validation failed/, 'the log keeps the full error');
+  assert.match(logged, /entries/, 'the log keeps the tool data');
+  await reloadReady(tab);
+  assert.deepEqual(await conversation(), expectedConversation, 'a reload shows the same conversation');
+  console.log('PASS the conversation shows answers, questions and short steps instead of tool data, also after a reload');
 
   // 3. Plan review: revision, dismissal and approval. Approval selects Code mode for the user; it never grants a write.
   await sendText(tab, 'Please submit the plan.', 'plan');

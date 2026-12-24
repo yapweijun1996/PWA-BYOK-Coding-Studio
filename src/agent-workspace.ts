@@ -24,6 +24,7 @@ import { WasmTools } from './tools/worker-client';
 import { credentials } from './llm/credentials';
 import { matchesPick, openWorkspace, selectionPrompt, type AgentTarget } from './agent/workspace-target';
 import { redactValue } from './session/recorder';
+import { outputItems, renderOutput, type OutputItem } from './ui/agent-output';
 import type { StoreKind } from './vfs/store';
 import { Workspace } from './vfs/workspace';
 import type { SelectionRequest } from './tools/workspace-preview';
@@ -152,12 +153,8 @@ function setIdleStatus() {
   status.dataset.state = needsKey ? 'needs-key' : 'ready';
 }
 
-function responseLines(messages: AgentMessage[]) {
-  return messages.flatMap((message) =>
-    (message.role === 'assistant' && message.stopReason !== 'error') || message.role === 'toolResult'
-      ? message.content.flatMap((part) => part.type === 'text' ? [part.text] : [])
-      : []);
-}
+const problemOf = (code = '') => t((toolStatus[code]?.[0] ?? 'status.toolFailed') as 'status.toolFailed');
+const notice = (text: string): OutputItem => ({ kind: 'text', text });
 
 function userText(message: AgentMessage): string {
   if (message.role !== 'user') return '';
@@ -399,12 +396,12 @@ function main() {
     sessionInfo.textContent = turns.length === 0 ? t('session.new') : t('session.earlier', { count: turns.length });
     const lastUser = messages.map((message) => message.role).lastIndexOf('user');
     if (lastUser < 0) return;
-    const lines = responseLines(messages.slice(lastUser) as AgentMessage[]);
-    if (turns.at(-1)?.reason === 'interrupted') lines.push(t('agent.interrupted'));
+    const items = outputItems(messages.slice(lastUser) as AgentMessage[], problemOf);
+    if (turns.at(-1)?.reason === 'interrupted') items.push(notice(t('agent.interrupted')));
     sentPrompt.textContent = userText(messages[lastUser] as AgentMessage);
     sentPrompt.hidden = false;
     outputEmpty.hidden = true;
-    result.textContent = lines.join('\n');
+    renderOutput(result, items, redact);
   };
   const loadSession = async (fresh: boolean, render = true): Promise<boolean> => {
     session = undefined;
@@ -773,9 +770,9 @@ function main() {
     let keepDraft = false;
     let firstMessage = 0;
     let stopped = false;
-    const renderResponse = (text: string) => {
+    const renderResponse = (items: OutputItem[]) => {
       const follow = output.scrollHeight - output.scrollTop - output.clientHeight < 24;
-      result.textContent = redact(text);
+      renderOutput(result, items, redact);
       if (follow) output.scrollTop = output.scrollHeight;
     };
     try {
@@ -813,7 +810,7 @@ function main() {
         turnReason = 'aborted';
         keepDraft = true;
         setStatus(t('status.stopped'));
-        renderResponse(t('status.stopped'));
+        renderResponse([notice(t('status.stopped'))]);
         return;
       }
       const agent = new Agent({
@@ -874,7 +871,7 @@ function main() {
         if (event.type === 'message_update' || event.type === 'message_end') {
           const partial = agent.state.streamingMessage;
           const messages = (partial ? [...agent.state.messages, partial] : agent.state.messages).slice(firstMessage);
-          renderResponse(responseLines(messages).join('\n'));
+          renderResponse(outputItems(messages, problemOf));
         }
         if (event.type === 'tool_execution_start') {
           setStatus(dispatcher.isMutating(event.toolName) ? t('status.preparing') : t('status.reading'));
@@ -959,10 +956,11 @@ function main() {
           // The classifier's own messages are English; show these two in the user's language.
           : failure.code === 'TIMEOUT' ? t('run.timeout') : failure.code === 'EMPTY_RESPONSE' ? t('run.emptyAnswer') : failure.message)
         : undefined;
-      const lines = responseLines(agent.state.messages.slice(firstMessage));
-      lines.unshift(...notes);
-      if (providerError) lines.push(providerError);
-      renderResponse(lines.join('\n'));
+      renderResponse([
+        ...notes.map(notice),
+        ...outputItems(agent.state.messages.slice(firstMessage), problemOf),
+        ...(providerError ? [notice(providerError)] : []),
+      ]);
       turnReason = stopped ? 'aborted' : providerError ? 'error' : 'completed';
       keepDraft = !changeApplied && (stopped || Boolean(providerError) || failureCode === 'STALE_REVISION' || failureCode === 'CONFLICT');
 
@@ -980,12 +978,12 @@ function main() {
         turnReason = 'aborted';
         keepDraft = !changeApplied;
         setStatus(changeApplied ? t('status.appliedStopped') : t('status.stopped'));
-        renderResponse(t('status.stopped'));
+        renderResponse([notice(t('status.stopped'))]);
       } else {
         if (changeApplied) setStatus(t('status.appliedRefresh'));
         else setStatus(t('status.failed'), 'error');
         keepDraft = !changeApplied;
-        renderResponse(errorText(error));
+        renderResponse([notice(errorText(error))]);
       }
     } finally {
       clearTimeout(idleTimer);
