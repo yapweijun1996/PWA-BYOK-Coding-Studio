@@ -277,7 +277,7 @@ async function idleFlow(v1, v2) {
   await click(tab, '#check-updates');
   await waitForVersion(tab, V2);
   await ready(tab);
-  await waitFor('announcement', tab, `${q('#update-note')}.textContent === 'Updated to version ${V2.version}'`);
+  await waitFor('announcement', tab, `${q('#update-note')}.textContent === 'Updated to version ${label(V2)}'`);
   await waitFor('place restored', tab, `${q('#provider')}.value === 'openai' && ${q('#agent-mode')}.value === 'plan' && document.body.dataset.panel === 'agent' && ${q('#file-workspace')}.value === ${JSON.stringify(workspace)} && ${q('#editor-file-name')}.textContent === 'styles/site.css' && !${q('#file-editor')}.hidden`);
   assert.equal(await evaluate(tab, `${q('[data-folder="styles"]')}.open`), true, 'folder of the restored file is open');
   assert.equal(await evaluate(tab, 'document.activeElement === document.body'), true, 'no focus outline left behind');

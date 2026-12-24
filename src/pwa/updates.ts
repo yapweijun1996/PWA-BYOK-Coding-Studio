@@ -238,7 +238,7 @@ export function initPwa(busy: Busy) {
   store(RESUME, null);
   if (place) {
     restorePlace(place, () => lastInput > -Infinity);
-    if (place.from !== label(page)) announcement = TEXT.updated(page.version);
+    if (place.from !== label(page)) announcement = TEXT.updated(label(page));
     setTimeout(() => { announcement = ''; render(); }, NOTICE_MS);
   }
 
