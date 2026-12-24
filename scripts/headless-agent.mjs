@@ -1631,6 +1631,8 @@ async function runFeatures() {
   await sendText(tab, 'Please offer me many options.');
   await panelOpen();
   assert.equal(await evaluate(tab, "document.querySelectorAll('#ask-panel [data-option]').length"), 8, 'nine options are refused, eight are offered');
+  const copyState = () => evaluate(tab, "(({ hidden, disabled }) => ({ hidden, disabled }))(document.querySelector('#copy-answer'))");
+  assert.equal((await copyState()).disabled, true, 'an unfinished answer cannot be copied');
   // Eight long options on a small phone: the panel scrolls, and Stop and Skip stay usable.
   await viewportOf(tab, 375, 600);
   await switchPanel(tab, 'agent');
@@ -1658,6 +1660,10 @@ async function runFeatures() {
     'Here is the report.',
   ];
   assert.deepEqual(await conversation(), expectedConversation);
+  assert.deepEqual(await copyState(), { hidden: false, disabled: false });
+  await evaluate(tab, "window.__copied = []; Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: async (text) => { window.__copied.push(text); } })");
+  await click(tab, '#copy-answer');
+  assert.deepEqual(await waitFor('answer copied', () => evaluate(tab, 'window.__copied.length && window.__copied')), ['Here is the report.'], 'steps and questions are not part of the answer');
   const logged = JSON.stringify(toolResults(await events()));
   assert.match(logged, /Validation failed/, 'the log keeps the full error');
   assert.match(logged, /entries/, 'the log keeps the tool data');
@@ -1668,6 +1674,7 @@ async function runFeatures() {
   // An answer is laid out from Markdown; nothing in it can run, load or leave the page by itself.
   await click(tab, '#new-session');
   await waitFor('new session', async () => (await sessionText(tab)) === 'New session');
+  assert.equal((await copyState()).hidden, true, 'without an answer there is nothing to copy');
   await sendText(tab, 'Please format your answer.');
   await finished(tab);
   const layout = () => evaluate(tab, `(() => {
@@ -1712,7 +1719,15 @@ async function runFeatures() {
   await click(tab, '.agent-code button');
   await waitFor('selected', async () => /Selected/.test(await copyLabel()));
   assert.equal(await evaluate(tab, 'getSelection().toString()'), copied, 'the code is selected');
-  console.log('PASS an answer is laid out from Markdown with coloured, copyable code, stays inert and fits the pane, also after a reload');
+  // Copy answer takes the Markdown the model wrote.
+  await evaluate(tab, "window.__copied = []; Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: async (text) => { window.__copied.push(text); } })");
+  await click(tab, '#copy-answer');
+  await waitFor('answer copied', () => evaluate(tab, "document.querySelector('#copy-answer').textContent === 'Copied'"));
+  const [answer, ...more] = await evaluate(tab, 'window.__copied');
+  assert.equal(more.length, 0);
+  assert.match(answer, /^# Singapore\n[^]*\*\*city-state\*\*[^]*\n```js\nconst answer = 42;[^]*\n```\n[^]*<script>window\.__pwned = 1<\/script>/, 'the answer is copied as Markdown');
+  await waitFor('the answer label returns', () => evaluate(tab, "document.querySelector('#copy-answer').textContent === 'Copy answer'"));
+  console.log('PASS an answer is laid out from Markdown with coloured, copyable code, can be copied whole, stays inert and fits the pane, also after a reload');
 
   // 3. Plan review: revision, dismissal and approval. Approval selects Code mode for the user; it never grants a write.
   await sendText(tab, 'Please submit the plan.', 'plan');

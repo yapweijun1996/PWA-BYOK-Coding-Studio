@@ -120,3 +120,8 @@ export function renderOutput(target: HTMLElement, items: readonly OutputItem[], 
   target.append(...safe.slice(same).map(renderItem));
   shown.set(target, safe);
 }
+
+/** The answer in `target` as Markdown: the model's own words, without steps, questions and notices. Keys are already removed. */
+export function answerText(target: HTMLElement): string {
+  return (shown.get(target) ?? []).flatMap((item) => item.kind === 'text' ? [item.text.trim()] : []).join('\n\n');
+}

@@ -6,6 +6,7 @@
 import { Lexer, type MarkedToken, type Token, type Tokens } from 'marked';
 import { t } from '../i18n';
 import { highlightBlock } from '../tools/code-highlight';
+import { copyOnClick } from './copy-button';
 
 type Child = Node | string;
 
@@ -42,22 +43,9 @@ function codeBlock(token: Tokens.Code): Child {
   const label = token.lang?.trim() ?? '';
   const code = el('code', [token.text]);
   void highlightBlock(code, label.split(/\s/)[0]!);
-  const copy = el('button', [t('code.copy')], 'compact');
+  const copy = el('button', [t('copy.code')], 'compact');
   copy.type = 'button';
-  let reset: ReturnType<typeof setTimeout> | undefined;
-  copy.onclick = async () => {
-    let outcome: string;
-    try {
-      await navigator.clipboard.writeText(token.text);
-      outcome = t('code.copied');
-    } catch {
-      getSelection()?.selectAllChildren(code); // the user can still use the copy shortcut
-      outcome = t('code.selected');
-    }
-    copy.textContent = outcome;
-    clearTimeout(reset);
-    reset = setTimeout(() => { copy.textContent = t('code.copy'); }, 2000);
-  };
+  copyOnClick(copy, () => token.text, code);
   return el('div', [el('div', [el('span', [label]), copy], 'agent-code-bar'), el('pre', [code])], 'agent-code');
 }
 

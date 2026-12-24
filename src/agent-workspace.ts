@@ -24,7 +24,8 @@ import { WasmTools } from './tools/worker-client';
 import { credentials } from './llm/credentials';
 import { matchesPick, openWorkspace, selectionPrompt, type AgentTarget } from './agent/workspace-target';
 import { redactValue } from './session/recorder';
-import { outputItems, renderOutput, type OutputItem } from './ui/agent-output';
+import { copyOnClick } from './ui/copy-button';
+import { answerText, outputItems, renderOutput, type OutputItem } from './ui/agent-output';
 import type { StoreKind } from './vfs/store';
 import { Workspace } from './vfs/workspace';
 import type { SelectionRequest } from './tools/workspace-preview';
@@ -66,6 +67,7 @@ const stop = document.querySelector<HTMLButtonElement>('#stop')!;
 const status = document.querySelector<HTMLElement>('#status')!;
 const connection = document.querySelector<HTMLElement>('#connection')!;
 const result = document.querySelector<HTMLElement>('#result')!;
+const copyAnswer = document.querySelector<HTMLButtonElement>('#copy-answer')!;
 const sentPrompt = document.querySelector<HTMLElement>('#sent-prompt')!;
 const todoList = document.querySelector<HTMLElement>('#todo-list')!;
 const askPanel = document.querySelector<HTMLElement>('#ask-panel')!;
@@ -211,6 +213,7 @@ function main() {
     // One primary action at a time: Stop during a run, otherwise Add API key until there is one, otherwise Send.
     const needsKey = needsApiKey();
     stop.hidden = !running;
+    copyAnswer.disabled = running; // the answer is not complete yet
     addKeyButton.hidden = running || !needsKey;
     addKeyButton.disabled = providerBusy;
     run.hidden = running || needsKey;
@@ -379,10 +382,15 @@ function main() {
       return item;
     }));
   };
+  const renderResult = (items: OutputItem[]) => {
+    renderOutput(result, items, redact);
+    copyAnswer.hidden = !answerText(result);
+  };
+  copyOnClick(copyAnswer, () => answerText(result), result);
   const renderSession = () => {
     sentPrompt.textContent = '';
     sentPrompt.hidden = true;
-    renderOutput(result, [], redact);
+    renderResult([]);
     outputEmpty.hidden = false;
     if (!session) {
       sessionInfo.textContent = sessionError || t('status.sessionUnavailable');
@@ -401,7 +409,7 @@ function main() {
     sentPrompt.textContent = userText(messages[lastUser] as AgentMessage);
     sentPrompt.hidden = false;
     outputEmpty.hidden = true;
-    renderOutput(result, items, redact);
+    renderResult(items);
   };
   const loadSession = async (fresh: boolean, render = true): Promise<boolean> => {
     session = undefined;
@@ -597,7 +605,7 @@ function main() {
     outputEmpty.hidden = false;
     sentPrompt.textContent = '';
     sentPrompt.hidden = true;
-    renderOutput(result, [], redact);
+    renderResult([]);
     setStatus(t('status.opening'));
     void files.setActiveWorkspace(undefined);
     try {
@@ -613,7 +621,7 @@ function main() {
       session = undefined;
       sessionInfo.textContent = sessionError || t('status.sessionUnavailable');
       setStatus(t('status.workspaceUnavailable'), 'error');
-      renderOutput(result, [notice(errorText(error))], redact);
+      renderResult([notice(errorText(error))]);
       outputEmpty.hidden = true;
       retryWorkspace.hidden = false;
     } finally {
@@ -757,7 +765,7 @@ function main() {
     sentPrompt.textContent = request;
     sentPrompt.hidden = false;
     outputEmpty.hidden = true;
-    renderOutput(result, [], redact);
+    renderResult([]);
     output.scrollTop = 0;
     setStatus(t('status.running'));
     const worker = new WasmTools();
@@ -772,7 +780,7 @@ function main() {
     let stopped = false;
     const renderResponse = (items: OutputItem[]) => {
       const follow = output.scrollHeight - output.scrollTop - output.clientHeight < 24;
-      renderOutput(result, items, redact);
+      renderResult(items);
       if (follow) output.scrollTop = output.scrollHeight;
     };
     try {

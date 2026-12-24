@@ -23,7 +23,7 @@ import { buildSystemPrompt, promptSections } from './agent/prompt';
 import { interactiveTools, MAX_OPTIONS, type AskAnswer, type AskSpec } from './agent/agent-tools';
 import { createInteraction } from './agent/interaction';
 import { latestTodos, parseTodos } from './agent/todo';
-import { outputItems, renderOutput } from './ui/agent-output';
+import { answerText, outputItems, renderOutput } from './ui/agent-output';
 import { updateMarkdown } from './ui/markdown';
 import { highlightBlock } from './tools/code-highlight';
 import { agentPathAllowed } from './agent/path-policy';
@@ -446,7 +446,7 @@ test('markdown: each kind of layout becomes its own elements', async () => {
   eq(html('3. x\n   - y'), '<ol start="3"><li>x<ul><li>y</li></ul></li></ol>', 'nested lists and the first number');
   eq(html('- [x] a\n- [ ] b'), '<ul><li class="task">☑ a</li><li class="task">☐ b</li></ul>', 'tasks');
   eq(html('| a |\n|--:|\n| 1<br>2 |'), '<div class="agent-table"><table><thead><tr><th style="text-align: right;">a</th></tr></thead><tbody><tr><td style="text-align: right;">1<br>2</td></tr></tbody></table></div>', 'table');
-  eq(html('```js\na\n\n  b < c\n```\n> q\n\n---'), '<div class="agent-code"><div class="agent-code-bar"><span>js</span><button class="compact" type="button">' + DICTIONARIES[locale]['code.copy'] + '</button></div><pre><code>a\n\n  b &lt; c</code></pre></div><blockquote><p>q</p></blockquote><hr>', 'code, quote, rule');
+  eq(html('```js\na\n\n  b < c\n```\n> q\n\n---'), '<div class="agent-code"><div class="agent-code-bar"><span>js</span><button class="compact" type="button">' + DICTIONARIES[locale]['copy.code'] + '</button></div><pre><code>a\n\n  b &lt; c</code></pre></div><blockquote><p>q</p></blockquote><hr>', 'code, quote, rule');
 });
 
 test('markdown: an answer cannot run, load or link to anything unexpected', async () => {
@@ -479,6 +479,13 @@ test('markdown: streaming, notices, keys and unchanged parts', async () => {
   const [first, second] = target.children;
   renderOutput(target, [{ kind: 'notice', text: '**x** <b>' }, { kind: 'text', text: 'one two' }], redact);
   ok(target.children[0] === first && target.children[1] === second && second!.textContent === 'one two', 'a growing answer is extended in place');
+  renderOutput(target, [
+    { kind: 'text', text: '# One sk_a_b_c\n' }, { kind: 'step', text: 'Read a.js' }, { kind: 'question', question: 'Which?', answer: 'x' },
+    { kind: 'text', text: '- two' }, { kind: 'notice', text: 'Stopped' },
+  ], redact);
+  eq(answerText(target), '# One [redacted]\n\n- two', 'the answer to copy is only what the model wrote, without the key');
+  renderOutput(target, [{ kind: 'notice', text: 'Stopped' }], redact);
+  eq(answerText(target), '', 'a notice is not an answer');
   renderOutput(target, [{ kind: 'text', text: 'other' }], redact);
   eq([...target.children].map((child) => child.textContent), ['other'], 'what is gone is removed');
   const long = `${sample}\n\n`.repeat(Math.ceil(30_000 / sample.length));
