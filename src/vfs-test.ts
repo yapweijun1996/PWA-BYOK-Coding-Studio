@@ -621,6 +621,22 @@ test('tools: approved patch failure leaves every file at the old revision', asyn
   assert(replay.status === 'denied' && replay.code === 'USED', 'failed commit spends the grant');
 });
 
+test('tools: an approved edit logs its line and diff beside the answer to the model', async (_e, ctx) => {
+  const { ws, approvals } = await setupDispatcher(ctx);
+  const d = new ToolDispatcher(ws, approvals, rustSearch);
+  const patch = workspaceTools(d, ws, rustSearch, async () => true).find((tool) => tool.name === 'propose_patch')!;
+  const wide = `${'x'.repeat(60_000)}\n`;
+  await ws.commit(['one.txt', 'two.txt'].map((path) => ({ type: 'put' as const, path, bytes: bytes(wide) })));
+  const result = await patch.execute('1', { operations: [
+    { type: 'put', path: 'one.txt', content: `${wide}small\n` }, { type: 'put', path: 'two.txt', content: `first\n${wide}` },
+    { type: 'put', path: 'notes.md', content: 'todo: refactor\nTODO: more tests\n' }, { type: 'put', path: 'new.txt', content: 'new\n' }, { type: 'delete', path: 'src/a.js' },
+  ] });
+  const { lines } = result.details as { lines: { path: string; line: number; diff?: string }[] };
+  eq(lines.map(({ path, line, diff }) => [path, line, diff !== undefined]), [['one.txt', 2, true], ['two.txt', 1, false], ['notes.md', 2, true]], 'edits only, and no diff beyond the limit');
+  eq(lines[2]!.diff, '@@ -1,2 +1,2 @@\n todo: refactor\n-TODO: tests\n+TODO: more tests\n', 'the hunks without a header');
+  assert(!JSON.stringify(result.content).includes('more tests'), 'the model does not read the diff');
+});
+
 // ---------- compatibility fallbacks ----------
 test('compat: capability probes report this browser honestly', async () => {
   eq(typeof opfsWritesSupported(), 'boolean', 'opfs probe is boolean');

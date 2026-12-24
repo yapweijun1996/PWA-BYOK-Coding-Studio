@@ -27,6 +27,7 @@ import { redactValue } from './session/recorder';
 import { copyOnClick } from './ui/copy-button';
 import { downloadFile } from './ui/download';
 import { answerText, changesItem, outputItems, renderOutput, userText, type OutputItem } from './ui/agent-output';
+import { editDiffs } from './ui/changed-files';
 import { transcriptMarkdown } from './ui/transcript';
 import type { StoreKind } from './vfs/store';
 import { Workspace } from './vfs/workspace';
@@ -396,7 +397,8 @@ function main() {
   };
   result.addEventListener('click', (event) => {
     const { path, line } = (event.target instanceof Element && event.target.closest<HTMLElement>('.agent-changes [data-path]')?.dataset) || {};
-    if (path) void files.openFile(path, line ? Number(line) : undefined).then((problem) => { if (problem) setStatus(problem); }, (error) => setStatus(errorText(error)));
+    const change = line ? { line: Number(line), diffs: editDiffs(shownOutput.toolResults, path!).map(redact) } : undefined;
+    if (path) void files.openFile(path, change).then((problem) => { if (problem) setStatus(problem); }, (error) => setStatus(errorText(error)));
   });
   copyOnClick(copyAnswer, () => answerText(result), result);
   const downloadMarkdown = (name: string, text: string) => {

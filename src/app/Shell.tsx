@@ -164,7 +164,7 @@ export function Shell() {
           </div>
           <div id="file-diff-panel" className="changes-panel" hidden>
             <p id="file-diff-status" role="status" />
-            <pre id="file-diff" aria-label={t('editor.draftDiff')} tabIndex={0} hidden />
+            <pre id="file-diff" aria-label={t('editor.diffLabel')} tabIndex={0} hidden />
           </div>
           <section id="review" className="changes-panel" hidden aria-labelledby="review-heading">
             <div className="review-heading">

@@ -25,6 +25,7 @@ import { interactiveTools, MAX_OPTIONS, type AskAnswer, type AskSpec } from './a
 import { createInteraction } from './agent/interaction';
 import { latestTodos, parseTodos } from './agent/todo';
 import { answerText, changesItem, outputItems, renderOutput } from './ui/agent-output';
+import { editDiffs } from './ui/changed-files';
 import { closeFence, updateMarkdown } from './ui/markdown';
 import { transcriptMarkdown } from './ui/transcript';
 import { highlightBlock } from './tools/code-highlight';
@@ -546,6 +547,14 @@ test('changed files: first changed line and undone changes', async () => {
   eq(shown(), applied, 'without a workspace nothing counts as undone');
   const undone = (text?: string) => `${text} · ${t('changes.undone')}`;
   eq(shown({ 'e.js': 'e0', 'd.js': 'd0', 'from.js': 'm' }), [[undone(lines[0]), '9'], [undone(lines[1]), true], [undone(lines[2]), false], [undone(lines[3]), false]], 'back to the content before the turn');
+
+  const edits = [
+    result([['e.js', 'e0', 'e1'], ['n.js', null, 'n1']], { lines: [{ path: 'e.js', line: 3, diff: 'first' }] }),
+    result([['e.js', 'e1', 'e2'], ['n.js', 'n1', 'n2']], { lines: [{ path: 'n.js', line: 1, diff: 'new' }, { path: 'e.js', line: 9, diff: 'second' }] }),
+    result([['e.js', 'e2', 'e3']], { lines: [{ path: 'e.js', line: 5 }] }),
+  ];
+  eq(editDiffs(edits, 'e.js'), ['first', 'second'], 'every logged edit, oldest first');
+  eq([editDiffs(edits, 'n.js'), editDiffs(edits, 'other.js'), editDiffs(turn, 'e.js')], [[], [], []], 'none for a new file, another file or an older session');
 });
 
 test('transcript: a session becomes one Markdown file', async () => {

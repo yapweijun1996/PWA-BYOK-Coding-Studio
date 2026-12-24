@@ -295,6 +295,8 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
   }
 
   let pendingLine: { path: string; line: number } | undefined;
+  /** The agent's edits shown below a file that is not being edited, until its content is no longer the one with `hash`. */
+  let agentEdits: { workspace: Workspace; path: string; diffs: string[]; hash?: string } | undefined;
   const sitePreview = workspacePreview({ allowsPath: allowsExport, openSample: openPreviewSample, onClose: onClosePreview, openSource, onSelectionRequest });
   function publishWorkspace(workspace?: Workspace, kind?: StoreKind) {
     sitePreview.setWorkspace(workspace);
@@ -382,6 +384,15 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     diffRequest?.abort();
     diffText.hidden = true;
     diffText.textContent = '';
+    if (agentEdits) {
+      const { diffs } = agentEdits;
+      const count = (sign: string) => diffs.join('').split('\n').filter((line) => line.startsWith(sign)).length;
+      const values = { count: diffs.length, added: count('+'), removed: count('-') };
+      diffStatus.textContent = t(diffs.length > 1 ? 'editor.agentDiffs' : 'editor.agentDiff', values);
+      renderUnifiedDiff(diffText, diffs.join('\n'));
+      diffText.hidden = false;
+      return;
+    }
     const file = openedFile;
     if (diffPanel.hidden || !file) return;
     const draft = preview.value;
@@ -416,6 +427,13 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     diffButton.setAttribute('aria-expanded', String(open));
     updateDiff();
     if (!open) diffWorker.dispose();
+  }
+
+  function showAgentEdits(edits: typeof agentEdits) {
+    if (!edits && !agentEdits) return;
+    agentEdits = edits;
+    diffButton.hidden = !edits;
+    setDiffOpen(!!edits);
   }
 
   /** Adds every folder that contains `path`. */
@@ -482,6 +500,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     const request = ++fileRequest;
     const workspace = viewedWorkspace;
     const path = selectedFilePath;
+    if (agentEdits?.path !== path || agentEdits.workspace !== workspace) showAgentEdits(undefined);
     openedFile = undefined;
     unlockButton.disabled = true;
     editor.hidden = true;
@@ -519,6 +538,10 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
       publishWorkspace(workspace, viewedKind);
       fileStatus.textContent = info.status;
       openedFile = info.file;
+      if (agentEdits && openedFile) {
+        agentEdits.hash ??= openedFile.hash;
+        if (agentEdits.hash !== openedFile.hash) showAgentEdits(undefined);
+      }
       if (openedFile) {
         preview.value = openedFile.text;
         lineInput.value = '';
@@ -676,6 +699,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
   }
 
   function setEditing(enabled: boolean) {
+    showAgentEdits(undefined);
     editing = enabled;
     preview.readOnly = !enabled;
     unlockButton.hidden = enabled;
@@ -707,7 +731,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     fileStatus.textContent = t('editor.editing', { path: openedFile.path, revision: openedFile.revision });
     preview.focus();
   };
-  diffButton.onclick = () => setDiffOpen(diffPanel.hidden === true);
+  diffButton.onclick = () => agentEdits ? showAgentEdits(undefined) : setDiffOpen(diffPanel.hidden === true);
   preview.oninput = () => {
     saveButton.disabled = !editing || saving || preview.value === editBaseline;
     updateLineNumbers();
@@ -963,7 +987,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     /** An open draft or a running restore that a page reload would lose. */
     get unsaved() { return editing || archiveWorking; },
     /** Shows a file of the agent's workspace, also when another workspace is on screen. Returns the reason when it cannot. */
-    async openFile(path: string, line?: number): Promise<string | undefined> {
+    async openFile(path: string, change?: { line: number; diffs: string[] }): Promise<string | undefined> {
       const workspace = activeWorkspace;
       if (editing) {
         if (path !== selectedFilePath || viewedWorkspace !== workspace) return t('editor.finishFirst');
@@ -978,7 +1002,8 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
       workspacePicker.value = '';
       fileFilter.value = '';
       selectedFilePath = path;
-      pendingLine = line ? { path, line } : undefined;
+      pendingLine = change && { path, line: change.line };
+      showAgentEdits(change?.diffs.length ? { workspace, path, diffs: change.diffs } : undefined);
       onFileSelected();
       await showWorkspace();
       return undefined;

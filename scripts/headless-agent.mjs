@@ -2173,6 +2173,46 @@ async function runTools() {
   await confirmCheckpoint(tab, revision + 2);
   await marked(edited);
   console.log('PASS an edited file opens at the changed line and an undone change is marked');
+
+  // 7. The approved diffs of the turn are below the opened file, but never beside a change that waits for approval.
+  const diffShown = () => evaluate(tab, `(() => {
+    const panel = document.querySelector('#file-diff-panel');
+    return panel.checkVisibility() ? [document.querySelector('#file-diff-status').textContent, ...[...panel.querySelectorAll('.diff-added, .diff-removed')].map((line) => line.textContent.trim())] : null;
+  })()`);
+  const diffBecomes = (expected) => waitFor(`diff ${JSON.stringify(expected)}`, async () => JSON.stringify(await diffShown()) === JSON.stringify(expected));
+  await openListed('src/long.js');
+  await diffBecomes(['What the agent changed · +1 −1', '-// line 60', '+// line 60 changed']);
+  await click(tab, '#preview-file-diff');
+  await diffBecomes(null);
+  assert.equal(await evaluate(tab, "document.querySelector('#preview-file-diff').hidden"), true, 'nothing left to hide');
+  await openListed('src/long.js');
+  await diffBecomes(['What the agent changed · +1 −1', '-// line 60', '+// line 60 changed']);
+  await atLine(60);
+  await click(tab, '#unlock-file');
+  await diffBecomes(null);
+  assert.equal(await evaluate(tab, "document.querySelector('#preview-file-diff').textContent"), 'Preview Diff', 'editing has its own diff');
+  await click(tab, '#cancel-file-edit');
+
+  await sendText(tab, 'Please change two lines now.', 'code');
+  await reviewed(tab);
+  await click(tab, '#approve');
+  await waitFor('first edit listed and the second under review', async () => (await changesShown(tab)).length === 1 && await evaluate(tab, "!document.querySelector('#review').hidden"));
+  await openListed('src/long.js');
+  await atLine(20);
+  assert.equal(await diffShown(), null, 'the review has the room');
+  await click(tab, '#approve');
+  await finished(tab);
+  await waitFor('the new content', () => evaluate(tab, "document.querySelector('#file-preview').value.includes('line 70 changed')"));
+  await diffBecomes(null); // it was the diff of older content
+  await openListed('src/long.js');
+  await atLine(70);
+  await diffBecomes(['What the agent changed in 2 edits, oldest first · +2 −2', '-// line 20', '+// line 20 changed', '-// line 70', '+// line 70 changed']);
+  await reloadReady(tab);
+  await openListed('src/long.js');
+  await diffBecomes(['What the agent changed in 2 edits, oldest first · +2 −2', '-// line 20', '+// line 20 changed', '-// line 70', '+// line 70 changed']);
+  await chooseFile(tab, 'src/note.txt');
+  await diffBecomes(null);
+  console.log('PASS the diff of a change opens with its file');
 }
 
 async function runSession() {

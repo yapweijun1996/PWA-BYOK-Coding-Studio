@@ -629,6 +629,8 @@ pre {
   tab-size: 4;
 }
 .changes-panel { flex: none; max-height: 48dvh; overflow: auto; padding: .85rem; border-top: 1px solid var(--border); background: var(--panel); }
+/* A change that waits for approval needs the room more than one that is already applied. */
+#file-diff-panel:has(~ #review:not([hidden])) { display: none; }
 .changes-panel > p, .review-heading p { color: var(--muted); font-size: .78rem; margin-block: .15rem .55rem; }
 .review-heading { display: flex; justify-content: space-between; align-items: start; flex-wrap: wrap; gap: .55rem; }
 .changes-panel h2 { font-size: .95rem; }

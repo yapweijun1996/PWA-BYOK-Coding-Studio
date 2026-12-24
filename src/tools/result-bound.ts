@@ -6,6 +6,8 @@ export const BOUNDS = {
   readHead: 24_000,
   /** Largest tool result text sent to the model before the rest is spilled. */
   resultChars: 100_000,
+  /** Diff text one write keeps in the session log, all its files together. */
+  loggedDiff: 100_000,
   /** Head and tail kept inline when a result is spilled. */
   spillHead: 6_000,
   spillTail: 2_000,

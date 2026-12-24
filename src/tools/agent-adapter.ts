@@ -41,14 +41,17 @@ interface FilePreview {
   diff: string;
 }
 
-/** Where an edited file first changed. Kept in the `details` of the result, which are logged and never sent to the model. */
-export interface ChangedLine { path: string; line: number }
+/**
+ * One edit of an existing file: the first changed line and the hunks the user approved, unless they are too long to keep.
+ * Kept in the `details` of the result, which are logged and never sent to the model.
+ */
+export interface Edit { path: string; line: number; diff?: string }
 
 export interface ChangePreview {
   summary: string;
   revision: number;
   files: FilePreview[];
-  lines: ChangedLine[];
+  edits: Edit[];
   added: number;
   removed: number;
 }
@@ -100,8 +103,9 @@ async function previewChange(
   await workspace.refresh();
   if (workspace.revision !== request.revision) throw new Error('Workspace changed before the preview was ready');
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-  const preview: ChangePreview = { summary: t('review.patch', { count: operations.length }), revision: request.revision, files: [], lines: [], added: 0, removed: 0 };
+  const preview: ChangePreview = { summary: t('review.patch', { count: operations.length }), revision: request.revision, files: [], edits: [], added: 0, removed: 0 };
   let totalBytes = 0;
+  let loggedDiff = 0;
   for (const operation of operations) {
     signal?.throwIfAborted();
     const path = operation.type === 'move' ? operation.from : operation.path;
@@ -133,7 +137,12 @@ async function previewChange(
     }
     preview.files.push({ title, diff: diff.unified });
     const line = operation.type === 'put' && entry ? firstChangedLine(diff.unified) : undefined;
-    if (line) preview.lines.push({ path, line });
+    if (line) {
+      const hunks = diff.unified.slice(diff.unified.indexOf('@@ '));
+      const keep = loggedDiff + hunks.length <= BOUNDS.loggedDiff;
+      if (keep) loggedDiff += hunks.length;
+      preview.edits.push({ path, line, ...(keep ? { diff: hunks } : {}) });
+    }
     preview.added += diff.added;
     preview.removed += diff.removed;
   }
@@ -181,7 +190,7 @@ export function workspaceTools(
         const applied = await dispatcher.dispatch(call, { approvalId: request.id, signal });
         if (applied.status === 'approval_required') return toolError('NOT_GRANTED', 'The change requires a new approval');
         const output = await modelResult(applied, spill);
-        return applied.status === 'ok' && preview.lines.length ? { ...output, details: { ...output.details, lines: preview.lines } } : output;
+        return applied.status === 'ok' && preview.edits.length ? { ...output, details: { ...output.details, lines: preview.edits } } : output;
       } catch (error) {
         if (signal?.aborted) {
           await decide('cancelled').catch(() => undefined);
