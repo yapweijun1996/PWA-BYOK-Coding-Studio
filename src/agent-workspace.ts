@@ -27,7 +27,7 @@ import { redactValue } from './session/recorder';
 import { copyOnClick } from './ui/copy-button';
 import { downloadFile } from './ui/download';
 import { answerText, changesItem, outputItems, renderOutput, userText, type OutputItem } from './ui/agent-output';
-import { changedFiles, deletedBytes, editDiffs } from './ui/changed-files';
+import { changedFiles, earlierContent, editDiffs } from './ui/changed-files';
 import { transcriptMarkdown } from './ui/transcript';
 import type { StoreKind } from './vfs/store';
 import { Workspace } from './vfs/workspace';
@@ -399,7 +399,8 @@ function main() {
     const file = changedFiles(toolResults).find((changed) => changed.path === path);
     void (async () => {
       const problem = await files.openFile(path, file && {
-        line: file.line, deleted: file.kind === 'deleted', diffs: editDiffs(toolResults, file).map(redact), content: await deletedBytes(toolResults, file),
+        line: file.line, deleted: file.kind === 'deleted', before: file.before[0]!.hash, diffs: editDiffs(toolResults, file).map(redact),
+        earlier: (current) => earlierContent(toolResults, file, current),
       });
       if (problem) setStatus(problem);
     })().catch((error) => setStatus(errorText(error)));

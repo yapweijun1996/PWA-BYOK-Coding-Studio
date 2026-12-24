@@ -3,7 +3,7 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { PlanDecision } from '../agent/agent-tools';
 import { t } from '../i18n';
-import { changedFiles, changeText, editDiffs, isUndone, resultData, type ChangedFile } from './changed-files';
+import { changedFiles, changeText, editDiffs, isUndone, noContentText, resultData, type ChangedFile } from './changed-files';
 import { updateMarkdown } from './markdown';
 
 export type OutputItem =
@@ -17,7 +17,8 @@ export type OutputItem =
   | { kind: 'step'; text: string; problem?: string; plan?: string; decision?: string }
   /** The files the turn changed, and whether each change is undone now. */
   | { kind: 'changes'; files: ShownFile[] };
-type ShownFile = ChangedFile & { undone: boolean; opens: boolean };
+/** `note` says why a deleted file does not open. */
+type ShownFile = ChangedFile & { undone: boolean; opens: boolean; note?: string };
 
 export function userText(message: AgentMessage): string {
   if (message.role !== 'user') return '';
@@ -85,7 +86,7 @@ export function changesItem(messages: readonly AgentMessage[], hashOf?: (path: s
   const files = changedFiles(messages).map((file) => {
     const undone = !!hashOf && isUndone(file, hashOf);
     const opens = file.kind === 'edited' || (file.kind === 'deleted' ? undone || editDiffs(messages, file).length > 0 : !undone);
-    return { ...file, undone, opens };
+    return { ...file, undone, opens, ...(file.kind === 'deleted' && !opens ? { note: noContentText(messages, file) } : {}) };
   });
   return files.length ? [{ kind: 'changes', files }] : [];
 }
@@ -103,6 +104,11 @@ function changeEntry(file: ShownFile): HTMLElement {
   const undone = file.undone ? ` · ${t('changes.undone')}` : '';
   if (!file.opens) {
     entry.textContent = changeText(file, (path) => path) + undone;
+    if (file.note) {
+      const note = document.createElement('small');
+      note.textContent = file.note;
+      entry.append(note);
+    }
     return entry;
   }
   const open = document.createElement('button');

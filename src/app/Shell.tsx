@@ -141,9 +141,6 @@ export function Shell() {
             <p>
 {t('editor.openFromSidebar')}
             </p>
-            <button id="restore-file" className="compact" type="button" hidden>
-{t('editor.restoreFile')}
-            </button>
           </div>
           <div id="file-editor" hidden>
             <form id="file-line-form" hidden>
@@ -166,7 +163,10 @@ export function Shell() {
             </div>
           </div>
           <div id="file-diff-panel" className="changes-panel" hidden>
-            <p id="file-diff-status" role="status" />
+            <div className="review-heading">
+              <p id="file-diff-status" role="status" />
+              <button id="restore-file" className="compact" type="button" hidden />
+            </div>
             <pre id="file-diff" aria-label={t('editor.diffLabel')} tabIndex={0} hidden />
           </div>
           <section id="review" className="changes-panel" hidden aria-labelledby="review-heading">

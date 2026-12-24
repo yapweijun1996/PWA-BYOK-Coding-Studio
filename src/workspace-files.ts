@@ -302,8 +302,11 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
   }
 
   let pendingLine: { path: string; line: number } | undefined;
-  /** The agent's edits shown below a file that is not being edited, until its content is no longer the one with `hash`: null for a deleted file, which `content` can restore. */
-  let agentEdits: { workspace: Workspace; path: string; diffs: string[]; hash: string | null; content?: Uint8Array } | undefined;
+  /**
+   * The agent's edits shown below a file that is not being edited, until its content is no longer the one with `hash`: null for
+   * a deleted file. `content` is what the restore button writes, if that is known.
+   */
+  let agentEdits: { workspace: Workspace; path: string; diffs: string[]; hash: string | null; undone: boolean; content?: Uint8Array } | undefined;
   const showsDeleted = (path: string) => agentEdits?.hash === null && agentEdits.path === path && agentEdits.workspace === viewedWorkspace;
   const sitePreview = workspacePreview({ allowsPath: allowsExport, openSample: openPreviewSample, onClose: onClosePreview, openSource, onSelectionRequest });
   function publishWorkspace(workspace?: Workspace, kind?: StoreKind) {
@@ -393,10 +396,11 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     diffText.hidden = true;
     diffText.textContent = '';
     if (agentEdits) {
-      const { diffs } = agentEdits;
+      const { diffs, hash, undone, content } = agentEdits;
       const count = (sign: string) => diffs.join('').split('\n').filter((line) => line.startsWith(sign)).length;
       const values = { count: diffs.length, added: count('+'), removed: count('-') };
       diffStatus.textContent = t(diffs.length > 1 ? 'editor.agentDiffs' : 'editor.agentDiff', values);
+      if (hash !== null && !undone && !content) diffStatus.textContent += ` · ${t('editor.revertInexact')}`;
       renderUnifiedDiff(diffText, diffs.join('\n'));
       diffText.hidden = false;
       return;
@@ -443,6 +447,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     diffButton.hidden = !edits;
     diffPanel.classList.toggle('deleted-content', edits?.hash === null);
     restoreFileButton.hidden = !edits?.content;
+    restoreFileButton.textContent = t(edits?.hash === null ? 'editor.restoreFile' : 'editor.revertFile');
     setDiffOpen(!!edits);
   }
 
@@ -856,10 +861,10 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
   };
   restoreFileButton.onclick = async () => {
     if (!agentEdits?.content) return;
-    const { workspace, path, content } = agentEdits;
-    restoreFileButton.disabled = true;
+    const { workspace, path, hash, content } = agentEdits;
+    restoreFileButton.disabled = unlockButton.disabled = true;
     try {
-      const { revision } = await workspace.writeFile(path, content, { expectHash: null, trackUndo: true });
+      const { revision } = await workspace.writeFile(path, content, { expectHash: hash, trackUndo: true });
       await showWorkspace();
       if (openedFile?.path === path && openedFile.workspace === workspace) {
         fileStatus.textContent = t('editor.restored', { path, revision });
@@ -869,7 +874,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     } catch (error) {
       fileStatus.textContent = t('editor.restoreFailed', { message: errorText(error) });
     } finally {
-      restoreFileButton.disabled = agentWriting || archiveWorking;
+      archiveBusy(archiveWorking);
     }
   };
   refreshButton.onclick = async () => {
@@ -1017,9 +1022,12 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     get unsaved() { return editing || archiveWorking; },
     /**
      * Shows a file of the agent's workspace, also when another workspace is on screen. A file that `change` deleted has only its
-     * diffs to show. Returns the reason when it cannot.
+     * diffs to show. `before` is the content hash from before the change, and `earlier` gives the content to restore, from what the
+     * file contains now. Returns the reason when it cannot.
      */
-    async openFile(path: string, change?: { line?: number; deleted: boolean; diffs: string[]; content?: Uint8Array }): Promise<string | undefined> {
+    async openFile(path: string, change?: {
+      line?: number; deleted: boolean; before: string | null; diffs: string[]; earlier: (current?: Uint8Array) => Promise<Uint8Array | undefined>;
+    }): Promise<string | undefined> {
       const workspace = activeWorkspace;
       if (editing) {
         if (path !== selectedFilePath || viewedWorkspace !== workspace) return t('editor.finishFirst');
@@ -1027,10 +1035,16 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
         return undefined;
       }
       if (!workspace) return t('editor.thatFileGone');
-      const hash = await readWorkspace(workspace, () => fileHash(workspace, path));
+      const { hash, current } = await readWorkspace(workspace, async () => {
+        const hash = fileHash(workspace, path);
+        // Unreadable content is explained by the editor.
+        const read = hash !== null && change?.diffs.length ? await workspace.readBytes(path).catch(() => undefined) : undefined;
+        return { hash, current: read?.bytes };
+      });
       // A file that is there again is not the deleted one.
       const diffs = change && change.deleted === (hash === null) ? change.diffs : [];
       if (hash === null && !diffs.length) return t('editor.thatFileGone');
+      const content = diffs.length ? await change?.earlier(current) : undefined;
       if (editing) return t('editor.finishFirst'); // unlocked during the wait
       const expanded = expandedFolders.get(workspace.id);
       if (expanded) expandTo(expanded, path);
@@ -1039,7 +1053,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
       fileFilter.value = '';
       selectedFilePath = path;
       pendingLine = change?.line ? { path, line: change.line } : undefined;
-      showAgentEdits(diffs.length ? { workspace, path, diffs, hash, content: hash === null ? change?.content : undefined } : undefined);
+      showAgentEdits(diffs.length ? { workspace, path, diffs, hash, undone: hash === change?.before, content } : undefined);
       onFileSelected();
       await showWorkspace();
       return undefined;

@@ -26,7 +26,7 @@ import { createInteraction } from './agent/interaction';
 import { latestTodos, parseTodos } from './agent/todo';
 import { answerText, changesItem, outputItems, renderOutput } from './ui/agent-output';
 import { sha256Hex } from './vfs/hash';
-import { changedFiles, deletedBytes, editDiffs } from './ui/changed-files';
+import { changedFiles, earlierContent, editDiffs, EMPTY_HASH } from './ui/changed-files';
 import { closeFence, updateMarkdown } from './ui/markdown';
 import { transcriptMarkdown } from './ui/transcript';
 import { highlightBlock } from './tools/code-highlight';
@@ -542,7 +542,7 @@ test('changed files: first changed line and undone changes', async () => {
     return [...target.querySelectorAll('li')].map((li) => [li.textContent, li.querySelector('button')?.dataset.line ?? Boolean(li.querySelector('button'))]);
   };
   const lines = [t('changes.edited', { path: 'e.js' }), t('changes.deleted', { path: 'd.js' }), t('changes.moved', { from: 'from.js', to: 'to.js' }), t('changes.created', { path: 'n.js' })];
-  const applied = [[lines[0], '9'], [lines[1], false], [lines[2], true], [lines[3], true]];
+  const applied = [[lines[0], '9'], [lines[1]! + t('changes.notSaved'), false], [lines[2], true], [lines[3], true]];
   eq(shown({ 'e.js': 'e2', 'n.js': 'n1', 'to.js': 'm' }), applied, 'as the turn left them, at the line of the last edit');
   eq(shown({ 'e.js': 'e1', 'n.js': 'n2', 'd.js': 'other', 'to.js': 'x' }), applied, 'a later change is not an undo');
   eq(shown(), applied, 'without a workspace nothing counts as undone');
@@ -578,7 +578,7 @@ test('changed files: first changed line and undone changes', async () => {
     return result([['x', await sha256Hex(new TextEncoder().encode(text)), null]], { lines: [{ path: 'x', line: 1, diff: logged(unified.slice(unified.indexOf('@@ '))) }] });
   };
   const restored = async (...messages: AgentMessage[]) => {
-    const bytes = await deletedBytes(messages, changedFiles(messages)[0]!);
+    const bytes = await earlierContent(messages, changedFiles(messages)[0]!);
     return bytes && new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
   };
   for (const content of [
@@ -591,6 +591,44 @@ test('changed files: first changed line and undone changes', async () => {
   const last = await deletion('last\n');
   const { before } = changedFiles([last])[0]!;
   eq(await restored(result([['x', 'x0', before[0]!.hash]], { lines: [{ path: 'x', line: 1, diff: '-first\n+last\n' }] }), last), 'last\n', 'as it was when it was deleted');
+
+  // Why a deleted file does not open.
+  eq(await sha256Hex(new Uint8Array()), EMPTY_HASH, 'the hash of an empty file');
+  const reason = (...messages: AgentMessage[]) => {
+    const target = document.createElement('div');
+    renderOutput(target, changesItem(messages), (value) => value);
+    return target.querySelector('small')?.textContent;
+  };
+  eq([
+    reason(result([['x', EMPTY_HASH, null]])), reason(result([['x', 'x0', null]], { lines: [{ path: 'x', line: 1 }] })), reason(result([['x', 'x0', null]])),
+    reason(result([['x', 'x0', null], ['y', null, 'x0']]), result([['y', 'x0', 'y1']])), reason(last), reason(edited),
+  ], [t('changes.wasEmpty'), t('changes.tooLong'), t('changes.notSaved'), t('changes.notSaved'), undefined, undefined], 'the reason is given');
+
+  // Undoing the edits of a turn: the exact bytes from before it, or nothing.
+  const bytesOf = (value: string) => new TextEncoder().encode(value);
+  const edit = async (from: string, to: string, logged = (diff: string): string | undefined => diff) => {
+    const { unified } = await engine.diff(from, to);
+    return result([['x', await sha256Hex(bytesOf(from)), await sha256Hex(bytesOf(to))]], { lines: [{ path: 'x', line: 1, diff: logged(unified.slice(unified.indexOf('@@ '))) }] });
+  };
+  const undo = async (now: string | undefined, ...messages: AgentMessage[]) => {
+    const bytes = await earlierContent(messages, changedFiles(messages)[0]!, now === undefined ? undefined : bytesOf(now));
+    return bytes && new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes);
+  };
+  const hunks = text(60, 3).replace('line 50\n', 'other\nmore\n');
+  for (const [from, to] of [
+    [text(60), text(60, 30)], [text(60), hunks], [hunks, text(60)], [text(3), ''], ['', text(3)], ['a\nb', 'a\nB'], ['a\nb\n', 'a\nb'], ['a\nb', 'a\nb\n'], ['one', 'two\n'],
+    ['a\r\nb\r\nc\r\n', 'a\r\nB\r\nc\r\n'], ['a\r\nb\nc\r\n', 'a\nb\r\nd\n'], ['a\r\nb\r\n', 'a\nb\n'], ['\uFEFFa\nb\n', 'a\nb\n'], ['\uFEFFa\nb\n', '\uFEFFa\nc\n'],
+    ['-- a\n++ b\n@@ -1 +1 @@\n\n', '++ a\n-- b\n@@ -2 +2 @@\n'], ['-- a\n', '++ b\n'], ['\\ No newline at end of file\n', '\\ No newline at end of file'], ['\u{1F600}\u2028-é\n', '  \t\n\n'],
+    ['a\n\n\nb\n', 'a\n\nb\n'],
+  ]) eq(await undo(to, await edit(from!, to!)), from, `undoes ${JSON.stringify([from!.slice(0, 30), to!.slice(0, 30)])}`);
+  const steps = [await edit(text(60), text(60, 20)), await edit(text(60, 20), hunks), await edit(hunks, text(61))];
+  eq(await undo(text(61), ...steps), text(60), 'every edit of the turn');
+  eq([await undo(text(62), ...steps), await undo(undefined, ...steps)], [undefined, undefined], 'not over a later change or without the file');
+  eq(await undo(text(61), steps[0]!, await edit(text(60, 20), hunks, () => undefined), steps[2]!), undefined, 'not when a diff was not logged');
+  eq(await undo('key = b\n', await edit('key = abc123\n', 'key = b\n', (diff) => diff.replace('abc123', '[redacted]'))), undefined, 'not without a secret that was removed from the log');
+  eq(await undo('a\rc', await edit('a\rb', 'a\rc')) ?? 'a\rb', 'a\rb', 'lone CR line ends: exact or not at all');
+  const hashes = await Promise.all(['one\n', 'two\n'].map((value) => sha256Hex(bytesOf(value))));
+  eq(await undo('two\n', await deletion('one\n'), result([['x', null, hashes[1]!]])), undefined, 'not a file that was deleted and made again');
 });
 
 test('transcript: a session becomes one Markdown file', async () => {

@@ -2,7 +2,7 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { ToolResultMessage } from '@earendil-works/pi-ai';
 import { t } from '../i18n';
 import type { Edit } from '../tools/agent-adapter';
-import { removedText } from '../tools/diff-view';
+import { removedText, undoDiff } from '../tools/diff-view';
 import { MUTATING } from '../tools/dispatcher';
 import { sha256Hex } from '../vfs/hash';
 import type { Change } from '../vfs/workspace';
@@ -83,14 +83,44 @@ export function editDiffs(messages: readonly AgentMessage[], { kind, path }: Cha
   return diffs;
 }
 
-/** What a deleted file contained, or undefined when the log does not have it exactly: secrets are removed there. */
-export async function deletedBytes(messages: readonly AgentMessage[], file: ChangedFile): Promise<Uint8Array | undefined> {
-  const [diff] = file.kind === 'deleted' ? editDiffs(messages, file) : [];
-  if (!diff) return undefined;
-  // Not `file.before`: the turn can have edited the file before it deleted it.
-  const deletion = writes(messages).flatMap(({ changes }) => changes).filter(({ path, after }) => path === file.path && after === null).at(-1);
-  const bytes = new TextEncoder().encode(removedText(diff));
-  return await sha256Hex(bytes) === deletion?.before ? bytes : undefined;
+/** The write that deleted `path` last: the hash of what it deleted, and what was logged about that. */
+function deletionOf(messages: readonly AgentMessage[], path: string): { before?: string | null; edit?: Edit } {
+  const write = writes(messages).filter(({ changes }) => changes.some((change) => change.path === path && change.after === null)).at(-1);
+  return { before: write?.changes.find((change) => change.path === path)?.before, edit: write?.edits.find((edit) => edit.path === path) };
+}
+
+export const EMPTY_HASH = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+
+/** Why there is nothing to show of a deleted file without a logged diff. */
+export function noContentText(messages: readonly AgentMessage[], { path }: ChangedFile): string {
+  const { before, edit } = deletionOf(messages, path);
+  if (before === EMPTY_HASH) return t('changes.wasEmpty');
+  // Without an entry the session is from before deletions were logged, or the file was moved and then edited.
+  return t(edit ? 'changes.tooLong' : 'changes.notSaved');
+}
+
+/**
+ * What a deleted file contained, or what an edited file, now with the bytes `current`, contained before the turn. Undefined
+ * when that is not known exactly: the file was changed after the turn, or a diff was not logged or had a secret removed.
+ */
+export async function earlierContent(messages: readonly AgentMessage[], file: ChangedFile, current?: Uint8Array): Promise<Uint8Array | undefined> {
+  const diffs = editDiffs(messages, file);
+  if (!diffs.length) return undefined;
+  let text: string | undefined;
+  let hash: string | null | undefined;
+  if (file.kind === 'deleted') {
+    text = removedText(diffs[0]!);
+    hash = deletionOf(messages, file.path).before; // not `file.before`: the turn can have edited the file before it deleted it
+  } else {
+    const after = writes(messages).flatMap(({ changes }) => changes).filter(({ path }) => path === file.path).at(-1)?.after;
+    if (!current || await sha256Hex(current) !== after) return undefined;
+    text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(current);
+    for (const diff of diffs.reverse()) text = text === undefined ? undefined : await undoDiff(text, diff);
+    hash = file.before[0]!.hash;
+  }
+  if (text === undefined) return undefined;
+  const bytes = new TextEncoder().encode(text);
+  return await sha256Hex(bytes) === hash ? bytes : undefined;
 }
 
 /** One line about a file, with its paths written by `show`. */

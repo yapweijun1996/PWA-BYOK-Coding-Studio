@@ -14,6 +14,17 @@ export function removedText(diff: string): string {
   return lines.replace(/\n\\ No newline at end of file\n$/, '').replace(/(^|[\r\n])-/g, '$1');
 }
 
+/** `text` as it was before the hunks of `diff`, or undefined when they do not fit. */
+export async function undoDiff(text: string, diff: string): Promise<string | undefined> {
+  try {
+    const { applyPatch, parsePatch, reversePatch } = await import('diff');
+    const before = applyPatch(text, reversePatch(parsePatch(diff)[0]!), { autoConvertLineEndings: false });
+    return before === false ? undefined : before;
+  } catch {
+    return undefined; // not loaded, or a lone CR: the engine ends a line there and this parser does not
+  }
+}
+
 export function renderUnifiedDiff(target: HTMLPreElement, diff: string) {
   const content = document.createDocumentFragment();
   let inHunk = false;

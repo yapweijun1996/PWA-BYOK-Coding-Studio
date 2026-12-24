@@ -2214,6 +2214,47 @@ async function runTools() {
   await diffBecomes(null);
   console.log('PASS the diff of a change opens with its file');
 
+  // One click takes back all edits of the turn, unless the file was changed later.
+  const restoreButton = () => evaluate(tab, "(({ hidden, disabled, textContent }) => ({ hidden, disabled, textContent }))(document.querySelector('#restore-file'))");
+  const revert = { hidden: false, disabled: false, textContent: 'Undo these changes' };
+  const longFile = (...changed) => Array.from({ length: 80 }, (_, i) => `// line ${i + 1}${changed.includes(i + 1) ? ' changed' : ''}\n`).join('');
+  const twoEdits = ['What the agent changed in 2 edits, oldest first · +2 −2', '-// line 20', '+// line 20 changed', '-// line 70', '+// line 70 changed'];
+  await openListed('src/long.js');
+  await diffBecomes(twoEdits);
+  assert.deepEqual(await restoreButton(), revert);
+  const { revision: beforeRevert } = await state(tab);
+  await click(tab, '#restore-file');
+  await editorShows('src/long.js', longFile(60));
+  await waitFor('reverted status', () => evaluate(tab, `document.querySelector('#file-status').textContent === 'Restored src/long.js · revision ${beforeRevert + 1}' && document.activeElement.id === 'unlock-file'`));
+  assert.equal(await diffShown(), null);
+  await marked(`${edited} · Undone`);
+  await openListed('src/long.js');
+  await diffBecomes(twoEdits);
+  assert.equal((await restoreButton()).hidden, true, 'nothing left to undo');
+  await openCheckpoints(tab, beforeRevert + 1);
+  await click(tab, '#undo-workspace');
+  await confirmCheckpoint(tab, beforeRevert + 2);
+  await marked(edited);
+  await editorShows('src/long.js', longFile(20, 60, 70));
+
+  await openListed('src/long.js');
+  await diffBecomes(twoEdits);
+  await click(second, '#refresh-files');
+  await chooseFile(second, 'src/long.js');
+  await click(second, '#unlock-file');
+  await setFilter(second, '#file-preview', 'mine\n');
+  await click(second, '#save-file');
+  await waitFor('saved in the other tab', () => evaluate(second, "document.querySelector('#file-status').textContent.startsWith('Saved')"));
+  assert.deepEqual(await restoreButton(), revert, 'this tab still shows the older content');
+  await click(tab, '#restore-file');
+  await waitFor('the revert is refused', () => evaluate(tab, "document.querySelector('#file-status').textContent.startsWith('Could not restore the file.')"));
+  await waitFor('the file can be edited again', () => evaluate(tab, "!document.querySelector('#unlock-file').disabled"));
+  await openListed('src/long.js');
+  await editorShows('src/long.js', 'mine\n');
+  await diffBecomes([`${twoEdits[0]} · These changes cannot be undone here: the file was changed later, or the saved copy is not exact. A checkpoint from before can bring the old content back.`, ...twoEdits.slice(1)]);
+  assert.equal((await restoreButton()).hidden, true, 'the later change is safe');
+  console.log('PASS the edits of a turn can be undone in one click, but never over a later change');
+
   // 8. A deleted file opens to the content it had, until it is back.
   const turnOf = async (text) => {
     await sendText(tab, text, 'code');
@@ -2235,8 +2276,8 @@ async function runTools() {
   await waitFor('the deletion listed and the note under review', async () => (await changesShown(tab))[0] === 'Deleted src/a.js' && await evaluate(tab, "!document.querySelector('#review').hidden"));
   await deletedShown();
   assert.equal(await evaluate(tab, "document.querySelector('#review').checkVisibility()"), true, 'the note still waits for approval');
-  const restoreButton = () => evaluate(tab, "(({ hidden, disabled }) => ({ hidden, disabled }))(document.querySelector('#restore-file'))");
-  assert.deepEqual(await restoreButton(), { hidden: false, disabled: true }, 'a restore now would invalidate the note');
+  const restore = { hidden: false, disabled: false, textContent: 'Restore this file' };
+  assert.deepEqual(await restoreButton(), { ...restore, disabled: true }, 'a restore now would invalidate the note');
   await click(tab, '#approve');
   await finished(tab);
   await deletedShown();
@@ -2254,7 +2295,7 @@ async function runTools() {
   await deletedShown();
 
   // Undo would only take back the note.
-  assert.deepEqual(await restoreButton(), { hidden: false, disabled: false });
+  assert.deepEqual(await restoreButton(), restore);
   const { revision: beforeRestore } = await state(tab);
   await click(tab, '#restore-file');
   await editorShows('src/a.js', 'export const answer = 43;\n');
