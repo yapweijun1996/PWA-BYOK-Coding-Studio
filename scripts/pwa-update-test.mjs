@@ -171,18 +171,11 @@ async function install(context, info, options) {
   assert.equal(await pageVersion(tab), `Version ${label(info)}`);
   return tab;
 }
-/** A check can share the outcome of one the page or Chrome already had in flight, so a stale result gets a few more clicks. */
 async function checkFor(tab, expected) {
-  let shown;
-  for (let attempt = 1; attempt <= 4; attempt++) {
-    await click(tab, '#check-updates');
-    await waitFor('check to finish', tab, `!${q('#check-updates')}.disabled`, 150_000);
-    shown = await text(tab, '#update-status');
-    if (shown === expected) return;
-    console.log(`check ${attempt} showed "${shown}" instead of "${expected}"; sw.js requests: ${workerRequests.slice(-6).join(', ')}; warnings: ${warnings.slice(-2).join(' | ')}`);
-    await sleep(1000);
-  }
-  throw new Error(`Check for updates kept showing "${shown}" instead of "${expected}"`);
+  await click(tab, '#check-updates');
+  await waitFor('check to finish', tab, `!${q('#check-updates')}.disabled`, 150_000);
+  assert.equal(await text(tab, '#update-status'), expected,
+    `sw.js requests: ${workerRequests.slice(-6).join(', ')}; warnings: ${warnings.slice(-2).join(' | ')}`);
 }
 async function reload(tab) {
   await evaluate(tab, 'window.beforeReload = true');
@@ -268,6 +261,16 @@ async function idleFlow(v1, v2) {
   site.down = false;
   await checkFor(tab, 'You have the latest version.');
   assert.equal(await visible(tab, '#update-app'), false);
+  // Registering can take seconds after a load; a check clicked meanwhile waits for it.
+  const early = await open(context, { url: 'about:blank' });
+  await send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `{ const { register } = ServiceWorkerContainer.prototype;
+      ServiceWorkerContainer.prototype.register = async function (...args) { await new Promise((r) => setTimeout(r, 5000)); return register.apply(this, args); }; }`,
+  }, early.sessionId);
+  await go(early, URL_APP);
+  await ready(early);
+  await checkFor(early, 'You have the latest version.');
+  await close(early);
   console.log('PASS first install, offline reload, offline page, and check results: offline, failed, up to date');
 
   // A place to return to: another provider and mode, the preview panel.

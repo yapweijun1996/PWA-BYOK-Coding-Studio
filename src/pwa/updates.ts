@@ -310,11 +310,13 @@ export function initPwa(busy: Busy) {
   let checking: Promise<boolean> | undefined;
   /** Ask the server for a new worker and wait until it is installed. False if it could not be fetched or installed. */
   const check = () => checking ??= (async () => {
-    if (!registration) return false;
     lastAttempt = Date.now();
     try {
-      await registration.update();
-      const installing = registration.installing;
+      // Registering can still be in progress just after a load.
+      const found = registration ?? await registered;
+      if (!found) return false;
+      await found.update();
+      const installing = found.installing;
       if (installing && !await reaches(installing, (state) => state !== 'installing', INSTALL_TIMEOUT_MS)) return false;
       return true;
     } catch (error) {
@@ -423,7 +425,7 @@ export function initPwa(busy: Busy) {
 
   navigator.serviceWorker.addEventListener('controllerchange', () => void refresh());
   // GitHub Pages lets browsers cache files for 10 minutes; the worker script must always be revalidated.
-  navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' })
+  const registered: Promise<ServiceWorkerRegistration | undefined> = navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' })
     // Offline, registering can fail while the installed registration is still usable.
     .catch(async (error) => {
       const existing = await navigator.serviceWorker.getRegistration();
@@ -438,9 +440,11 @@ export function initPwa(busy: Busy) {
       document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') autoCheck(); });
       window.addEventListener('online', () => void check()); // coming back online skips the gap
       setInterval(autoCheck, CHECK_INTERVAL_MS);
+      return found;
     })
     .catch((error) => {
       console.warn('SW registration failed', error);
       checkStatus.textContent = TEXT.checkFailed;
+      return undefined;
     });
 }
