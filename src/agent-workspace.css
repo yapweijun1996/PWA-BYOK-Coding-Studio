@@ -45,6 +45,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+/* Headings take focus from script to move the reading position; they are not controls, so they draw no ring. */
+:is(h2, header)[tabindex="-1"]:focus-visible { outline: none; }
 input, select { padding: .35rem .55rem; }
 input::placeholder { color: var(--muted); }
 .primary { border-color: var(--accent); background: var(--accent); color: var(--ink); }
@@ -167,6 +169,7 @@ input::placeholder { color: var(--muted); }
 .composer-status { margin: 0; color: var(--muted); font-size: .8125rem; overflow-wrap: anywhere; }
 .composer-status[data-state="ready"] { color: var(--success); }
 .composer-status[data-state="error"] { color: var(--error); font-weight: 600; }
+.composer-status[data-state="needs-key"] { color: var(--warning); }
 .files-pane { display: flex; flex-direction: column; }
 /* The sidebar is as narrow as 220px: keep the heading and its actions on one row. */
 .files-pane .pane-heading { gap: .4rem; padding-inline: .6rem; }
@@ -409,8 +412,9 @@ input::placeholder { color: var(--muted); }
 #preview-issues summary { cursor: pointer; }
 #preview-issues ul { margin: .55rem 0 .2rem; padding-inline-start: 1.15rem; }
 .agent-access { flex: none; padding: .6rem .85rem .2rem; color: var(--muted); font-size: .75rem; }
-#run-form { display: grid; flex: none; gap: .45rem; padding: .7rem .85rem; border-top: 1px solid var(--border); }
-.composer-hint, .composer-examples { color: var(--muted); font-size: .75rem; }
+#run-form { container-type: inline-size; display: grid; flex: none; gap: .45rem; padding: .6rem .85rem; border-top: 1px solid var(--border); }
+.composer-meta { display: flex; align-items: center; justify-content: space-between; gap: .65rem; min-width: 0; }
+.composer-hint { min-width: 0; color: var(--muted); font-size: .75rem; }
 #agent-prompt {
   width: 100%;
   min-width: 0;
@@ -423,28 +427,35 @@ input::placeholder { color: var(--muted); }
   background: var(--editor);
 }
 #agent-prompt::placeholder { color: var(--muted); }
-.run-actions { justify-content: end; }
+.run-actions { flex-wrap: nowrap; justify-content: end; }
 .run-actions select { margin-inline-end: auto; }
-.composer-examples summary { cursor: pointer; }
 /* Touch targets: at least 44 CSS px tall, as the PWA mobile standard asks. */
-#run, #stop, #agent-mode, #model-chip { min-height: 44px; }
+#run, #stop, #add-key, #agent-mode, #model-chip { min-height: 44px; }
 .mode-label { align-self: center; color: var(--muted); font-size: .75rem; font-weight: 650; }
 .run-actions .mode-label + select { margin-inline-end: auto; }
-.shortcut { align-self: center; color: var(--muted); font-size: .75rem; }
+.shortcut { display: none; align-self: center; color: var(--muted); font-size: .75rem; white-space: nowrap; }
+/* The hint is shown only where it fits beside Mode and Send. */
+@container (min-width: 32rem) { .shortcut { display: inline; } }
 @media (hover: none) { .shortcut { display: none; } }
 .run-actions button { min-width: 44px; }
-.composer-examples summary { display: list-item; min-height: 44px; line-height: 44px; }
-.composer-hint { display: flex; flex-wrap: wrap; align-items: center; gap: .15rem .5rem; margin: 0; }
-#model-chip { display: inline-flex; align-items: center; padding: 0 .65rem; border: 1px solid var(--border); border-radius: 999px; background: var(--panel-muted); color: var(--text); font-size: .75rem; font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.composer-hint { display: flex; justify-content: end; align-items: center; margin: 0; }
+#model-chip { min-width: 0; padding: 0 .65rem; border: 1px solid var(--border); border-radius: 999px; background: var(--panel-muted); color: var(--text); font-size: .75rem; font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 #model-chip:hover { border-color: var(--accent); }
 .composer-hint[data-state="needs-key"] #model-chip { border-color: var(--warning); }
 .composer-hint .hint-note[data-state="needs-key"] { color: var(--warning); }
-.composer-examples select { width: 100%; margin-top: .45rem; }
 .output-panel { flex: 1 0 4.5rem; min-height: 0; overflow: auto; padding: .65rem .85rem; }
-.output-panel:focus-visible { outline-offset: -2px; }
-.output-empty { color: var(--muted); font-size: .84rem; }
-.session-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .4rem .5rem; margin: 0 0 .4rem; color: var(--muted); font-size: .78rem; }
-.session-actions { display: flex; flex-wrap: wrap; gap: .35rem; margin-inline-start: auto; }
+/* A thin inset ring: visible for keyboard users (over 3:1 on --panel) without boxing in the whole conversation. */
+.output-panel:focus-visible { outline: 1px solid #7c75ba; outline-offset: -1px; }
+.output-empty { display: grid; gap: .4rem; color: var(--muted); font-size: .84rem; }
+.output-empty h3 { color: var(--text); font-size: .95rem; }
+.output-empty ul { display: grid; gap: .35rem; margin: .2rem 0 0; padding: 0; list-style: none; }
+.output-empty button { width: 100%; min-height: 44px; text-align: start; white-space: normal; }
+.session-bar { display: flex; align-items: center; gap: .5rem; margin: 0 0 .5rem; color: var(--muted); font-size: .78rem; }
+.session-meta { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 0 .75rem; overflow-wrap: anywhere; }
+.session-menu { position: fixed; inset: auto; margin: 0; padding: .3rem; border: 1px solid var(--border); border-radius: .45rem; background: var(--panel); box-shadow: 0 6px 20px rgba(0,0,0,.4); }
+.session-menu:popover-open { display: grid; gap: .3rem; }
+.session-menu button { min-width: 9rem; min-height: 44px; text-align: start; }
+.session-actions { display: flex; flex: none; gap: .35rem; }
 #session-dialog { width: min(44rem, calc(100% - 2rem)); }
 #recovery-dialog { width: min(38rem, calc(100% - 2rem)); }
 #compare-dialog { width: min(76rem, calc(100% - 2rem)); }
@@ -582,7 +593,7 @@ dialog::backdrop { background: #050810b8; }
   #storage-status { order: 1; flex-basis: 100%; }
 }
 
-#context-info { margin-inline-start: 0.75rem; color: var(--muted, #667); font-variant-numeric: tabular-nums; }
+#context-info { color: var(--muted, #667); font-variant-numeric: tabular-nums; }
 
 .todo-list { margin: 0 0 0.5rem; padding-inline-start: 1.25rem; font-size: 0.9em; }
 .todo-list li[data-status="completed"] { text-decoration: line-through; opacity: 0.7; }

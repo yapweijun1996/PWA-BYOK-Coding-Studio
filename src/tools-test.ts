@@ -801,12 +801,12 @@ const widthsFor = (space: number, split: boolean, preferred: Parameters<typeof l
 
 test('pane resize: limits hold, the middle keeps its space and preferred widths survive a narrow window', async () => {
   eq(widthsFor(1872, false, {}), [260, 420], 'no preference keeps the defaults');
-  eq(widthsFor(1872, false, { files: 50, agent: 5000 }), [200, 800], 'per pane limits');
+  eq(widthsFor(1872, false, { files: 50, agent: 5000 }), [220, 800], 'per pane limits');
   const wide = { files: 480, agent: 800 };
   eq(widthsFor(1872, false, wide), [480, 800], 'room for both');
   eq(widthsFor(1232, false, wide), [480, 392], 'the agent pane gives way first and the middle keeps 360');
   eq(widthsFor(960, false, wide), [300, 300], 'then Explorer');
-  eq(widthsFor(700, false, wide), [200, 300], 'never below the minima');
+  eq(widthsFor(700, false, wide), [220, 300], 'never below the minima');
   eq(widthsFor(1872, false, wide), [480, 800], 'preferences return when space does');
   eq(layoutPanes(1232, false, {}, paneDefaults).files.max, 452, 'an untouched agent pane keeps its default width');
 });
@@ -817,7 +817,7 @@ test('pane resize: split preview keeps 720px when the defaults leave it, else wh
   const layout = layoutPanes(1232, true, {}, narrow);
   eq([layout.files.width, layout.files.max, layout.agent.width, layout.agent.max], [230, 230, 346, 346], 'defaults are not squeezed');
   eq(widthsFor(1232, true, { agent: 700 }, narrow), [230, 346], 'widening stops at the default share');
-  eq(widthsFor(1232, true, { files: 200, agent: 700 }, narrow), [200, 376], 'the panes can trade width');
+  eq(widthsFor(1232, true, { files: 220, agent: 700 }, narrow), [220, 356], 'the panes can trade width');
 });
 
 test('pane resize: corrupt, out-of-range and blocked storage are ignored', async () => {

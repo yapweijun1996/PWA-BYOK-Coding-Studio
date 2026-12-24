@@ -1,10 +1,12 @@
-// Run against a local Vite server with the scripted mock listening on port 1234.
+// Run against a local Vite server with the scripted model server (scripts/mock-llm.mjs) listening on port 1234.
+// The app drives OpenRouter with a fake key; its requests are redirected to that server through CDP, outside the page.
 // Add --openai to use OPENAI_API_KEY from .env with a trusted loopback Vite server.
 // Add --offline to verify service-worker reload against a production build.
 // Add --preview to run just the local site preview flow.
-// Add --providers to run just the provider selection flow (fake keys; requests are answered in the page, nothing leaves the machine).
-// Add --features to run just the agent features flow (todo list, questions, plan review; needs the mock's todo, question and plan triggers).
-// Add --llm to run just the failure and retry flow (short idle watchdog and backoff; needs the mock's fail* triggers).
+// Add --providers to run just the provider selection and first-run flows (fake keys; requests are answered in the page or by
+// the interceptor, nothing leaves the machine, and no scripted server is needed).
+// Add --features to run just the agent features flow (todo list, questions, plan review; then the compact composer pane; needs the mock's todo, question, plan and slow triggers).
+// Add --llm to run just the failure and retry flow (short idle watchdog; the backoff is the product's own; needs the mock's fail* triggers).
 // Add --context to run just the context management flow (small advertised model window, needs the mock's summary and overflow triggers).
 // Add --tools to run just the tool pipeline flow (parallel reads, ordering around writes, big file reads).
 // Add --session to run just the session event log flow (needs the mock's slow and count triggers).
@@ -30,8 +32,13 @@ const llmOnly = args.includes('--llm');
 const featuresOnly = args.includes('--features');
 const providersOnly = args.includes('--providers');
 const url = new URL(args.find((arg) => !arg.startsWith('--')) ?? 'http://127.0.0.1:4178/agent-workspace.html');
-if (contextOnly) url.search = '?mockWindow=2000&mockMaxTokens=300';
-if (llmOnly) url.search = '?mockIdleMs=800&mockRetryMs=50';
+const SCRIPTED = 'http://127.0.0.1:1234/v1/chat/completions';
+const E2E_KEY = 'sk-fake-e2e';
+const E2E_MODEL = 'e2e/scripted';
+// Every provider the app can call. None of these may reach the network from a test.
+const PROVIDER_HOSTS = ['api.openai.com', 'api.anthropic.com', 'openrouter.ai'];
+const unexpected = [];
+let providerDown = false;
 let key;
 if (useOpenAI) {
   if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || url.pathname !== '/agent-workspace.html'
@@ -48,6 +55,10 @@ const profile = await mkdtemp(join(tempRoot, 'byok-agent-test-'));
 if (dirname(profile) !== tempRoot) throw new Error('Unexpected Chrome profile location');
 const browser = spawn(chrome, [
   '--headless=new', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0',
+  // Tests drive tabs that are not in front; they must keep running.
+  '--disable-renderer-backgrounding', '--disable-background-timer-throttling', '--disable-backgrounding-occluded-windows',
+  // Backstop behind the interception: only this machine resolves (--openai talks to the real provider on purpose).
+  ...(useOpenAI ? [] : ['--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost']),
   '--user-data-dir=' + profile, 'about:blank',
 ], { stdio: 'ignore' });
 const exited = new Promise((resolve) => {
@@ -94,11 +105,70 @@ async function evaluate(tab, expression) {
   return reply.result.value;
 }
 
-async function open() {
-  const { targetId } = await send('Target.createTarget', { url: url.href });
+const NEEDS_KEY = 'Add an API key to start';
+// Answers a paused provider request. The page still sees the provider's URL; the scripted server answers it.
+async function answerProvider({ requestId, request }, tab) {
+  const target = new URL(request.url);
+  const cors = { name: 'access-control-allow-origin', value: '*' };
+  const fulfill = (responseCode, headers, body = '') => send('Fetch.fulfillRequest',
+    { requestId, responseCode, responseHeaders: [cors, ...headers], body: Buffer.from(body).toString('base64') }, tab);
+  if (target.host === 'openrouter.ai') {
+    if (request.method === 'OPTIONS') {
+      return fulfill(204, [{ name: 'access-control-allow-methods', value: 'GET,POST,OPTIONS' },
+        { name: 'access-control-allow-headers', value: request.headers['Access-Control-Request-Headers'] ?? '*' }]);
+    }
+    // Asked on every load of the OpenRouter settings.
+    if (request.method === 'GET' && /^\/api\/v1\/models\/.+\/endpoints$/.test(target.pathname)) {
+      return fulfill(200, [{ name: 'content-type', value: 'application/json' }], '{"data":{"endpoints":[]}}');
+    }
+    const authorization = request.headers.Authorization ?? request.headers.authorization;
+    if (request.method === 'POST' && target.pathname === '/api/v1/chat/completions' && authorization === `Bearer ${E2E_KEY}`) {
+      return providerDown
+        ? send('Fetch.failRequest', { requestId, errorReason: 'ConnectionRefused' }, tab)
+        : send('Fetch.continueRequest', { requestId, url: SCRIPTED }, tab);
+    }
+  }
+  unexpected.push(`${request.method} ${request.url}`);
+  return send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' }, tab);
+}
+
+async function open(address = url.href, expected = 'Ready', browserContextId) {
+  const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId });
   const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
-  await waitFor('workspace ready', () => evaluate(sessionId, "document.querySelector('#status')?.textContent === 'Ready'"));
+  if (!useOpenAI) await send('Fetch.enable', { patterns: PROVIDER_HOSTS.map((host) => ({ urlPattern: `https://${host}/*` })) }, sessionId);
+  await send('Page.enable', {}, sessionId);
+  if (llmOnly) {
+    // Shorten only the app's 60 s idle watchdog, so a stalled stream ends quickly (with room for a loaded machine).
+    await send('Page.addScriptToEvaluateOnNewDocument', { source: `{
+      const real = window.setTimeout.bind(window);
+      window.setTimeout = (run, ms, ...rest) => real(run, ms === 60000 ? 3000 : ms, ...rest);
+    }` }, sessionId);
+  }
+  await send('Page.navigate', { url: address }, sessionId);
+  await waitFor('workspace ready', () => evaluate(sessionId, `document.querySelector('#status')?.textContent === ${JSON.stringify(expected)}`));
   return sessionId;
+}
+
+// Once per profile: choose OpenRouter with a fake key and a model the catalog lacks, through the app's own UI. The model is
+// seeded where the app keeps models learned from a provider listing, with the limits the test wants.
+async function setUpProvider(browserContextId) {
+  const [contextWindow, maxTokens] = contextOnly ? [2000, 300] : [8000, 1000];
+  const model = {
+    type: 'chat', id: E2E_MODEL, name: E2E_MODEL, api: 'openai-completions', baseUrl: 'https://openrouter.ai/api/v1', provider: 'openrouter',
+    reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow, maxTokens,
+  };
+  const tab = await open(url.href, NEEDS_KEY, browserContextId);
+  await evaluate(tab, `localStorage.setItem('studio-extra-models', ${JSON.stringify(JSON.stringify([model]))})`);
+  await reloadReady(tab, NEEDS_KEY);
+  await evaluate(tab, `{ const p = document.querySelector('#provider'); p.value = 'openrouter'; p.dispatchEvent(new Event('change')); }`);
+  await waitFor('OpenRouter settings', () => evaluate(tab,
+    `document.querySelector('#provider-key-label').textContent.startsWith('OpenRouter') && document.querySelector('#status').textContent === ${JSON.stringify(NEEDS_KEY)}`));
+  await comboChoose(tab, 'provider-model', E2E_MODEL);
+  await setFilter(tab, '#provider-key', E2E_KEY);
+  await waitFor('key saved', () => evaluate(tab, "document.querySelector('#credential-status').textContent.includes('saved encrypted')"));
+  await sleep(300);
+  const { targetInfo } = await send('Target.getTargetInfo', {}, tab);
+  await send('Target.closeTarget', { targetId: targetInfo.targetId });
 }
 
 const state = (tab) => evaluate(tab, `({
@@ -116,15 +186,46 @@ const setMode = (tab, mode) => evaluate(tab, `{
   picker.value = ${JSON.stringify(mode)};
   picker.dispatchEvent(new Event('change'));
 }`);
+// The requests the scripted mock answers.
+const TASKS = {
+  read: 'Read the file src/a.js.',
+  list: 'List the files in the root directory.',
+  search: 'Search for the text answer.',
+  create: 'Create src/note.txt with the text Reviewed.',
+  edit: 'Edit src/a.js to change the answer to 43.',
+  batch: 'Change the answer and update the note in one patch. Read src/a.js first. Use propose_patch once to set the exported answer in src/a.js to 44 and write src/note.txt with the line Batch answer recorded.',
+  delete: 'Delete src/a.js.',
+  move: 'Move src/a.js to src/answer.js.',
+};
 const propose = async (tab, task) => {
   if (!['read', 'list', 'search'].includes(task)) await setMode(tab, 'code');
   await evaluate(tab, `{
-    const example = document.querySelector('#task');
-    example.value = ${JSON.stringify(task)};
-    example.dispatchEvent(new Event('change'));
+    const prompt = document.querySelector('#agent-prompt');
+    prompt.value = ${JSON.stringify(TASKS[task])};
+    prompt.dispatchEvent(new Event('input'));
     document.querySelector('#run').click();
   }`);
 };
+const pressKey = async (tab, key, code, windowsVirtualKeyCode) => {
+  const event = { key, code, windowsVirtualKeyCode, ...(key === 'Enter' ? { text: '\r' } : {}) };
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', ...event }, tab);
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event }, tab);
+};
+const shown = (tab, selector) => evaluate(tab, `document.querySelector(${JSON.stringify(selector)}).getClientRects().length > 0`);
+const height = (tab, selector) => evaluate(tab, `Math.round(document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect().height)`);
+const focused = (tab) => evaluate(tab, 'document.activeElement.id');
+const menuState = (tab) => evaluate(tab, `({
+  open: document.querySelector('#session-menu').matches(':popover-open'),
+  expanded: document.querySelector('#session-menu-button').getAttribute('aria-expanded'),
+})`);
+// History and Export log sit behind the session menu button.
+async function chooseSessionAction(tab, selector) {
+  await switchPanel(tab, 'agent');
+  await click(tab, '#session-menu-button');
+  assert.equal(await shown(tab, selector), true, `${selector} is offered by the menu`);
+  await click(tab, selector);
+  assert.equal((await menuState(tab)).open, false, 'the menu closes after a choice');
+}
 const switchPanel = (tab, panel) => click(tab, `.panel-links [data-panel="${panel}"]`);
 async function sendPrompt(tab, text, modifier = 'Control') {
   assert.equal(await evaluate(tab, `(() => {
@@ -173,7 +274,7 @@ async function selectOpenAI(tab) {
     provider.dispatchEvent(new Event('change'));
   }`);
   await waitFor('OpenAI workspace', () => evaluate(tab,
-    "document.querySelector('#provider').value === 'openai' && document.querySelector('#status').textContent === 'Ready'"));
+    `document.querySelector('#provider').value === 'openai' && document.querySelector('#status').textContent === ${JSON.stringify(NEEDS_KEY)}`));
   assert.equal(await evaluate(tab, "document.querySelector('#provider-key').value === ''"), true);
 }
 
@@ -194,7 +295,7 @@ async function openAIStorage(tab) {
 }
 
 async function runOpenAI() {
-  const tab = await open();
+  const tab = await open(url.href, NEEDS_KEY);
   await selectOpenAI(tab);
   await evaluate(tab, "document.querySelector('#provider-key').focus()");
   await send('Input.insertText', { text: key }, tab);
@@ -228,7 +329,6 @@ async function runOpenAI() {
   assert.equal(/approvalId|argsHash|workspaceId/.test(applied.result), false);
 
   const reopened = await open();
-  await selectOpenAI(reopened);
   const persisted = await openAIStorage(reopened);
   assert.equal(persisted.revision, 2);
   assert.equal(/^export const answer = 44;?$/.test(persisted.answer?.trim() ?? ''), true);
@@ -286,9 +386,9 @@ const zipPaths = (tab) => evaluate(tab,
 
 async function runWorkspaceFiles(sourceTab) {
   // Add a harmless excluded path to the temporary test profile. It references an existing fixture blob.
-  await evaluate(sourceTab, `navigator.locks.request('byok-ws:byok-agent-demo', async () => {
+  await evaluate(sourceTab, `navigator.locks.request('byok-ws:byok-agent-demo-openai', async () => {
     const root = await navigator.storage.getDirectory();
-    const workspace = await root.getDirectoryHandle('byok-agent-demo');
+    const workspace = await root.getDirectoryHandle('byok-agent-demo-openai');
     const file = await workspace.getFileHandle('manifest');
     const manifest = JSON.parse(await (await file.getFile()).text());
     manifest.files['secrets/examples/preview-fixture.txt'] = manifest.files['src/a.js'];
@@ -324,7 +424,7 @@ async function runWorkspaceFiles(sourceTab) {
   await mkdir(downloads);
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads });
   await click(tab, '#export-zip');
-  const zip = join(downloads, `byok-agent-demo-r${sourceRevision}.zip`);
+  const zip = join(downloads, `byok-agent-demo-openai-r${sourceRevision}.zip`);
   const bytes = await waitFor('complete ZIP download', async () => {
     const archive = await readFile(zip).catch((error) => {
       if (error.code !== 'ENOENT') throw error;
@@ -581,9 +681,9 @@ async function runTextFormatEditing() {
   const original = '\uFEFFfirst\r\nsecond\nthird\r\n';
   const source = await open();
   // Seed exact bytes that cannot be entered directly through a browser textarea.
-  await evaluate(source, `navigator.locks.request('byok-ws:byok-agent-demo', async () => {
+  await evaluate(source, `navigator.locks.request('byok-ws:byok-agent-demo-openai', async () => {
     const root = await navigator.storage.getDirectory();
-    const workspace = await root.getDirectoryHandle('byok-agent-demo');
+    const workspace = await root.getDirectoryHandle('byok-agent-demo-openai');
     const file = await workspace.getFileHandle('manifest');
     const manifest = JSON.parse(await (await file.getFile()).text());
     const bytes = new TextEncoder().encode(${JSON.stringify(original)});
@@ -610,7 +710,7 @@ async function runTextFormatEditing() {
     "document.querySelector('#file-status').textContent.startsWith('Saved src/line-endings.txt')"));
   const saved = await evaluate(tab, `(async () => {
     const root = await navigator.storage.getDirectory();
-    const workspace = await root.getDirectoryHandle('byok-agent-demo');
+    const workspace = await root.getDirectoryHandle('byok-agent-demo-openai');
     const manifest = JSON.parse(await (await (await workspace.getFileHandle('manifest')).getFile()).text());
     const { hash } = manifest.files[${JSON.stringify(path)}];
     const blobs = await workspace.getDirectoryHandle('blob');
@@ -672,13 +772,12 @@ async function runComposer() {
   await sendPrompt(tab, 'List the files.', 'None');
   assert.match((await finished(tab)).result, /"name":"src"/);
   assert.equal(await evaluate(tab, "document.querySelector('#sent-prompt').textContent"), 'List the files.', 'plain Enter sends');
-  await send('Network.enable', {}, tab);
-  await send('Network.setBlockedURLs', { urls: ['http://127.0.0.1:1234/v1/*'] }, tab);
+  providerDown = true;
   await sendPrompt(tab, request);
   assert.equal((await finished(tab)).status, 'Agent failed');
   assert.equal(await evaluate(tab, "document.querySelector('#agent-prompt').value"), request);
   assert.equal(await evaluate(tab, "document.querySelector('#run').textContent"), 'Retry');
-  await send('Network.setBlockedURLs', { urls: [] }, tab);
+  providerDown = false;
   await click(tab, '#run');
   assert.match((await finished(tab)).result, /"name":"src"/);
 
@@ -936,11 +1035,11 @@ const readLog = (tab) => evaluate(tab, `new Promise((resolve, reject) => {
   };
 })`);
 const sessionText = (tab) => evaluate(tab, "document.querySelector('#session-info').textContent");
-async function reloadReady(tab) {
+async function reloadReady(tab, expected = 'Ready') {
   await send('Page.enable', {}, tab);
   await send('Page.reload', {}, tab);
   await waitFor('reloaded workspace and session', () => evaluate(tab,
-    `['Ready', 'Session unavailable'].includes(document.querySelector('#status')?.textContent)
+    `[${JSON.stringify(expected)}, 'Session unavailable'].includes(document.querySelector('#status')?.textContent)
       && !/Opening/.test(document.querySelector('#session-info')?.textContent ?? 'Opening')`));
 }
 async function sendText(tab, text, mode = 'ask') {
@@ -971,10 +1070,14 @@ const comboChips = (tab, id) => evaluate(tab, `[...document.getElementById(${JSO
 const comboRemoveChip = (tab, id, value) => evaluate(tab, `document.getElementById(${JSON.stringify(id)}).closest('.combo').querySelector('button[data-remove=${JSON.stringify(value)}]').click()`);
 
 async function runProviders() {
-  const tab = await open();
+  const tab = await open(url.href, NEEDS_KEY);
   const pick = async (value) => {
     await evaluate(tab, `{ const p = document.querySelector('#provider'); p.value = ${JSON.stringify(value)}; p.dispatchEvent(new Event('change')); }`);
-    await waitFor('workspace ready', () => evaluate(tab, "document.querySelector('#status').textContent === 'Ready'"));
+    // A real provider without a key is never shown as Ready.
+    await waitFor('workspace ready', () => evaluate(tab, `(() => {
+      const needsKey = !document.querySelector('#provider-key').value.trim();
+      return document.querySelector('#status').textContent === (needsKey ? ${JSON.stringify(NEEDS_KEY)} : 'Ready');
+    })()`));
   };
   const fill = (selector, text) => evaluate(tab, `{ const el = document.querySelector(${JSON.stringify(selector)}); el.value = ${JSON.stringify(text)}; el.dispatchEvent(new Event('input')); }`);
   const visible = (selector) => evaluate(tab, `!document.querySelector(${JSON.stringify(selector)}).closest('[hidden]') && !document.querySelector(${JSON.stringify(selector)}).hidden`);
@@ -1020,10 +1123,14 @@ async function runProviders() {
     assert.match(await evaluate(tab, "document.querySelector('#agent-hint .hint-note').textContent"), new RegExp(`Add your ${c.label} API key`));
     assert.match(await evaluate(tab, "document.querySelector('#model-chip').textContent"), new RegExp(`^${c.label} · ${c.model.replace(/[.]/g, '\\.')}`));
     assert.match(await evaluate(tab, "document.querySelector('#run').title"), /API key in Settings first/);
+    assert.equal(await evaluate(tab, "document.querySelector('#status').dataset.state"), 'needs-key');
+    assert.equal(await evaluate(tab, "!document.querySelector('#add-key').hidden && document.querySelector('#run').hidden"), true, 'Add API key takes the place of Send');
     await fill('#provider-key', 'sk-fake-' + c.value);
     assert.equal(await evaluate(tab, "document.querySelector('#agent-hint').dataset.state"), '', 'typing the key clears the warning');
     assert.equal(await evaluate(tab, "document.querySelector('#agent-hint .hint-note').textContent"), '');
     assert.match(await evaluate(tab, "document.querySelector('#run').title"), /^Send \(Enter; Shift\+Enter/);
+    assert.equal(await evaluate(tab, "document.querySelector('#status').textContent"), 'Ready');
+    assert.equal(await evaluate(tab, "document.querySelector('#add-key').hidden && !document.querySelector('#run').hidden"), true);
     await switchPanel(tab, 'agent').catch(() => undefined);
     await evaluate(tab, 'window.__calls.length = 0');
     await sendText(tab, 'List the files.', 'ask');
@@ -1048,8 +1155,7 @@ async function runProviders() {
   await pick('openai');
   assert.equal(await evaluate(tab, "document.querySelector('#provider-key').value"), 'sk-fake-openai');
   assert.match(await evaluate(tab, "document.querySelector('#provider-saved').textContent"), /Anthropic.*OpenRouter|OpenRouter.*Anthropic/);
-  await pick('mock');
-  assert.equal(await evaluate(tab, "document.querySelector('#provider-fields').hidden"), true, 'the mock has no key field');
+  assert.deepEqual(await evaluate(tab, "[...document.querySelector('#provider').options].map((o) => o.value)"), ['openai', 'anthropic', 'openrouter'], 'there is no mock option');
   await pick('anthropic');
   assert.equal(await evaluate(tab, "document.querySelector('#provider-key').value"), 'sk-fake-anthropic');
   const stored = await evaluate(tab, `(async () => {
@@ -1101,7 +1207,8 @@ async function runProviders() {
   await click(tab, '#forget-keys');
   await waitFor('device deletion confirmed', () => evaluate(tab, "document.querySelector('#credential-status').textContent.includes('removed from this device')"));
   assert.equal(await evaluate(tab, "document.querySelector('#provider-key').value"), '');
-  await reloadReady(tab);
+  assert.equal(await evaluate(tab, "!document.querySelector('#add-key').hidden && document.querySelector('#run').hidden"), true, 'removing the saved keys brings Add API key back at once');
+  await reloadReady(tab, NEEDS_KEY);
   await installStub();
   await click(tab, '#open-settings');
   await pick('anthropic');
@@ -1219,7 +1326,9 @@ async function runProviders() {
   assert.equal(await evaluate(tab, "document.activeElement.id"), 'provider-model', 'focused on the model, since the key is there');
   await evaluate(tab, "document.querySelector('#settings-dialog').close()");
   await switchPanel(tab, 'agent').catch(() => undefined);
-  const sizes = await evaluate(tab, `Object.fromEntries(['#run', '#stop', '#agent-mode', '#model-chip', '.composer-examples summary'].map((s) => [s, Math.round(document.querySelector(s).getBoundingClientRect().height)]))`);
+  // Stop is only shown during a run (measured in runComposerPane), as are Add API key and the examples in their own states.
+  const sizes = await evaluate(tab, `Object.fromEntries(['#run', '#agent-mode', '#model-chip'].map((s) => [s, Math.round(document.querySelector(s).getBoundingClientRect().height)]))`);
+  assert.equal(await shown(tab, '#stop'), false, 'no Stop while idle');
   assert.equal(await evaluate(tab, "document.querySelector('label[for=agent-mode]').offsetParent !== null && document.querySelector('label[for=agent-mode]').textContent"), 'Mode', 'the mode has a visible label');
   assert.match(await evaluate(tab, "document.querySelector('#send-shortcut').textContent"), /^Enter to send/);
   assert.equal(await evaluate(tab, "document.querySelector('#status').getBoundingClientRect().bottom <= document.querySelector('#agent-prompt').getBoundingClientRect().top"), true, 'the status sits directly above the prompt');
@@ -1243,6 +1352,150 @@ async function runProviders() {
   await finished(tab);
   assert.equal((await body()).model, 'claude-next-9');
   console.log('PASS a typed model name that no list knows is kept, requested and saved');
+  await runFirstRun();
+}
+
+const viewportOf = (tab, width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }, tab);
+// Mode and Send share one row, and an empty session still has room to read.
+async function assertCompactPane(tab, primary) {
+  const layout = await evaluate(tab, `(() => {
+    const box = (s) => document.querySelector(s).getBoundingClientRect().toJSON();
+    return {
+      mode: box('#agent-mode'), action: box(${JSON.stringify(primary)}), row: box('.run-actions'), pane: box('#agent-pane'),
+      output: document.querySelector('.output-panel').clientHeight,
+      meta: box('.composer-meta').height,
+      sessionTops: ['#new-session', '#session-menu-button'].map((s) => Math.round(box(s).top)),
+      overflow: document.querySelector('#agent-pane').scrollWidth - document.querySelector('#agent-pane').clientWidth,
+      rows: document.querySelector('#agent-prompt').rows,
+    };
+  })()`);
+  assert.ok(Math.abs(layout.mode.top - layout.action.top) < 2, `Mode and ${primary} share a row`);
+  assert.ok(layout.row.height <= 48, `the actions row is ${layout.row.height}px tall`);
+  assert.ok(layout.meta <= 48, `status and model share one row (${layout.meta}px)`);
+  assert.ok(layout.action.right <= layout.pane.right, 'nothing is pushed out of the pane');
+  assert.equal(layout.sessionTops[0], layout.sessionTops[1]);
+  assert.equal(layout.overflow, 0);
+  assert.equal(layout.rows, 2);
+  assert.ok(layout.output >= 200, `conversation area is ${layout.output}px at 1280x720`);
+}
+
+async function runComposerPane() {
+  const { browserContextId } = await send('Target.createBrowserContext', {});
+  await setUpProvider(browserContextId);
+  const tab = await open(url.href, 'Ready', browserContextId);
+  await viewportOf(tab, 1280, 720);
+  assert.equal(await shown(tab, '#output-empty'), true);
+  await assertCompactPane(tab, '#run');
+
+  // An example fills the prompt and waits for the user.
+  const labels = await evaluate(tab, "[...document.querySelectorAll('#examples button')].map((b) => b.textContent)");
+  assert.ok(labels.length >= 3);
+  assert.ok(!labels.some((label) => /delete|move/i.test(label)), 'no destructive starter');
+  assert.ok(await height(tab, '#examples button') >= 44);
+  await click(tab, '#examples li:nth-child(3) button');
+  assert.equal(await evaluate(tab, "document.querySelector('#agent-prompt').value"), 'Change the exported answer in src/a.js to 43.');
+  assert.equal(await evaluate(tab, "document.querySelector('#agent-mode').value"), 'code', 'an editing example selects Code');
+  assert.equal(await focused(tab), 'agent-prompt');
+  await sleep(300);
+  assert.equal(await evaluate(tab, "document.querySelector('#sent-prompt').hidden"), true, 'choosing an example sends nothing');
+  assert.equal((await readLog(tab)).events.filter((event) => event.type === 'turn/start').length, 0);
+  console.log('PASS an example request fills the prompt without sending it');
+
+  // Stop takes the place of Send during a run, and focus follows.
+  await setMode(tab, 'ask');
+  await setFilter(tab, '#agent-prompt', 'Give a slow reply.');
+  await evaluate(tab, "document.querySelector('#run').focus()");
+  await pressKey(tab, 'Enter', 'Enter', 13);
+  await waitFor('partial reply streaming', async () => /partial/.test((await state(tab)).result));
+  assert.equal(await shown(tab, '#run'), false, 'Send is hidden during a run');
+  assert.equal(await shown(tab, '#stop'), true);
+  assert.ok(await height(tab, '#stop') >= 44);
+  assert.equal(await focused(tab), 'stop', 'focus moves from Send to Stop');
+  assert.equal(await shown(tab, '#output-empty'), false);
+  await assertCompactPane(tab, '#stop');
+  await pressKey(tab, 'Enter', 'Enter', 13);
+  assert.equal((await finished(tab)).status, 'Stopped');
+  assert.equal(await shown(tab, '#run'), true);
+  assert.equal(await shown(tab, '#stop'), false);
+  assert.equal(await focused(tab), 'agent-prompt', 'focus returns to the prompt');
+  assert.equal(await shown(tab, '#output-empty'), false, 'a conversation replaces the empty state');
+  await reloadReady(tab);
+  assert.equal(await shown(tab, '#output-empty'), false, 'also when it is restored');
+  await click(tab, '#new-session');
+  await waitFor('empty state is back', () => shown(tab, '#output-empty'));
+  console.log('PASS Stop replaces Send during a run and the empty state follows the conversation');
+
+  // The session menu: keyboard open, Escape, outside click.
+  assert.equal(await shown(tab, '#open-session-history'), false);
+  await evaluate(tab, "document.querySelector('#session-menu-button').focus()");
+  await pressKey(tab, 'Enter', 'Enter', 13);
+  await waitFor('menu open', async () => (await menuState(tab)).expanded === 'true');
+  assert.equal(await focused(tab), 'open-session-history');
+  assert.equal(await shown(tab, '#export-session-log'), true);
+  await pressKey(tab, 'Escape', 'Escape', 27);
+  await waitFor('menu closed', async () => (await menuState(tab)).expanded === 'false');
+  assert.equal(await focused(tab), 'session-menu-button', 'Escape returns focus');
+  await click(tab, '#session-menu-button');
+  await waitFor('menu open again', async () => (await menuState(tab)).open);
+  const point = await evaluate(tab, "(() => { const r = document.querySelector('#agent-heading').getBoundingClientRect(); return { x: r.x + 4, y: r.y + 4 }; })()");
+  for (const type of ['mousePressed', 'mouseReleased']) await send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 }, tab);
+  await waitFor('outside click closes', async () => !(await menuState(tab)).open);
+  await chooseSessionAction(tab, '#open-session-history');
+  await waitFor('history dialog', () => evaluate(tab, "document.querySelector('#session-dialog').open"));
+  await click(tab, '#close-session-dialog');
+  await waitFor('focus back on the menu button', async () => (await focused(tab)) === 'session-menu-button');
+  console.log('PASS the session menu opens, closes with Escape or an outside click, and returns focus');
+}
+
+// A first visit: no key anywhere.
+async function runFirstRun() {
+  const { browserContextId } = await send('Target.createBrowserContext', {});
+  const tab = await open(url.href, NEEDS_KEY, browserContextId);
+  await switchPanel(tab, 'agent');
+  await viewportOf(tab, 1280, 720);
+  const providerValue = () => evaluate(tab, "document.querySelector('#provider').value");
+  const status = () => evaluate(tab, "({ text: document.querySelector('#status').textContent, state: document.querySelector('#status').dataset.state })");
+  assert.equal(await evaluate(tab, "[...document.querySelector('#provider').options].some((o) => o.value === 'mock')"), false, 'no mock option');
+  assert.equal(await providerValue(), 'openai');
+  assert.deepEqual(await status(), { text: NEEDS_KEY, state: 'needs-key' });
+  assert.equal(await evaluate(tab, "document.querySelector('#agent-hint').dataset.state"), 'needs-key');
+  assert.equal(await shown(tab, '#run'), false);
+  assert.equal(await shown(tab, '#add-key'), true);
+  assert.equal(await evaluate(tab, "document.querySelector('#add-key').classList.contains('primary')"), true);
+  assert.ok(await height(tab, '#add-key') >= 44);
+  await assertCompactPane(tab, '#add-key');
+  const prompts = [];
+  for (let i = 0; i < await evaluate(tab, "document.querySelectorAll('#examples button').length"); i++) {
+    await evaluate(tab, `document.querySelectorAll('#examples button')[${i}].click()`);
+    prompts.push(await evaluate(tab, "document.querySelector('#agent-prompt').value"));
+  }
+  assert.ok(prompts.length >= 3 && prompts.every((text) => text.includes('src/a.js') && !/delete|move/i.test(text)), prompts.join(' | '));
+  assert.equal(await evaluate(tab, "document.querySelector('#sent-prompt').hidden"), true);
+
+  await click(tab, '#add-key');
+  assert.equal(await evaluate(tab, "document.querySelector('#settings-dialog').open"), true);
+  assert.equal(await focused(tab), 'provider-key');
+  await send('Input.insertText', { text: 'sk-fake-first' }, tab);
+  assert.deepEqual(await status(), { text: 'Ready', state: 'ready' });
+  await setFilter(tab, '#provider-key', '');
+  assert.deepEqual(await status(), { text: NEEDS_KEY, state: 'needs-key' });
+  await setFilter(tab, '#provider-key', 'sk-fake-first');
+  await click(tab, '#settings-dialog button');
+  await waitFor('focus on the prompt', async () => (await focused(tab)) === 'agent-prompt');
+  assert.equal(await shown(tab, '#add-key'), false);
+  assert.equal(await shown(tab, '#run'), true);
+
+  // The provider that has a saved key is chosen on the next visit.
+  await setFilter(tab, '#provider-key', '');
+  await evaluate(tab, `{ const p = document.querySelector('#provider'); p.value = 'anthropic'; p.dispatchEvent(new Event('change')); }`);
+  await waitFor('Anthropic workspace', async () => (await status()).text === NEEDS_KEY);
+  await setFilter(tab, '#provider-key', 'sk-fake-first-anthropic');
+  await waitFor('key saved', () => evaluate(tab, "document.querySelector('#credential-status').textContent.includes('saved encrypted')"));
+  await send('Page.enable', {}, tab);
+  await send('Page.reload', {}, tab);
+  await waitFor('Anthropic selected after reload', () => evaluate(tab,
+    "document.querySelector('#provider')?.value === 'anthropic' && document.querySelector('#status').textContent === 'Ready'"));
+  console.log('PASS a first visit offers no mock, asks for a key instead of showing Ready, and prefers a provider with a saved key');
 }
 
 async function runFeatures() {
@@ -1346,6 +1599,8 @@ async function runFeatures() {
   assert.equal(results[1].isError, true, 'the write was refused');
   assert.equal(after.reviewing, false);
   console.log('PASS an approved plan does not let Plan mode write');
+  // Needs the scripted server, so it lives here and not in --providers (which `npm run test:ui` runs without one).
+  await runComposerPane();
 }
 
 async function runLlm() {
@@ -1374,7 +1629,7 @@ async function runLlm() {
   // 2. A server error backs off from the base delay.
   r = await run('fail500 once');
   assert.match(r.done.result, /pong/);
-  assert.deepEqual(retries(r.events), [['SERVER_ERROR', 50, 500]]);
+  assert.deepEqual(retries(r.events), [['SERVER_ERROR', 1000, 500]]);
   console.log('PASS a 500 retries once after the base delay');
 
   // 3. A stalled stream ends as TIMEOUT through the idle watchdog and is retried.
@@ -1401,7 +1656,7 @@ async function runLlm() {
   // 6. A persistent server failure stops after the cap: three retries, four attempts.
   r = await run('fail503 always');
   assert.equal(r.done.status, 'Agent failed');
-  assert.deepEqual(retries(r.events), [['SERVER_ERROR', 50, 503], ['SERVER_ERROR', 100, 503], ['SERVER_ERROR', 200, 503]]);
+  assert.deepEqual(retries(r.events), [['SERVER_ERROR', 1000, 503], ['SERVER_ERROR', 2000, 503], ['SERVER_ERROR', 4000, 503]]);
   assert.equal(of(r.events, 'assistant/attempt').length, 4);
   console.log('PASS retries stop at the cap with exponential backoff');
 
@@ -1628,17 +1883,17 @@ async function runSession() {
   const sessionDownloads = join(profile, 'session-history-downloads');
   await mkdir(sessionDownloads, { recursive: true });
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: sessionDownloads }, tab);
-  await click(tab, '#export-session-log');
+  await chooseSessionAction(tab, '#export-session-log');
   const exported = await waitFor('session log export downloaded', async () => {
     const files = (await readdir(sessionDownloads)).filter((name) => name.endsWith('.json'));
     if (!files.length) return false;
     return JSON.parse(await readFile(join(sessionDownloads, files[0]), 'utf8'));
   });
   assert.equal(exported.recording, 1);
-  assert.equal(exported.workspaceId, 'byok-agent-demo');
+  assert.equal(exported.workspaceId, 'byok-agent-demo-openai');
   assert.equal(exported.events[0].type, 'session/start');
   assert.equal(exported.events.at(-1).type, 'turn/end');
-  await click(tab, '#open-session-history');
+  await chooseSessionAction(tab, '#open-session-history');
   await waitFor('session history journal', () => evaluate(tab, `(() => {
     return document.querySelector('#session-dialog').open
       && document.querySelector('#session-history-note').textContent.includes('API keys are redacted before writing')
@@ -2076,7 +2331,7 @@ async function runPaneResize() {
   await press('files', 'End', 35);
   await becomes('End', [480, 484]);
   await press('files', 'Home', 36);
-  await becomes('Home', [200, 484]);
+  await becomes('Home', [220, 484]);
   await press('files', 'Enter', 13);
   await becomes('Enter default', [260, 484]);
   assert.equal(await evaluate(tab, `document.querySelector('${separator('agent')}').getAttribute('aria-valuenow')`), '484');
@@ -2112,7 +2367,7 @@ async function runPaneResize() {
   console.log('PASS pane separators drag, persist, reset, follow the keyboard, keep limits and hide when stacked');
 }
 
-async function runMock() {
+async function runFull() {
   if (testOfflineReload) await runOfflineReload();
   await runComposer();
   const first = await open();
@@ -2151,7 +2406,7 @@ async function runMock() {
   assert.match((await finished(first)).result, /"name":"src"/);
   await propose(first, 'search');
   assert.match((await finished(first)).result, /"line":1/);
-  console.log('PASS read, list and WASM search through the mock');
+  console.log('PASS read, list and WASM search through the scripted model');
 
   await propose(first, 'edit');
   const change = await reviewed(first);
@@ -2276,12 +2531,21 @@ try {
   await once(socket, 'open');
   socket.addEventListener('message', (event) => {
     const reply = JSON.parse(event.data);
+    if (reply.method === 'Fetch.requestPaused') {
+      // A tab that reloads or closes drops its paused requests; anything else is a broken redirect and must be seen.
+      void answerProvider(reply.params, reply.sessionId).catch((error) => {
+        if (!/Invalid InterceptionId|Session with given id not found/.test(error.message)) unexpected.push(error.message);
+      });
+      return;
+    }
     const resolve = pending.get(reply.id);
     if (resolve) {
       pending.delete(reply.id);
       resolve(reply);
     }
   });
+  // Every flow but these starts from a profile that already has a provider and a key.
+  if (!useOpenAI && !providersOnly && !args.includes('--profile')) await setUpProvider();
   if (args.includes('--profile')) {
     const { runtimeProfile } = await import('./runtime-profile.mjs');
     await runtimeProfile({ send, evaluate, waitFor, url });
@@ -2296,7 +2560,8 @@ try {
   else if (llmOnly) await runLlm();
   else if (featuresOnly) await runFeatures();
   else if (providersOnly) await runProviders();
-  else await runMock();
+  else await runFull();
+  assert.deepEqual(unexpected, [], 'no unexpected provider request');
 } finally {
   socket?.close();
   browser.kill();

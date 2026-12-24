@@ -5,7 +5,7 @@ import type { SelectionRequest } from '../tools/workspace-preview';
 export interface AgentTarget { workspace: Workspace; kind: StoreKind }
 
 export async function openWorkspace(id: string): Promise<AgentTarget> {
-  if (!navigator.locks) throw new Error('This demo requires Web Locks for safe workspace writes.');
+  if (!navigator.locks) throw new Error('This browser lacks Web Locks, which safe workspace writes need.');
   // Serialize backend discovery through the first manifest and seed, separately from VFS commit locks.
   return navigator.locks.request(`studio-open:${id}`, async () => {
     // A missing browser API can hide an entire backend from discovery. A hint may veto a switch,

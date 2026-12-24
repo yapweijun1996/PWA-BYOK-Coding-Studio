@@ -42,7 +42,7 @@ try {
   for (let i = 0; i < 120 && !ready; i++) {
     await sleep(250);
     ready = await request('POST', `/session/${id}/execute/sync`, {
-      script: "return document.querySelector('#status')?.textContent === 'Ready';", args: [],
+      script: "return ['Ready', 'Add an API key to start'].includes(document.querySelector('#status')?.textContent);", args: [],
     }).catch(() => false);
   }
   assert.equal(ready, true, 'real Safari loads agent-workspace.html and reaches Ready');

@@ -2,7 +2,7 @@
 // so an untouched pane keeps its responsive default and the stacked layout ignores both.
 export type Side = 'files' | 'agent';
 export type PaneWidths = Partial<Record<Side, number>>;
-export const PANE_LIMITS = { files: { min: 200, max: 480 }, agent: { min: 300, max: 800 } } as const;
+export const PANE_LIMITS = { files: { min: 220, max: 480 }, agent: { min: 300, max: 800 } } as const;
 export const PANE_STORAGE_KEY = 'studio-pane-widths';
 const SIDES = ['files', 'agent'] as const;
 

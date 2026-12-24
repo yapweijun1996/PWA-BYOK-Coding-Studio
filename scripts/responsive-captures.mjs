@@ -75,7 +75,7 @@ try {
   await send('Page.enable');
   await send('Emulation.setDeviceMetricsOverride', { width: 1600, height: 1100, deviceScaleFactor: 1, mobile: false });
   await send('Page.navigate', { url });
-  await waitFor('workspace ready', () => evaluate("document.querySelector('#status')?.textContent === 'Ready'"));
+  await waitFor('workspace ready', () => evaluate("['Ready', 'Add an API key to start'].includes(document.querySelector('#status')?.textContent)"));
   await evaluate("document.querySelector('#open-preview').click()");
   await evaluate("document.querySelector('#open-preview-sample').click()");
   await waitFor('sample preview rendered', () => evaluate("document.querySelector('#preview-summary')?.textContent.startsWith('Saved r1') && Boolean(document.querySelector('#preview-stage iframe'))"));
