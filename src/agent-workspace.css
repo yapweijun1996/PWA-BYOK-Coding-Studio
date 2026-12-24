@@ -610,7 +610,7 @@ footer.studio-status { padding-bottom: calc(.2rem + env(safe-area-inset-bottom))
 .agent-question { padding-inline-start: .65rem; border-inline-start: 2px solid var(--accent); }
 .agent-question .answer { color: var(--muted); }
 #result:empty { display: none; }
-#copy-answer { margin-top: .6rem; }
+#answer-actions { margin-top: .6rem; }
 #retry-workspace { margin-top: .6rem; }
 
 pre {

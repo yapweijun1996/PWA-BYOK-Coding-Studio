@@ -1631,8 +1631,8 @@ async function runFeatures() {
   await sendText(tab, 'Please offer me many options.');
   await panelOpen();
   assert.equal(await evaluate(tab, "document.querySelectorAll('#ask-panel [data-option]').length"), 8, 'nine options are refused, eight are offered');
-  const copyState = () => evaluate(tab, "(({ hidden, disabled }) => ({ hidden, disabled }))(document.querySelector('#copy-answer'))");
-  assert.equal((await copyState()).disabled, true, 'an unfinished answer cannot be copied');
+  const copyState = () => evaluate(tab, "({ hidden: document.querySelector('#answer-actions').hidden, disabled: ['#copy-answer', '#download-answer'].map((id) => document.querySelector(id).disabled) })");
+  assert.equal(JSON.stringify((await copyState()).disabled), '[true,true]', 'an unfinished answer cannot be taken');
   // Eight long options on a small phone: the panel scrolls, and Stop and Skip stay usable.
   await viewportOf(tab, 375, 600);
   await switchPanel(tab, 'agent');
@@ -1660,7 +1660,7 @@ async function runFeatures() {
     'Here is the report.',
   ];
   assert.deepEqual(await conversation(), expectedConversation);
-  assert.deepEqual(await copyState(), { hidden: false, disabled: false });
+  assert.deepEqual(await copyState(), { hidden: false, disabled: [false, false] });
   await evaluate(tab, "window.__copied = []; Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: async (text) => { window.__copied.push(text); } })");
   await click(tab, '#copy-answer');
   assert.deepEqual(await waitFor('answer copied', () => evaluate(tab, 'window.__copied.length && window.__copied')), ['Here is the report.'], 'steps and questions are not part of the answer');
@@ -1727,8 +1727,16 @@ async function runFeatures() {
   const [answer, ...more] = await evaluate(tab, 'window.__copied');
   assert.equal(more.length, 0);
   assert.match(answer, /^# Singapore\n[^]*\*\*city-state\*\*[^]*\n```js\nconst answer = 42;[^]*\n```\n[^]*<script>window\.__pwned = 1<\/script>/, 'the answer is copied as Markdown');
+  // Download saves the same text as a file.
+  const answerDownloads = join(profile, 'answer-downloads');
+  await mkdir(answerDownloads, { recursive: true });
+  await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: answerDownloads }, tab);
+  await click(tab, '#download-answer');
+  const answerFile = await waitFor('answer downloaded', async () => (await readdir(answerDownloads)).find((name) => name.endsWith('.md')));
+  assert.match(answerFile, /^answer-\d{4}-\d\d-\d\d-\d{4}\.md$/);
+  assert.equal(await readFile(join(answerDownloads, answerFile), 'utf8'), answer + '\n', 'the file has the copied text');
   await waitFor('the answer label returns', () => evaluate(tab, "document.querySelector('#copy-answer').textContent === 'Copy answer'"));
-  console.log('PASS an answer is laid out from Markdown with coloured, copyable code, can be copied whole, stays inert and fits the pane, also after a reload');
+  console.log('PASS an answer is laid out from Markdown with coloured, copyable code, can be copied or downloaded whole, stays inert and fits the pane, also after a reload');
 
   // 3. Plan review: revision, dismissal and approval. Approval selects Code mode for the user; it never grants a write.
   await sendText(tab, 'Please submit the plan.', 'plan');
@@ -2132,6 +2140,13 @@ async function runStaticPreview() {
       && document.querySelector('#compare-note').textContent.includes('saved revision r1')
       && document.querySelector('#compare-note').textContent.includes('Inert static');
   })()`));
+  const layoutDownloads = join(profile, 'layout-downloads');
+  await mkdir(layoutDownloads, { recursive: true });
+  await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: layoutDownloads }, tab);
+  await click(tab, '#save-layout-record');
+  const layoutFile = await waitFor('layout record downloaded', async () => (await readdir(layoutDownloads)).find((name) => name.endsWith('.json')));
+  assert.match(layoutFile, /^layout-.+-r1\.json$/);
+  assert.deepEqual(JSON.parse(await readFile(join(layoutDownloads, layoutFile), 'utf8')).viewports, [390, 768, 1440]);
   await click(tab, '#compare-close');
   await waitFor('comparison frames released', () => evaluate(tab, "!document.querySelector('#compare-dialog').open && !document.querySelector('#compare-frames iframe')"));
   await click(tab, '#compare-preview');

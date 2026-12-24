@@ -25,6 +25,7 @@ import { credentials } from './llm/credentials';
 import { matchesPick, openWorkspace, selectionPrompt, type AgentTarget } from './agent/workspace-target';
 import { redactValue } from './session/recorder';
 import { copyOnClick } from './ui/copy-button';
+import { downloadFile } from './ui/download';
 import { answerText, outputItems, renderOutput, type OutputItem } from './ui/agent-output';
 import type { StoreKind } from './vfs/store';
 import { Workspace } from './vfs/workspace';
@@ -67,7 +68,9 @@ const stop = document.querySelector<HTMLButtonElement>('#stop')!;
 const status = document.querySelector<HTMLElement>('#status')!;
 const connection = document.querySelector<HTMLElement>('#connection')!;
 const result = document.querySelector<HTMLElement>('#result')!;
+const answerActions = document.querySelector<HTMLElement>('#answer-actions')!;
 const copyAnswer = document.querySelector<HTMLButtonElement>('#copy-answer')!;
+const downloadAnswer = document.querySelector<HTMLButtonElement>('#download-answer')!;
 const sentPrompt = document.querySelector<HTMLElement>('#sent-prompt')!;
 const todoList = document.querySelector<HTMLElement>('#todo-list')!;
 const askPanel = document.querySelector<HTMLElement>('#ask-panel')!;
@@ -213,7 +216,7 @@ function main() {
     // One primary action at a time: Stop during a run, otherwise Add API key until there is one, otherwise Send.
     const needsKey = needsApiKey();
     stop.hidden = !running;
-    copyAnswer.disabled = running; // the answer is not complete yet
+    copyAnswer.disabled = downloadAnswer.disabled = running; // the answer is not complete yet
     addKeyButton.hidden = running || !needsKey;
     addKeyButton.disabled = providerBusy;
     run.hidden = running || needsKey;
@@ -384,9 +387,14 @@ function main() {
   };
   const renderResult = (items: OutputItem[]) => {
     renderOutput(result, items, redact);
-    copyAnswer.hidden = !answerText(result);
+    answerActions.hidden = !answerText(result);
   };
   copyOnClick(copyAnswer, () => answerText(result), result);
+  downloadAnswer.onclick = () => {
+    const now = new Date();
+    const local = new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString(); // the user's own time
+    downloadFile(`answer-${local.slice(0, 16).replace('T', '-').replace(':', '')}.md`, new Blob([`${answerText(result)}\n`], { type: 'text/markdown' }));
+  };
   const renderSession = () => {
     sentPrompt.textContent = '';
     sentPrompt.hidden = true;
@@ -515,12 +523,7 @@ function main() {
         events,
       };
       const json = JSON.stringify(redactValue(payload, secretValues()), null, 2);
-      const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `coding-studio-${payload.name}.json`;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      downloadFile(`coding-studio-${payload.name}.json`, new Blob([json], { type: 'application/json' }));
       sessionHistoryNote.textContent = t('session.exported', { count: events.length });
     } catch (error) {
       sessionHistoryNote.textContent = t('session.exportFailed', { message: errorText(error) });

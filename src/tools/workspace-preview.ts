@@ -1,4 +1,5 @@
 import { errorText, t } from '../i18n';
+import { downloadFile } from '../ui/download';
 import type { Workspace } from '../vfs/workspace';
 import { Bridge, probeScriptIsolation, projectBootstrap, type BridgeSession, type ElementPick, type ScriptGate } from './preview-bridge';
 import { isHtmlPage } from './preview-path';
@@ -300,12 +301,7 @@ export function workspacePreview({
       recordedAt: new Date().toISOString(),
       note: 'Viewport checks only; no screenshots or private content included.',
     };
-    const url = URL.createObjectURL(new Blob([JSON.stringify(record, null, 2)], { type: 'application/json' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `layout-${rendered.entry.replace(/[^a-z0-9.-]+/gi, '-')}-r${rendered.revision}.json`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    downloadFile(`layout-${rendered.entry.replace(/[^a-z0-9.-]+/gi, '-')}-r${rendered.revision}.json`, new Blob([JSON.stringify(record, null, 2)], { type: 'application/json' }));
     compareStatus.textContent = t('compare.saved');
   };
   const currentSelection = () => selection && workspace?.id === selection.workspaceId && workspace.revision === selection.revision ? selection : undefined;

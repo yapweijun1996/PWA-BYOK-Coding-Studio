@@ -253,6 +253,7 @@ export const zhCN: Record<Key, Message> = {
   'step.skipped': '你跳过了这个问题',
   'copy.code': '复制',
   'copy.answer': '复制整个回答',
+  'download.answer': '下载 .md 文件',
   'copy.done': '已复制',
   'copy.selected': '已选中，请用快捷键复制',
   'status.opening': '正在打开工作区…',

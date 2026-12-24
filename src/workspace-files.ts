@@ -9,6 +9,7 @@ import { PREVIEW_SAMPLE_ID, previewSampleFiles } from './tools/preview-sample';
 import { WasmTools } from './tools/worker-client';
 import { workspaceCheckpoints } from './tools/workspace-checkpoints';
 import { workspacePreview, type SelectionRequest } from './tools/workspace-preview';
+import { downloadFile } from './ui/download';
 import { readWorkspace } from './vfs/read-lock';
 import { IdbStore, openWorkspaceStore, openBestStore, opfsWritesSupported, type StoreKind } from './vfs/store';
 import { Workspace } from './vfs/workspace';
@@ -835,12 +836,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
         zip: await exportZip(workspace, { exclude: workspace.allPaths().filter((path) => !allowsExport(path)) }),
         revision: workspace.revision,
       }));
-      const url = URL.createObjectURL(new Blob([zip.slice().buffer], { type: 'application/zip' }));
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `${workspace.id}-r${revision}.zip`;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      downloadFile(`${workspace.id}-r${revision}.zip`, new Blob([zip.slice().buffer], { type: 'application/zip' }));
       if (request === fileRequest) fileStatus.textContent = t('files.zipReady', { revision });
     } catch (error) {
       if (request === fileRequest) fileStatus.textContent = t('files.exportFailed', { message: errorText(error) });

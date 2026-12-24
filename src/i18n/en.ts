@@ -253,6 +253,7 @@ export const en = {
   'step.skipped': 'You skipped this question',
   'copy.code': 'Copy',
   'copy.answer': 'Copy answer',
+  'download.answer': 'Download .md',
   'copy.done': 'Copied',
   'copy.selected': 'Selected: use your copy shortcut',
   'status.opening': 'Opening workspace…',
