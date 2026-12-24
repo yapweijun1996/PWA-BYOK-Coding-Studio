@@ -400,6 +400,8 @@ export function Shell() {
             </details>
           </form>
         </aside>
+        <div className="pane-resizer" data-side="files" role="separator" aria-orientation="vertical" aria-label="Resize Explorer" aria-controls="files-pane" tabIndex={0} />
+        <div className="pane-resizer" data-side="agent" role="separator" aria-orientation="vertical" aria-label="Resize agent panel" aria-controls="agent-pane" tabIndex={0} />
       </main>
       <footer className="studio-status">
         <span id="revision" className="revision" role="status">

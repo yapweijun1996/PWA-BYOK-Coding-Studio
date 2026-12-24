@@ -8,6 +8,7 @@ import { BOUNDS, headAndTail, sliceWindow } from './tools/result-bound';
 import { SpillStore } from './tools/spill-store';
 import { WasmTools } from './tools/worker-client';
 import { Combobox } from './ui/combobox';
+import { layoutPanes, PANE_STORAGE_KEY, readPaneWidths, savePaneWidths } from './ui/pane-resize';
 import { KeyStore } from './llm/key-store';
 import { Credentials } from './llm/credentials';
 import { matchesPick, openWorkspace, selectionPrompt } from './agent/workspace-target';
@@ -789,6 +790,56 @@ test('combobox: custom text can be kept, but only when the box allows it and the
   box.setOptions([{ value: 'beta/two', text: 'beta/two' }]);
   eq(box.value, 'gamma/typed-and-left', 'a custom value survives a new option list');
   host.remove();
+});
+
+// ---------- pane resize ----------
+const paneDefaults = { files: 260, agent: 420 };
+const widthsFor = (space: number, split: boolean, preferred: Parameters<typeof layoutPanes>[2], defaults = paneDefaults) => {
+  const { files, agent } = layoutPanes(space, split, preferred, defaults);
+  return [files.width, agent.width];
+};
+
+test('pane resize: limits hold, the middle keeps its space and preferred widths survive a narrow window', async () => {
+  eq(widthsFor(1872, false, {}), [260, 420], 'no preference keeps the defaults');
+  eq(widthsFor(1872, false, { files: 50, agent: 5000 }), [200, 800], 'per pane limits');
+  const wide = { files: 480, agent: 800 };
+  eq(widthsFor(1872, false, wide), [480, 800], 'room for both');
+  eq(widthsFor(1232, false, wide), [480, 392], 'the agent pane gives way first and the middle keeps 360');
+  eq(widthsFor(960, false, wide), [300, 300], 'then Explorer');
+  eq(widthsFor(700, false, wide), [200, 300], 'never below the minima');
+  eq(widthsFor(1872, false, wide), [480, 800], 'preferences return when space does');
+  eq(layoutPanes(1232, false, {}, paneDefaults).files.max, 452, 'an untouched agent pane keeps its default width');
+});
+
+test('pane resize: split preview keeps 720px when the defaults leave it, else what they leave', async () => {
+  eq(widthsFor(1872, true, { files: 480, agent: 800 }), [480, 672], '720px for editor and preview');
+  const narrow = { files: 230, agent: 346 };
+  const layout = layoutPanes(1232, true, {}, narrow);
+  eq([layout.files.width, layout.files.max, layout.agent.width, layout.agent.max], [230, 230, 346, 346], 'defaults are not squeezed');
+  eq(widthsFor(1232, true, { agent: 700 }, narrow), [230, 346], 'widening stops at the default share');
+  eq(widthsFor(1232, true, { files: 200, agent: 700 }, narrow), [200, 376], 'the panes can trade width');
+});
+
+test('pane resize: corrupt, out-of-range and blocked storage are ignored', async () => {
+  const before = localStorage.getItem(PANE_STORAGE_KEY);
+  const real = globalThis.localStorage;
+  try {
+    for (const raw of ['not json', 'null', '[]', '{"files":"300","agent":9000}', '{"files":10}']) {
+      real.setItem(PANE_STORAGE_KEY, raw);
+      eq(readPaneWidths(), {}, raw);
+    }
+    real.setItem(PANE_STORAGE_KEY, '{"files":300,"agent":1}');
+    eq(readPaneWidths(), { files: 300 }, 'each pane is validated on its own');
+    savePaneWidths({ agent: 500 });
+    eq(readPaneWidths(), { agent: 500 }, 'round trip');
+    Object.defineProperty(globalThis, 'localStorage', { get() { throw new Error('blocked'); }, configurable: true });
+    eq(readPaneWidths(), {}, 'blocked read');
+    savePaneWidths({ agent: 600 });
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', { value: real, configurable: true });
+    if (before === null) real.removeItem(PANE_STORAGE_KEY);
+    else real.setItem(PANE_STORAGE_KEY, before);
+  }
 });
 
 // ---------- runner ----------

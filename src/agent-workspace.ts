@@ -28,6 +28,7 @@ import type { StoreKind } from './vfs/store';
 import { Workspace } from './vfs/workspace';
 import type { SelectionRequest } from './tools/workspace-preview';
 import { workspaceFiles } from './workspace-files';
+import { initPaneResize } from './ui/pane-resize';
 
 const MOCK_WORKSPACE_ID = 'byok-agent-demo';
 // One workspace serves every real provider (the id keeps its first name so existing browsers keep their files).
@@ -161,6 +162,7 @@ function formatTokens(n: number): string {
 }
 
 function main() {
+  initPaneResize(document.querySelector<HTMLElement>('.workbench')!);
   const review = createChangeReview(setStatus, () => showPanel('editor'));
   let target: AgentTarget | undefined;
   let picked: SelectionRequest | undefined;
