@@ -48,9 +48,11 @@ function legacySite(from) {
   return dir;
 }
 
+const workerRequests = []; // when sw.js was asked for, to explain a failed check
 const site = { dir: '', broken: null, down: false };
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 const server = createServer((request, response) => {
+  if (request.url.endsWith('/sw.js')) workerRequests.push(`${new Date().toISOString().slice(17, 23)} ${site.down ? 'down' : 'up'}`);
   if (site.down) return request.socket.destroy();
   const path = new URL(request.url, 'http://x').pathname;
   let name = path.startsWith(BASE) ? decodeURIComponent(path.slice(BASE.length)) || 'index.html' : null;
@@ -69,6 +71,7 @@ let nextId = 0;
 const waiters = new Map();
 const navigations = new Map(); // session -> top frame navigation count
 const exceptions = [];
+const warnings = [];
 function send(method, params = {}, sessionId) {
   const id = ++nextId;
   return new Promise((resolve, reject) => {
@@ -97,6 +100,7 @@ async function startChrome() {
     const data = JSON.parse(message.data);
     if (data.id) { waiters.get(data.id)?.(data); waiters.delete(data.id); }
     if (data.method === 'Page.frameNavigated' && !data.params.frame.parentId) navigations.set(data.sessionId, (navigations.get(data.sessionId) ?? 0) + 1);
+    if (data.method === 'Runtime.consoleAPICalled' && data.params.type === 'warning') warnings.push(data.params.args.map((arg) => arg.value ?? arg.description).join(' '));
     if (data.method === 'Runtime.exceptionThrown') exceptions.push(data.params.exceptionDetails.exception?.description ?? data.params.exceptionDetails.text);
   };
 }
@@ -167,13 +171,18 @@ async function install(context, info, options) {
   assert.equal(await pageVersion(tab), `Version ${label(info)}`);
   return tab;
 }
+/** A check can share the outcome of one the page or Chrome already had in flight, so a stale result gets a few more clicks. */
 async function checkFor(tab, expected) {
-  await click(tab, '#check-updates');
-  try {
-    await waitFor(`check result "${expected}"`, tab, `${q('#update-status')}.textContent === ${JSON.stringify(expected)}`, 150_000);
-  } catch (error) {
-    throw new Error(`${error.message}\nshown: ${await text(tab, '#update-status')}`);
+  let shown;
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    await click(tab, '#check-updates');
+    await waitFor('check to finish', tab, `!${q('#check-updates')}.disabled`, 150_000);
+    shown = await text(tab, '#update-status');
+    if (shown === expected) return;
+    console.log(`check ${attempt} showed "${shown}" instead of "${expected}"; sw.js requests: ${workerRequests.slice(-6).join(', ')}; warnings: ${warnings.slice(-2).join(' | ')}`);
+    await sleep(1000);
   }
+  throw new Error(`Check for updates kept showing "${shown}" instead of "${expected}"`);
 }
 async function reload(tab) {
   await evaluate(tab, 'window.beforeReload = true');

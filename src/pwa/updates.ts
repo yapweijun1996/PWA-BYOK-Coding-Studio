@@ -317,7 +317,8 @@ export function initPwa(busy: Busy) {
       const installing = registration.installing;
       if (installing && !await reaches(installing, (state) => state !== 'installing', INSTALL_TIMEOUT_MS)) return false;
       return true;
-    } catch {
+    } catch (error) {
+      console.warn('Update check failed', error);
       return false;
     } finally {
       await refresh();
