@@ -480,6 +480,7 @@ export function Shell() {
             <h3 id="about-heading" />
             <p id="app-version" />
             <p id="update-versions" hidden />
+            <p id="update-mode" />
             <div className="actions">
               <button id="check-updates" className="compact" type="button" />
               <button id="about-update" className="compact primary" type="button" hidden />

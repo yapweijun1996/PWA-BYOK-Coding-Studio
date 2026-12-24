@@ -92,6 +92,7 @@ input::placeholder { color: var(--muted); }
 }
 .brand h1 { font-size: .9rem; font-weight: 700; }
 #update-note { flex-basis: 100%; color: var(--warning); font-size: .8rem; }
+#update-note[data-state="ready"] { color: var(--success); }
 .settings-about { display: grid; gap: .45rem; margin-top: .85rem; padding-top: .85rem; border-top: 1px solid var(--border); }
 .settings-about h3 { font-size: .9rem; }
 .dialog-body .settings-about p { margin: 0; color: var(--muted); font-size: .78rem; overflow-wrap: anywhere; }

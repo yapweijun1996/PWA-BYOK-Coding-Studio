@@ -170,8 +170,8 @@ function main() {
   let session: OpenedSession | undefined;
   let sessionError = '';
   const releases = new Map<string, () => void>();
-  // Updating reloads the page, so it waits while that would lose work.
-  initPwa(() => fileEditing ? 'draft' : providerBusy ? 'working' : promptInput.value.trim() ? 'request' : null);
+  // Updating reloads the page, so it waits while that would lose work. The update module checks the page itself for the rest.
+  initPwa(() => fileEditing ? 'draft' : providerBusy ? 'working' : null);
   // A tab owns the session it runs: the Web Lock is held until the tab closes or moves to another session.
   const claimSession = (id: string) => new Promise<boolean>((resolve) => {
     if (releases.has(id)) return resolve(true);

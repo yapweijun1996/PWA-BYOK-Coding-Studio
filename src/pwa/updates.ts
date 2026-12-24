@@ -1,6 +1,9 @@
 /// <reference types="vite/client" />
-// Installed-app behaviour: version display, service worker updates the user controls, and the pinch-zoom guard.
-// A new version downloads in the background and is applied only when the user chooses Update.
+// Installed-app behaviour: version display, service worker updates, and the pinch-zoom guard.
+// A new version downloads in the background and is applied once every open tab is idle, or at once with "Update now".
+// Only the page knows whether it is idle, so the worker never activates itself.
+
+import { credentials } from '../llm/credentials';
 
 // Build-time constants from vite.config.mjs.
 declare const __APP_VERSION__: string;
@@ -10,15 +13,17 @@ declare const __BUILD_ID__: string;
 const TEXT = {
   about: 'About',
   check: 'Check for updates',
-  update: 'Update',
+  update: 'Update now',
   updating: 'Updating…',
   retry: 'Retry update',
-  reload: 'Reload',
+  reload: 'Reload now',
+  automatic: 'Installs automatically when you are idle.',
+  updated: (version: string) => `Updated to version ${version}`,
   version: (info: string) => `Version ${info}`,
   versions: (current: string, next: string) => `Current version: ${current}. New version: ${next}.`,
   unknownVersion: 'unknown',
-  ready: 'A new version is ready.',
-  applied: 'The update is applied. Reload when you are ready.',
+  ready: 'A new version is ready. It installs when you are idle.',
+  applied: 'The update is applied. This tab reloads when you are idle.',
   failed: 'The update did not finish. Check your connection, then try again.',
   blocked: {
     draft: 'Save or cancel your file draft first, then update.',
@@ -37,10 +42,20 @@ const CHECK_INTERVAL_MS = 60 * 60_000;
 const ACTIVATE_TIMEOUT_MS = 20_000;
 const INSTALL_TIMEOUT_MS = 120_000;
 const INFO_TIMEOUT_MS = 5_000;
+const QUIET_MS = 60_000; // no key, click, touch or scroll for this long counts as idle
+const TICK_MS = 1_000;
+const NOTICE_MS = 8_000;
+// Busy tabs hold this Web Lock shared; the tab that activates an update needs it exclusively.
+const LOCK = 'byok-update';
+// sessionStorage keys: at most one automatic activation and one automatic reload per build, and where to return to.
+const ATTEMPTED = 'byok-update-attempted';
+const RELOADED = 'byok-update-reloaded';
+const RESUME = 'byok-update-resume';
 
 export type BuildInfo = { version: string; build: string };
-/** Why a reload would lose work right now, or null when it is safe. */
-export type Busy = () => keyof typeof TEXT.blocked | null;
+/** Work a reload would lose. */
+export type Work = keyof typeof TEXT.blocked;
+export type Busy = () => Work | null;
 export type UpdatePlan = 'current' | 'activate' | 'ready' | 'applied';
 
 const same = (a: BuildInfo, b: BuildInfo) => a.version === b.version && a.build === b.build;
@@ -55,16 +70,26 @@ export function planUpdate(page: BuildInfo, active: BuildInfo | null | undefined
   return active && !same(page, active) ? 'applied' : 'current';
 }
 
-/** The user chose Update: activate the waiting version, then reload once, unless that would lose work. */
-export async function applyUpdate(steps: { busy: Busy; activate: () => Promise<boolean>; reload: () => void }):
-  Promise<'reloading' | 'failed' | 'applied' | NonNullable<ReturnType<Busy>>> {
-  const before = steps.busy();
+/** Activate the waiting version, then reload once, unless that would lose work. */
+export async function applyUpdate(steps: { busy: () => Work | null | Promise<Work | null>; activate: () => Promise<boolean>; reload: () => void }):
+  Promise<'reloading' | 'failed' | 'applied' | Work> {
+  const before = await steps.busy();
   if (before) return before;
   if (!await steps.activate()) return 'failed';
   // Work may have started while the new version was activating.
-  if (steps.busy()) return 'applied';
+  if (await steps.busy()) return 'applied';
   steps.reload();
   return 'reloading';
+}
+
+/** Why an automatic update has to wait, or null when this tab is idle. */
+export function autoBlocker(tab: { work: Work | null; dialog: boolean; unsavedKey: boolean; visible: boolean; sinceInput: number }):
+  Work | 'dialog' | 'key' | 'recent-input' | null {
+  if (tab.work) return tab.work;
+  // A dialog can hold a half-typed key or a choice; a key kept only in this tab would not survive a reload.
+  if (tab.dialog) return 'dialog';
+  if (tab.unsavedKey) return 'key';
+  return tab.visible && tab.sinceInput < QUIET_MS ? 'recent-input' : null;
 }
 
 function workerInfo(worker: ServiceWorker): Promise<BuildInfo | null> {
@@ -91,6 +116,68 @@ function reaches(worker: ServiceWorker, settled: (state: ServiceWorkerState) => 
   });
 }
 
+function stored(key: string): string | null {
+  try { return sessionStorage.getItem(key); } catch { return null; }
+}
+function store(key: string, value: string | null) {
+  try {
+    if (value === null) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, value);
+  } catch {}
+}
+
+/** Where the user was before an update reload. Names of places only: never file contents, prompts or keys. */
+type Place = { from: string; panel?: string; workspace?: string; file?: string; provider?: string; mode?: string };
+
+const field = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector);
+const hasOption = (select: HTMLSelectElement, value: string) => [...select.options].some((option) => option.value === value);
+
+function savePlace(from: string) {
+  const place: Place = {
+    from,
+    panel: document.body.dataset.panel,
+    workspace: field<HTMLSelectElement>('#file-workspace')?.value,
+    file: field('.file-entry[aria-current="true"]')?.dataset.path,
+    provider: field<HTMLSelectElement>('#provider')?.value,
+    mode: field<HTMLSelectElement>('#agent-mode')?.value,
+  };
+  store(RESUME, JSON.stringify(place));
+}
+
+/** Selects the same provider and mode before the controllers start, then the same file and panel once files are listed. */
+function restorePlace(place: Place, interacted: () => boolean) {
+  for (const [selector, value] of [['#provider', place.provider], ['#agent-mode', place.mode]] as const) {
+    const select = field<HTMLSelectElement>(selector);
+    if (select && value !== undefined && hasOption(select, value)) select.value = value;
+  }
+  const entry = (path: string) => [...document.querySelectorAll<HTMLButtonElement>('.file-entry')].find((button) => button.dataset.path === path);
+  let tries = 300; // 30 s
+  let switched = false;
+  const timer = setInterval(() => {
+    const listed = field('.file-entry');
+    if (interacted() || --tries < 0) { clearInterval(timer); return; }
+    if (!listed || field<HTMLTextAreaElement>('#agent-prompt')?.disabled) return; // still opening
+    const picker = field<HTMLSelectElement>('#file-workspace');
+    if (!switched && picker && place.workspace && picker.value !== place.workspace && hasOption(picker, place.workspace)) {
+      switched = true;
+      picker.value = place.workspace;
+      picker.dispatchEvent(new Event('change'));
+      return;
+    }
+    clearInterval(timer);
+    if (place.file) entry(place.file)?.click();
+    if (place.panel) field<HTMLButtonElement>(`.panel-links button[data-panel="${place.panel}"]`)?.click();
+  }, 100);
+}
+
+/** True while any tab writes or reads a workspace (saves, checkpoints, ZIP export) or this one handles a ZIP import. */
+async function fileOperationRunning(): Promise<boolean> {
+  const archive = field<HTMLInputElement>('#archive-file');
+  if (archive?.disabled && !archive.title) return true; // a title means ZIP is unsupported here
+  const locks = await navigator.locks?.query();
+  return [...locks?.held ?? [], ...locks?.pending ?? []].some((lock) => lock.name?.startsWith('byok-ws:'));
+}
+
 export function initPwa(busy: Busy) {
   // iOS Safari ignores user-scalable=no. gesturestart only fires for two-finger gestures, so scrolling is unaffected.
   if ('ongesturestart' in window) {
@@ -107,6 +194,7 @@ export function initPwa(busy: Busy) {
   const page: BuildInfo = { version: __APP_VERSION__, build: __BUILD_ID__ };
   const label = (info: BuildInfo | null | undefined) => info ? `${info.version} (${info.build})` : TEXT.unknownVersion;
   element('about-heading').textContent = TEXT.about;
+  element('update-mode').textContent = TEXT.automatic;
   element('app-version').textContent = TEXT.version(label(page));
   checkButton.textContent = TEXT.check;
 
@@ -121,6 +209,36 @@ export function initPwa(busy: Busy) {
   let next: BuildInfo | null | undefined;
   let problem = ''; // why the last click did not reload
   let updating = false;
+  let announcement = ''; // "Updated to version X", shown briefly after an update reload
+  let lastInput = -Infinity;
+  for (const type of ['keydown', 'pointerdown', 'touchstart', 'touchmove', 'wheel']) {
+    window.addEventListener(type, () => { lastInput = Date.now(); }, { capture: true, passive: true });
+  }
+
+  const resume = stored(RESUME);
+  store(RESUME, null);
+  if (resume) {
+    const place = JSON.parse(resume) as Place;
+    restorePlace(place, () => lastInput > -Infinity);
+    if (place.from !== label(page)) announcement = TEXT.updated(page.version);
+    setTimeout(() => { announcement = ''; render(); }, NOTICE_MS);
+  }
+
+  const work = async (): Promise<Work | null> => {
+    const running = await fileOperationRunning();
+    // Checked after the await, so nothing can start between these checks and the caller acting on them.
+    return busy() ?? (field<HTMLTextAreaElement>('#agent-prompt')?.value.trim() ? 'request' : running ? 'working' : null);
+  };
+  const waitingFor = async () => {
+    const current = await work();
+    return autoBlocker({
+      work: current,
+      dialog: Boolean(document.querySelector('dialog[open]')),
+      unsavedKey: [...credentials.entries.values()].some((entry) => entry.key.trim()) && !credentials.status().startsWith('Keys saved encrypted'),
+      visible: document.visibilityState === 'visible',
+      sinceInput: Date.now() - lastInput,
+    });
+  };
 
   const render = () => {
     const offered = plan === 'ready' || plan === 'applied';
@@ -133,10 +251,11 @@ export function initPwa(busy: Busy) {
     }
     versions.hidden = !offered;
     versions.textContent = offered ? TEXT.versions(label(page), label(next)) : '';
-    const note = !offered ? '' : updating ? TEXT.updating : problem || (plan === 'applied' ? TEXT.applied : TEXT.ready);
+    const note = !offered ? announcement : updating ? TEXT.updating : problem || (plan === 'applied' ? TEXT.applied : TEXT.ready);
     if (headerNote.textContent !== note) headerNote.textContent = note;
     // "Ready" is only announced; the button already shows it. Everything else must also be readable.
     headerNote.classList.toggle('sr-only', !note || note === TEXT.ready || note === TEXT.updating);
+    headerNote.dataset.state = note && note === announcement ? 'ready' : '';
   };
 
   let refreshToken = 0;
@@ -159,7 +278,10 @@ export function initPwa(busy: Busy) {
     if (shown !== plan) problem = '';
     plan = shown;
     next = waitingInfo === undefined ? activeInfo : waitingInfo;
+    // The one automatic attempt for this build already ran and it is still waiting.
+    if (plan === 'ready' && !problem && stored(ATTEMPTED) === label(next)) problem = TEXT.failed;
     render();
+    void tick();
   };
 
   const watch = (worker: ServiceWorker) => worker.addEventListener('statechange', () => void refresh());
@@ -186,32 +308,86 @@ export function initPwa(busy: Busy) {
     if (navigator.onLine && Date.now() - lastCheck >= CHECK_GAP_MS) void check();
   };
 
-  const update = async () => {
+  const reloadNow = () => {
+    savePlace(label(page));
+    location.reload();
+  };
+  const activate = async (waiting: ServiceWorker) => {
+    waiting.postMessage({ type: 'activate' });
+    return reaches(waiting, (state) => state === 'activated', ACTIVATE_TIMEOUT_MS);
+  };
+  /** Runs one update attempt. `manual` is the Update now button; otherwise the tab has just been found idle. */
+  const update = async (manual: boolean) => {
     if (updating) return;
-    const waiting = registration?.waiting;
-    const applying = plan === 'ready' && Boolean(waiting);
+    const waiting = plan === 'ready' ? registration?.waiting : undefined;
+    const build = label(next);
     problem = '';
     updating = true;
     render();
     const outcome = await applyUpdate({
-      busy,
-      activate: async () => {
-        if (!applying) return true; // already activated: only the reload is left
-        waiting!.postMessage({ type: 'activate' });
-        return reaches(waiting!, (state) => state === 'activated', ACTIVATE_TIMEOUT_MS);
+      busy: manual ? work : async () => {
+        const reason = await waitingFor();
+        return reason && (reason === 'dialog' || reason === 'key' || reason === 'recent-input' ? 'working' : reason);
       },
-      reload: () => location.reload(),
+      activate: async () => {
+        if (!waiting) return true; // already activated: only the reload is left
+        if (!manual) store(ATTEMPTED, build);
+        return activate(waiting);
+      },
+      reload: () => {
+        if (!manual) store(RELOADED, build);
+        reloadNow();
+      },
     });
     if (outcome === 'reloading') return;
     updating = false;
     if (outcome === 'applied') plan = 'applied';
-    else problem = outcome === 'failed' ? TEXT.failed : TEXT.blocked[outcome];
+    else if (outcome === 'failed') problem = TEXT.failed;
+    else if (manual) problem = TEXT.blocked[outcome];
     render();
     // A replaced or discarded worker changes what can be offered.
     if (outcome === 'failed') void refresh();
   };
+
+  let release: (() => void) | undefined;
+  /** Holds the shared lock while this tab is busy, so no other tab activates an update under it. */
+  const hold = (held: boolean) => {
+    if (!held) { release?.(); release = undefined; return; }
+    if (release || !navigator.locks) return;
+    let free = false;
+    release = () => { free = true; };
+    void navigator.locks.request(LOCK, { mode: 'shared' }, () => new Promise<void>((resolve) => {
+      if (free) resolve();
+      else release = resolve;
+    }));
+  };
+  let ticking = false;
+  /** Keeps the busy lock current and, once this tab is idle, installs what is pending. */
+  const tick = async () => {
+    if (ticking || updating) return;
+    ticking = true;
+    try {
+      const reason = await waitingFor();
+      hold(Boolean(reason));
+      if (reason || !navigator.locks) return;
+      const build = label(next);
+      if (plan === 'applied' && stored(RELOADED) !== build) await update(false);
+      else if (plan === 'ready' && stored(ATTEMPTED) !== build) {
+        // Held exclusively through activation; unavailable while any tab is busy.
+        await navigator.locks.request(LOCK, { ifAvailable: true }, async (lock) => { if (lock) await update(false); });
+      }
+    } finally {
+      ticking = false;
+    }
+  };
+  // Take the lock as soon as something happens, not only at the next tick.
+  for (const type of ['keydown', 'pointerdown', 'input', 'change', 'click', 'submit', 'visibilitychange']) {
+    document.addEventListener(type, () => setTimeout(() => void tick()), true);
+  }
+  setInterval(() => void tick(), TICK_MS);
+
   headerButton.onclick = aboutButton.onclick = () => {
-    void update().then(() => { checkStatus.textContent = problem; });
+    void update(true).then(() => { checkStatus.textContent = problem; });
   };
 
   checkButton.onclick = async () => {

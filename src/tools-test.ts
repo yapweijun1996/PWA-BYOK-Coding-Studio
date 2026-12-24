@@ -22,7 +22,7 @@ import { modelSummarizer } from './session/context';
 import { IdbStore, MemoryStore } from './vfs/store';
 import { Workspace } from './vfs/workspace';
 import { exportZip } from './vfs/zip';
-import { applyUpdate, planUpdate, type Busy } from './pwa/updates';
+import { applyUpdate, autoBlocker, planUpdate, type Busy } from './pwa/updates';
 
 // Key order is not part of JSON equality: the Rust engine writes object keys sorted.
 const canonical = (value: unknown) => JSON.stringify(value, (_key, v) => v && typeof v === 'object' && !Array.isArray(v)
@@ -833,6 +833,18 @@ test('updates: Update never reloads over an agent run or an unsaved draft', asyn
   succeeds = true;
   eq(await applyUpdate(steps), 'reloading', 'applies');
   eq(reloads, 1, 'reloads once');
+});
+
+test('updates: an automatic update waits until the tab is idle', async () => {
+  const idle = { work: null, dialog: false, unsavedKey: false, visible: true, sinceInput: Infinity };
+  eq(autoBlocker(idle), null, 'fresh load without interaction');
+  eq(autoBlocker({ ...idle, work: 'working' }), 'working', 'agent run, approval or file operation');
+  eq(autoBlocker({ ...idle, dialog: true }), 'dialog', 'open dialog');
+  eq(autoBlocker({ ...idle, unsavedKey: true }), 'key', 'key kept only in this tab');
+  eq(autoBlocker({ ...idle, sinceInput: 59_000 }), 'recent-input', 'recently used');
+  eq(autoBlocker({ ...idle, sinceInput: 60_000 }), null, 'quiet for a minute');
+  eq(autoBlocker({ ...idle, sinceInput: 0, visible: false }), null, 'hidden tab is idle at once');
+  eq(autoBlocker({ ...idle, work: 'draft', visible: false }), 'draft', 'hidden tab with a draft is not');
 });
 
 // ---------- runner ----------
