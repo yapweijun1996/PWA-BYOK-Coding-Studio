@@ -54,6 +54,7 @@ export const zhCN: Record<Key, Message> = {
   'editor.loadingFile': '正在加载文件…',
   'editor.loadingWorkspace': '正在加载工作区…',
   'editor.openWorkspace': '打开工作区即可查看文件。',
+  'editor.deleted': 'AI 已删除这个文件。',
   'editor.unavailable': '无法以文本方式预览。',
   'editor.readFailed': '无法读取此文件。',
   'editor.openFailed': '无法打开工作区。',

@@ -54,6 +54,7 @@ export const en = {
   'editor.loadingFile': 'Loading file…',
   'editor.loadingWorkspace': 'Loading workspace…',
   'editor.openWorkspace': 'Open a workspace to view its files.',
+  'editor.deleted': 'The agent deleted this file.',
   'editor.unavailable': 'Text preview unavailable.',
   'editor.readFailed': 'Could not read this file.',
   'editor.openFailed': 'Could not open the workspace.',

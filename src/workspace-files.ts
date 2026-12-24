@@ -195,6 +195,12 @@ function renderArchivePreview(plan?: ImportPlan, filter = '', sort = DEFAULT_ARC
   }
 }
 
+/** The content hash of a file, or null when there is no file at `path`. */
+export function fileHash(workspace: Workspace, path: string): string | null {
+  const entry = workspace.stat(path);
+  return entry?.type === 'file' ? entry.hash : null;
+}
+
 export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected, onEditingChange, onClosePreview, onSelectionRequest }: {
   allowsExport: (path: string) => boolean;
   onWorkspaceChange: (workspace?: Workspace, kind?: StoreKind) => void;
@@ -295,8 +301,9 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
   }
 
   let pendingLine: { path: string; line: number } | undefined;
-  /** The agent's edits shown below a file that is not being edited, until its content is no longer the one with `hash`. */
-  let agentEdits: { workspace: Workspace; path: string; diffs: string[]; hash?: string } | undefined;
+  /** The agent's edits shown below a file that is not being edited, until its content is no longer the one with `hash`: null for a deleted file. */
+  let agentEdits: { workspace: Workspace; path: string; diffs: string[]; hash: string | null } | undefined;
+  const showsDeleted = (path: string) => agentEdits?.hash === null && agentEdits.path === path && agentEdits.workspace === viewedWorkspace;
   const sitePreview = workspacePreview({ allowsPath: allowsExport, openSample: openPreviewSample, onClose: onClosePreview, openSource, onSelectionRequest });
   function publishWorkspace(workspace?: Workspace, kind?: StoreKind) {
     sitePreview.setWorkspace(workspace);
@@ -433,6 +440,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     if (!edits && !agentEdits) return;
     agentEdits = edits;
     diffButton.hidden = !edits;
+    diffPanel.classList.toggle('deleted-content', edits?.hash === null);
     setDiffOpen(!!edits);
   }
 
@@ -446,7 +454,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     const paths = query
       ? workspacePaths.filter((path) => searchText(path.slice(path.lastIndexOf('/') + 1)).includes(query))
       : workspacePaths;
-    selectedFilePath = paths.includes(selected) ? selected : (paths.find(allowsExport) ?? '');
+    selectedFilePath = paths.includes(selected) || showsDeleted(selected) ? selected : (paths.find(allowsExport) ?? '');
     const workspaceId = viewedWorkspace?.id;
     let expanded = workspaceId ? expandedFolders.get(workspaceId) : undefined;
     if (!expanded) {
@@ -517,7 +525,10 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
         const rev = workspace.revision;
         if (!path) return { status: t('editor.revisionFiles', { revision: rev, count: workspace.allPaths().length }), file: undefined };
         const entry = workspace.stat(path);
-        if (!entry || entry.type !== 'file') throw new Error(t('editor.fileGone'));
+        if (entry?.type !== 'file') {
+          if (showsDeleted(path)) return { status: t('changes.deleted', { path }), file: undefined };
+          throw new Error(t('editor.fileGone'));
+        }
         const label = t('editor.fileLabel', { path, revision: rev, size: entry.size });
         if (entry.size > PREVIEW_LIMIT) return { status: t('editor.tooLarge', { label }), file: undefined };
         const { bytes, hash, revision } = await workspace.readBytes(path);
@@ -538,10 +549,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
       publishWorkspace(workspace, viewedKind);
       fileStatus.textContent = info.status;
       openedFile = info.file;
-      if (agentEdits && openedFile) {
-        agentEdits.hash ??= openedFile.hash;
-        if (agentEdits.hash !== openedFile.hash) showAgentEdits(undefined);
-      }
+      if (agentEdits && agentEdits.hash !== fileHash(workspace, path)) showAgentEdits(undefined);
       if (openedFile) {
         preview.value = openedFile.text;
         lineInput.value = '';
@@ -555,7 +563,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
         pendingLine = jump;
         applyPendingLine();
         pendingLine = undefined;
-      } else if (path) fileEmpty.textContent = t('editor.unavailable');
+      } else if (path) fileEmpty.textContent = t(agentEdits?.hash === null ? 'editor.deleted' : 'editor.unavailable');
     } catch (error) {
       if (request === fileRequest) {
         fileStatus.textContent = errorText(error);
@@ -986,15 +994,22 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     get viewed() { return viewedWorkspace; },
     /** An open draft or a running restore that a page reload would lose. */
     get unsaved() { return editing || archiveWorking; },
-    /** Shows a file of the agent's workspace, also when another workspace is on screen. Returns the reason when it cannot. */
-    async openFile(path: string, change?: { line: number; diffs: string[] }): Promise<string | undefined> {
+    /**
+     * Shows a file of the agent's workspace, also when another workspace is on screen. A file that `change` deleted has only its
+     * diffs to show. Returns the reason when it cannot.
+     */
+    async openFile(path: string, change?: { line?: number; deleted: boolean; diffs: string[] }): Promise<string | undefined> {
       const workspace = activeWorkspace;
       if (editing) {
         if (path !== selectedFilePath || viewedWorkspace !== workspace) return t('editor.finishFirst');
         onFileSelected();
         return undefined;
       }
-      if (!workspace || !await readWorkspace(workspace, () => workspace.stat(path)?.type === 'file')) return t('editor.thatFileGone');
+      if (!workspace) return t('editor.thatFileGone');
+      const hash = await readWorkspace(workspace, () => fileHash(workspace, path));
+      // A file that is there again is not the deleted one.
+      const diffs = change && change.deleted === (hash === null) ? change.diffs : [];
+      if (hash === null && !diffs.length) return t('editor.thatFileGone');
       if (editing) return t('editor.finishFirst'); // unlocked during the wait
       const expanded = expandedFolders.get(workspace.id);
       if (expanded) expandTo(expanded, path);
@@ -1002,8 +1017,8 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
       workspacePicker.value = '';
       fileFilter.value = '';
       selectedFilePath = path;
-      pendingLine = change && { path, line: change.line };
-      showAgentEdits(change?.diffs.length ? { workspace, path, diffs: change.diffs } : undefined);
+      pendingLine = change?.line ? { path, line: change.line } : undefined;
+      showAgentEdits(diffs.length ? { workspace, path, diffs, hash } : undefined);
       onFileSelected();
       await showWorkspace();
       return undefined;

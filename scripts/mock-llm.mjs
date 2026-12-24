@@ -124,6 +124,7 @@ function plan(messages) {
     };
   }
   if (u.includes('move src/a.js')) return { kind: 'tool', name: 'move_file', args: { from: 'src/a.js', to: 'src/answer.js' } };
+  if (u.includes('delete it and write a note')) return { kind: 'tools', calls: [['delete_file', { path: 'src/a.js' }], ['write_file', { path: 'src/gone.txt', content: 'Removed.\n' }]] };
   if (u.includes('delete')) return { kind: 'tool', name: 'delete_file', args: { path: 'src/a.js' } };
   if (u.includes('read')) return { kind: 'tool', name: 'read_file', args: { path: 'src/a.js' } };
   return { kind: 'text', text: 'pong' };

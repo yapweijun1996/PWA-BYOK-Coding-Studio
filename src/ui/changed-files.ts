@@ -15,7 +15,14 @@ export function resultData(message: ToolResultMessage): Record<string, unknown> 
   }
 }
 
-const loggedEdits = (message: ToolResultMessage) => (message.details as { lines?: Edit[] } | undefined)?.lines ?? [];
+/** What each approved write reported, with the edits logged beside it. */
+function writes(messages: readonly AgentMessage[]): { changes: Change[]; edits: Edit[] }[] {
+  return messages.flatMap((message) => {
+    if (message.role !== 'toolResult' || message.isError || !MUTATING.has(message.toolName)) return [];
+    const { changes } = resultData(message);
+    return [{ changes: Array.isArray(changes) ? changes as Change[] : [], edits: (message.details as { lines?: Edit[] } | undefined)?.lines ?? [] }];
+  });
+}
 
 /**
  * `path` is where the turn left the file, or where it was when it is deleted. `line` is where its last edit starts, in sessions
@@ -31,13 +38,12 @@ export type ChangedFile = { path: string; line?: number; before: { path: string;
 export function changedFiles(messages: readonly AgentMessage[]): ChangedFile[] {
   const net = new Map<string, Change>();
   const lines = new Map<string, number>();
-  for (const message of messages) {
-    if (message.role !== 'toolResult' || message.isError || !MUTATING.has(message.toolName)) continue;
-    const { changes } = resultData(message);
-    for (const { path, before, after } of Array.isArray(changes) ? changes as Change[] : []) {
+  for (const { changes, edits } of writes(messages)) {
+    for (const { path, line } of edits) lines.set(path, line);
+    for (const { path, before, after } of changes) {
       net.set(path, { path, before: net.has(path) ? net.get(path)!.before : before, after });
+      if (before === null || after === null) lines.delete(path); // a line of content that is gone
     }
-    for (const { path, line } of loggedEdits(message)) lines.set(path, line);
   }
   const files = [...net.values()].filter(({ before, after }) => before !== after);
   const created = files.filter(({ before }) => before === null);
@@ -58,11 +64,21 @@ export function changedFiles(messages: readonly AgentMessage[]): ChangedFile[] {
 /** Whether the workspace is back to what it had before the change, whoever did that: Undo, a checkpoint or the user. */
 export const isUndone = (file: ChangedFile, hashOf: (path: string) => string | null) => file.before.every(({ path, hash }) => hashOf(path) === hash);
 
-/** The diffs of a file the turn edited, oldest first. Empty when it was created or moved, or when no diff was logged. */
-export function editDiffs(messages: readonly AgentMessage[], path: string): string[] {
-  if (changedFiles(messages).find((file) => file.path === path)?.kind !== 'edited') return [];
-  return messages.flatMap((message) => message.role === 'toolResult' && !message.isError
-    ? loggedEdits(message).flatMap((edit) => edit.path === path && edit.diff ? [edit.diff] : []) : []);
+/**
+ * The diffs of a file the turn edited, oldest first, or the one that shows what it deleted. Empty when the file was created or
+ * moved, or when no diff was logged.
+ */
+export function editDiffs(messages: readonly AgentMessage[], { kind, path }: ChangedFile): string[] {
+  if (kind !== 'edited' && kind !== 'deleted') return [];
+  let diffs: string[] = [];
+  for (const { changes, edits } of writes(messages)) {
+    const change = changes.find((item) => item.path === path);
+    if (!change) continue;
+    const logged = edits.flatMap((edit) => edit.path === path && edit.diff ? [edit.diff] : []);
+    // Edits from before a deletion, a move or a new file say nothing about what is there now.
+    diffs = change.before === null || change.after === null ? logged : [...diffs, ...logged];
+  }
+  return diffs;
 }
 
 /** One line about a file, with its paths written by `show`. */

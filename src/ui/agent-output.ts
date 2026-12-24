@@ -3,7 +3,7 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { PlanDecision } from '../agent/agent-tools';
 import { t } from '../i18n';
-import { changedFiles, changeText, isUndone, resultData, type ChangedFile } from './changed-files';
+import { changedFiles, changeText, editDiffs, isUndone, resultData, type ChangedFile } from './changed-files';
 import { updateMarkdown } from './markdown';
 
 export type OutputItem =
@@ -17,7 +17,7 @@ export type OutputItem =
   | { kind: 'step'; text: string; problem?: string; plan?: string; decision?: string }
   /** The files the turn changed, and whether each change is undone now. */
   | { kind: 'changes'; files: ShownFile[] };
-type ShownFile = ChangedFile & { undone: boolean };
+type ShownFile = ChangedFile & { undone: boolean; opens: boolean };
 
 export function userText(message: AgentMessage): string {
   if (message.role !== 'user') return '';
@@ -82,7 +82,11 @@ export function outputItems(messages: readonly AgentMessage[], problemOf: (code?
 
 /** The list below an answer; nothing when no file changed. `hashOf` reads the workspace as it is now, null for no file. */
 export function changesItem(messages: readonly AgentMessage[], hashOf?: (path: string) => string | null): OutputItem[] {
-  const files = changedFiles(messages).map((file) => ({ ...file, undone: !!hashOf && isUndone(file, hashOf) }));
+  const files = changedFiles(messages).map((file) => {
+    const undone = !!hashOf && isUndone(file, hashOf);
+    const opens = file.kind === 'edited' || (file.kind === 'deleted' ? undone || editDiffs(messages, file).length > 0 : !undone);
+    return { ...file, undone, opens };
+  });
   return files.length ? [{ kind: 'changes', files }] : [];
 }
 
@@ -93,11 +97,11 @@ const line = (className: string, text: string) => {
   return p;
 };
 
-/** The path of a file that still exists is a button; the page opens `data-path` in the editor, at `data-line`. */
+/** The path of a file with something to show is a button; the page opens `data-path` in the editor, at `data-line`. */
 function changeEntry(file: ShownFile): HTMLElement {
   const entry = document.createElement('li');
   const undone = file.undone ? ` · ${t('changes.undone')}` : '';
-  if (file.kind !== 'edited' && (file.kind === 'deleted') !== file.undone) {
+  if (!file.opens) {
     entry.textContent = changeText(file, (path) => path) + undone;
     return entry;
   }

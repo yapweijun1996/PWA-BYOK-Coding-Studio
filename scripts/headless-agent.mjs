@@ -2116,7 +2116,7 @@ async function runTools() {
   await reviewed(second);
   await click(second, '#approve');
   await finished(second);
-  assert.equal(await evaluate(second, "document.querySelector('.agent-changes').querySelector('button')"), null, 'a deleted file cannot be opened');
+  assert.deepEqual(await changesShown(second), ['Deleted src/a.js']);
   await openListed('src/a.js');
   await statusSays('That file is no longer available. Refresh the list.');
 
@@ -2213,6 +2213,61 @@ async function runTools() {
   await chooseFile(tab, 'src/note.txt');
   await diffBecomes(null);
   console.log('PASS the diff of a change opens with its file');
+
+  // 8. A deleted file opens to the content it had, until it is back.
+  const turnOf = async (text) => {
+    await sendText(tab, text, 'code');
+    await reviewed(tab);
+    await click(tab, '#approve');
+  };
+  const content = ['What the agent changed · +0 −1', '-export const answer = 43;'];
+  const deletedShown = async () => {
+    await openListed('src/a.js');
+    const view = JSON.stringify(['src/a.js', 'Deleted src/a.js', 'The agent deleted this file.', false, null, true, '']);
+    await waitFor('the deleted file', async () => JSON.stringify(await evaluate(tab, `[document.querySelector('#editor-file-name').textContent,
+      document.querySelector('#file-status').textContent, document.querySelector('#file-empty p').textContent, document.querySelector('#file-empty').hidden,
+      document.querySelector('#file-list [aria-current]'), document.querySelector('#unlock-file').disabled, document.querySelector('#file-workspace').value]`)) === view);
+    await diffBecomes(content);
+  };
+  await turnOf('Edit src/a.js please.');
+  await finished(tab);
+  await turnOf('Please delete it and write a note.');
+  await waitFor('the deletion listed and the note under review', async () => (await changesShown(tab))[0] === 'Deleted src/a.js' && await evaluate(tab, "!document.querySelector('#review').hidden"));
+  await deletedShown();
+  assert.equal(await evaluate(tab, "document.querySelector('#review').checkVisibility()"), true, 'the note still waits for approval');
+  await click(tab, '#approve');
+  await finished(tab);
+  await deletedShown();
+  await reloadReady(tab);
+  await deletedShown();
+  await click(tab, '#preview-file-diff');
+  await diffBecomes(null);
+  await deletedShown();
+  await chooseFile(tab, 'src/note.txt');
+  await diffBecomes(null);
+  await deletedShown();
+  await click(tab, '#open-preview-sample');
+  await waitFor('a file of the sample workspace', () => evaluate(tab, "document.querySelector('#file-workspace').value === 'byok-agent-preview-sample' && !document.querySelector('#file-editor').hidden"));
+  await diffBecomes(null);
+  await deletedShown();
+
+  await turnOf('Edit src/a.js please.');
+  await finished(tab);
+  await turnOf('Please delete it.');
+  await finished(tab);
+  await deletedShown();
+  const deletion = (await state(tab)).revision;
+  await openCheckpoints(tab, deletion);
+  await click(tab, '#undo-workspace');
+  await confirmCheckpoint(tab, deletion + 1);
+  await marked('Deleted src/a.js · Undone');
+  await editorShows('src/a.js', 'export const answer = 43;\n');
+  await diffBecomes(null);
+  await chooseFile(tab, 'src/note.txt');
+  await openListed('src/a.js');
+  await editorShows('src/a.js', 'export const answer = 43;\n');
+  assert.equal(await diffShown(), null, 'the file is there again');
+  console.log('PASS a deleted file opens to the content it had');
 }
 
 async function runSession() {

@@ -27,12 +27,12 @@ import { redactValue } from './session/recorder';
 import { copyOnClick } from './ui/copy-button';
 import { downloadFile } from './ui/download';
 import { answerText, changesItem, outputItems, renderOutput, userText, type OutputItem } from './ui/agent-output';
-import { editDiffs } from './ui/changed-files';
+import { changedFiles, editDiffs } from './ui/changed-files';
 import { transcriptMarkdown } from './ui/transcript';
 import type { StoreKind } from './vfs/store';
 import { Workspace } from './vfs/workspace';
 import type { SelectionRequest } from './tools/workspace-preview';
-import { workspaceFiles } from './workspace-files';
+import { fileHash, workspaceFiles } from './workspace-files';
 import { initPaneResize } from './ui/pane-resize';
 import { initTheme } from './ui/theme';
 import { EXAMPLES, type Example } from './agent/examples';
@@ -386,19 +386,18 @@ function main() {
   };
   /** The output on screen. The files in `toolResults` are listed below it, compared with the workspace as it is now. */
   let shownOutput: { items: OutputItem[]; toolResults: AgentMessage[] } = { items: [], toolResults: [] };
-  const hashOf = (path: string) => {
-    const entry = target?.workspace.stat(path);
-    return entry?.type === 'file' ? entry.hash : null;
-  };
+  const hashOf = (path: string) => target ? fileHash(target.workspace, path) : null;
   const renderResult = (items: OutputItem[], toolResults: AgentMessage[] = []) => {
     shownOutput = { items, toolResults };
     renderOutput(result, [...items, ...changesItem(toolResults, target && hashOf)], redact);
     answerActions.hidden = !answerText(result);
   };
   result.addEventListener('click', (event) => {
-    const { path, line } = (event.target instanceof Element && event.target.closest<HTMLElement>('.agent-changes [data-path]')?.dataset) || {};
-    const change = line ? { line: Number(line), diffs: editDiffs(shownOutput.toolResults, path!).map(redact) } : undefined;
-    if (path) void files.openFile(path, change).then((problem) => { if (problem) setStatus(problem); }, (error) => setStatus(errorText(error)));
+    const path = event.target instanceof Element && event.target.closest<HTMLElement>('.agent-changes [data-path]')?.dataset.path;
+    if (!path) return;
+    const file = changedFiles(shownOutput.toolResults).find((changed) => changed.path === path);
+    const change = file && { line: file.line, deleted: file.kind === 'deleted', diffs: editDiffs(shownOutput.toolResults, file).map(redact) };
+    void files.openFile(path, change).then((problem) => { if (problem) setStatus(problem); }, (error) => setStatus(errorText(error)));
   });
   copyOnClick(copyAnswer, () => answerText(result), result);
   const downloadMarkdown = (name: string, text: string) => {

@@ -25,7 +25,7 @@ import { interactiveTools, MAX_OPTIONS, type AskAnswer, type AskSpec } from './a
 import { createInteraction } from './agent/interaction';
 import { latestTodos, parseTodos } from './agent/todo';
 import { answerText, changesItem, outputItems, renderOutput } from './ui/agent-output';
-import { editDiffs } from './ui/changed-files';
+import { changedFiles, editDiffs } from './ui/changed-files';
 import { closeFence, updateMarkdown } from './ui/markdown';
 import { transcriptMarkdown } from './ui/transcript';
 import { highlightBlock } from './tools/code-highlight';
@@ -487,8 +487,8 @@ test('markdown: streaming, notices, keys and unchanged parts', async () => {
     { kind: 'text', text: '# One sk_a_b_c\n' }, { kind: 'step', text: 'Read a.js' }, { kind: 'question', question: 'Which?', answer: 'x' },
     { kind: 'text', text: '- two' }, { kind: 'notice', text: 'Stopped' }, {
       kind: 'changes', files: [
-        { kind: 'edited', path: '<b>.js', line: 7, before: [], undone: false }, { kind: 'moved', from: 'a.js', path: 'b.js', before: [], undone: false },
-        { kind: 'deleted', path: 'd.js', before: [], undone: false }, { kind: 'created', path: 'sk_a_b_c', before: [], undone: false },
+        { kind: 'edited', path: '<b>.js', line: 7, before: [], undone: false, opens: true }, { kind: 'moved', from: 'a.js', path: 'b.js', before: [], undone: false, opens: true },
+        { kind: 'deleted', path: 'd.js', before: [], undone: false, opens: false }, { kind: 'created', path: 'sk_a_b_c', before: [], undone: false, opens: true },
       ],
     },
   ], redact);
@@ -500,7 +500,7 @@ test('markdown: streaming, notices, keys and unchanged parts', async () => {
   eq(answerText(target), '# One [redacted]\n\n- two', 'the answer to copy is only what the model wrote, without the key');
   renderOutput(target, [{ kind: 'notice', text: 'Stopped' }], redact);
   eq(answerText(target), '', 'a notice is not an answer');
-  const files = { kind: 'changes' as const, files: [{ kind: 'edited' as const, path: 'a.js', before: [], undone: false }] };
+  const files = { kind: 'changes' as const, files: [{ kind: 'edited' as const, path: 'a.js', before: [], undone: false, opens: true }] };
   renderOutput(target, [{ kind: 'text', text: 'one' }, files], redact);
   const [answer, list] = target.children;
   renderOutput(target, [{ kind: 'text', text: 'one two' }, files], redact);
@@ -553,8 +553,23 @@ test('changed files: first changed line and undone changes', async () => {
     result([['e.js', 'e1', 'e2'], ['n.js', 'n1', 'n2']], { lines: [{ path: 'n.js', line: 1, diff: 'new' }, { path: 'e.js', line: 9, diff: 'second' }] }),
     result([['e.js', 'e2', 'e3']], { lines: [{ path: 'e.js', line: 5 }] }),
   ];
-  eq(editDiffs(edits, 'e.js'), ['first', 'second'], 'every logged edit, oldest first');
-  eq([editDiffs(edits, 'n.js'), editDiffs(edits, 'other.js'), editDiffs(turn, 'e.js')], [[], [], []], 'none for a new file, another file or an older session');
+  const diffsOf = (messages: AgentMessage[], path: string) => editDiffs(messages, changedFiles(messages).find((file) => file.path === path)!);
+  eq(diffsOf(edits, 'e.js'), ['first', 'second'], 'every logged edit, oldest first');
+  eq([diffsOf(edits, 'n.js'), diffsOf(turn, 'e.js'), diffsOf(turn, 'd.js')], [[], [], []], 'none for a new file or an older session');
+
+  const buttons = (messages: AgentMessage[], hashOf?: (path: string) => string | null) => {
+    const target = document.createElement('div');
+    renderOutput(target, changesItem(messages, hashOf), (value) => value);
+    return [...target.querySelectorAll('li')].map((li) => [li.textContent, Boolean(li.querySelector('button')), li.querySelector('button')?.dataset.line]);
+  };
+  const edited = result([['e.js', 'e0', 'e1']], { lines: [{ path: 'e.js', line: 3, diff: 'edit' }] });
+  const deleted = result([['e.js', 'e1', null]], { lines: [{ path: 'e.js', line: 1, diff: 'content' }] });
+  const recreated = result([['e.js', null, 'e2']]);
+  eq([diffsOf([edited, deleted], 'e.js'), buttons([edited, deleted])], [['content'], [[lines[1]!.replace('d.js', 'e.js'), true, undefined]]], 'a deleted file opens to what was in it');
+  eq(buttons([edited, deleted], () => 'e0'), [[undone(lines[1]!.replace('d.js', 'e.js')), true, undefined]], 'and as a file once it is back');
+  eq(buttons([edited, result([['e.js', 'e1', null]])])[0]![1], false, 'an edit is not what a deletion without a diff removed');
+  eq(buttons([edited, result([['e.js', 'e1', null], ['to.js', null, 'e1']])]).map(([, open]) => open), [false, true], 'nor what a move left behind');
+  eq([diffsOf([edited, deleted, recreated], 'e.js'), buttons([edited, deleted, recreated])], [[], [[lines[0], true, undefined]]], 'a file made again has nothing of the old one');
 });
 
 test('transcript: a session becomes one Markdown file', async () => {

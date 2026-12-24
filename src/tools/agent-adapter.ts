@@ -42,7 +42,7 @@ interface FilePreview {
 }
 
 /**
- * One edit of an existing file: the first changed line and the hunks the user approved, unless they are too long to keep.
+ * One edit or deletion of an existing file: the first changed line and the hunks the user approved, unless they are too long to keep.
  * Kept in the `details` of the result, which are logged and never sent to the model.
  */
 export interface Edit { path: string; line: number; diff?: string }
@@ -136,7 +136,7 @@ async function previewChange(
           : t(entry ? 'review.write' : 'review.create', { path, bytes: nextBytes.length });
     }
     preview.files.push({ title, diff: diff.unified });
-    const line = operation.type === 'put' && entry ? firstChangedLine(diff.unified) : undefined;
+    const line = operation.type !== 'move' && entry ? firstChangedLine(diff.unified) : undefined;
     if (line) {
       const hunks = diff.unified.slice(diff.unified.indexOf('@@ '));
       const keep = loggedDiff + hunks.length <= BOUNDS.loggedDiff;
