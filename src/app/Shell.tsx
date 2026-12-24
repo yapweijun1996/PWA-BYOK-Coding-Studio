@@ -331,6 +331,9 @@ export function Shell() {
                 <button id="open-session-history" className="compact" type="button" disabled>
 {t('session.history')}
                 </button>
+                <button id="download-session" className="compact" type="button" disabled>
+{t('session.download')}
+                </button>
                 <button id="export-session-log" className="compact" type="button" disabled>
 {t('session.export')}
                 </button>

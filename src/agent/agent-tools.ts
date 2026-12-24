@@ -41,7 +41,8 @@ export const PLAN_LIMIT_CHARS = 20_000;
 /** Models often offer more than the 2 to 4 asked for; a call above this limit is refused. */
 export const MAX_OPTIONS = 8;
 
-const text = (value: unknown) => ({ details: {}, content: [{ type: 'text' as const, text: typeof value === 'string' ? value : JSON.stringify(value) }] });
+/** `details` are kept in the log and never sent to the model. */
+const text = (value: unknown, details: { decision?: PlanDecision; feedback?: string } = {}) => ({ details, content: [{ type: 'text' as const, text: typeof value === 'string' ? value : JSON.stringify(value) }] });
 const failure = (code: string, message: string) => ({ isError: true, details: { code }, content: [{ type: 'text' as const, text: JSON.stringify({ code, message }) }] });
 
 export function interactiveTools({ mode, interaction, onTodos, onPlanDecision }: InteractiveToolOptions): AgentTool[] {
@@ -75,14 +76,14 @@ export function interactiveTools({ mode, interaction, onTodos, onPlanDecision }:
         }, signal);
         if (answer.action === 'approve') {
           onPlanDecision('approved');
-          return text('The user approved the plan. Do not change any files in this mode. Stop now: the user will switch to Code mode to apply it.');
+          return text('The user approved the plan. Do not change any files in this mode. Stop now: the user will switch to Code mode to apply it.', { decision: 'approved' });
         }
         if (answer.action === 'revise' && answer.text.trim()) {
           onPlanDecision('revise');
-          return text(`The user asked for changes: ${answer.text.trim()}\nRevise the plan and submit it again with exit_plan_mode.`);
+          return text(`The user asked for changes: ${answer.text.trim()}\nRevise the plan and submit it again with exit_plan_mode.`, { decision: 'revise', feedback: answer.text.trim() });
         }
         onPlanDecision('dismissed');
-        return text('The user dismissed the plan. Do not continue with it.');
+        return text('The user dismissed the plan. Do not continue with it.', { decision: 'dismissed' });
       },
     });
   }

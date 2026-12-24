@@ -107,6 +107,15 @@ function node(generic: Token): Child[] {
 
 const nodes = (tokens: readonly Token[]): Child[] => tokens.flatMap(node);
 
+/** Closes a code block that was cut off, so that text put after `source` does not become code. */
+export function closeFence(source: string): string {
+  const last = new Lexer({ gfm: true, breaks: true }).lex(source).at(-1);
+  const fence = last?.type === 'code' ? /^ {0,3}(`{3,}|~{3,})/.exec(last.raw)?.[1] : undefined;
+  if (!last || !fence) return source;
+  const lines = last.raw.trimEnd().split('\n');
+  return lines.length > 1 && lines.at(-1)!.trim().startsWith(fence) ? source : `${source}\n${fence}`;
+}
+
 /** The blocks an answer shows now: the token each came from, and its nodes. */
 const blocks = new WeakMap<HTMLElement, { key: string; nodes: Node[] }[]>();
 

@@ -1,6 +1,7 @@
 // What a run looks like to the user: the answers, the questions the user was asked, and one short line per tool step.
 // A tool result is data for the model and is never shown here; Session history keeps it in full.
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
+import type { PlanDecision } from '../agent/agent-tools';
 import { t } from '../i18n';
 import { updateMarkdown } from './markdown';
 
@@ -11,7 +12,14 @@ export type OutputItem =
   | { kind: 'notice'; text: string }
   /** Without an answer the user skipped the question. */
   | { kind: 'question'; question: string; answer?: string }
-  | { kind: 'step'; text: string; problem?: string };
+  /** `plan` and `decision` are for the transcript: the screen shows a plan only while it is reviewed. */
+  | { kind: 'step'; text: string; problem?: string; plan?: string; decision?: string };
+
+export function userText(message: AgentMessage): string {
+  if (message.role !== 'user') return '';
+  return typeof message.content === 'string' ? message.content
+    : message.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('\n');
+}
 
 /** Tool arguments come from the model, so any field may be missing or have another type. */
 function stepText(name: string, args: Record<string, unknown>): string {
@@ -41,6 +49,15 @@ function parse(text: string): Record<string, unknown> {
   }
 }
 
+function planOf(details: unknown, args: Record<string, unknown>): { plan?: string; decision?: string } {
+  if (typeof args.plan !== 'string' || !args.plan.trim()) return {};
+  const { decision, feedback } = (details ?? {}) as { decision?: PlanDecision; feedback?: string };
+  if (decision === 'approved') return { plan: args.plan, decision: t('plan.approved') };
+  if (decision === 'dismissed') return { plan: args.plan, decision: t('plan.dismissed') };
+  if (decision === 'revise') return { plan: args.plan, decision: t('plan.revise', { feedback: feedback ?? '' }) };
+  return { plan: args.plan }; // stopped during the review, or logged before decisions were kept
+}
+
 /** `problemOf` turns a tool's error code, if it gave one, into a few words for the user. */
 export function outputItems(messages: readonly AgentMessage[], problemOf: (code?: string) => string): OutputItem[] {
   const items: OutputItem[] = [];
@@ -55,12 +72,13 @@ export function outputItems(messages: readonly AgentMessage[], problemOf: (code?
     } else if (message.role === 'toolResult') {
       const args = calls.get(message.toolCallId) ?? {};
       const output = parse(message.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join(''));
+      const plan = message.toolName === 'exit_plan_mode' ? planOf(message.details, args) : {};
       if (message.isError) {
-        items.push({ kind: 'step', text: stepText(message.toolName, args), problem: problemOf(typeof output.code === 'string' ? output.code : undefined) });
+        items.push({ kind: 'step', text: stepText(message.toolName, args), ...plan, problem: problemOf(typeof output.code === 'string' ? output.code : undefined) });
       } else if (message.toolName === 'ask_user_question' && typeof args.question === 'string') {
         items.push({ kind: 'question', question: args.question, ...(typeof output.answer === 'string' ? { answer: output.answer } : {}) });
       } else {
-        items.push({ kind: 'step', text: stepText(message.toolName, args) });
+        items.push({ kind: 'step', text: stepText(message.toolName, args), ...plan });
       }
     }
   }

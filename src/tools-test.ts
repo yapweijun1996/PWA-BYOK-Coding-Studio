@@ -24,7 +24,8 @@ import { interactiveTools, MAX_OPTIONS, type AskAnswer, type AskSpec } from './a
 import { createInteraction } from './agent/interaction';
 import { latestTodos, parseTodos } from './agent/todo';
 import { answerText, outputItems, renderOutput } from './ui/agent-output';
-import { updateMarkdown } from './ui/markdown';
+import { closeFence, updateMarkdown } from './ui/markdown';
+import { transcriptMarkdown } from './ui/transcript';
 import { highlightBlock } from './tools/code-highlight';
 import { agentPathAllowed } from './agent/path-policy';
 import { modelSummarizer } from './session/context';
@@ -33,7 +34,8 @@ import { Workspace } from './vfs/workspace';
 import { exportZip } from './vfs/zip';
 import { normalizePath } from './vfs/path';
 import { VfsError } from './vfs/errors';
-import { DICTIONARIES, errorText, locale, matchLocale, readPreference, LANGUAGE_STORAGE_KEY, type Key, type Message } from './i18n';
+import { DICTIONARIES, errorText, locale, matchLocale, readPreference, LANGUAGE_STORAGE_KEY, t, type Key, type Message } from './i18n';
+import type { LogEvent } from './session/types';
 import shellSource from './app/Shell.tsx?raw';
 import { applyUpdate, autoBlocker, planUpdate, readPlace, type Busy } from './pwa/updates';
 
@@ -494,6 +496,37 @@ test('markdown: streaming, notices, keys and unchanged parts', async () => {
   const each = (performance.now() - started) / 5;
   console.log(`markdown: 30 KB in ${each.toFixed(1)} ms`);
   ok(each < 200, `a 30 KB answer is laid out in ${each.toFixed(1)} ms`);
+});
+
+test('transcript: a session becomes one Markdown file', async () => {
+  let seq = 0;
+  const event = (type: string, data: unknown) => ({ seq: ++seq, type, time: Date.UTC(2026, 0, 2, 12), data }) as LogEvent;
+  const user = (content: string) => event('user/message', { message: { role: 'user', content } });
+  const says = (type: 'message' | 'attempt', stopReason: string, ...content: unknown[]) => event(`assistant/${type}`, { message: { role: 'assistant', stopReason, content } });
+  const words = (text: string) => ({ type: 'text', text });
+  const call = (id: string, name: string, args: unknown) => ({ type: 'toolCall', id, name, arguments: args });
+  const gives = (toolCallId: string, toolName: string, text: string, details = {}, isError = false) =>
+    event('tool/result', { message: { role: 'toolResult', toolCallId, toolName, content: [words(text)], details, isError } });
+  const file = transcriptMarkdown([
+    event('session/start', { format: 1, workspaceId: 'w' }),
+    event('system/message', { message: { role: 'system', content: 'SYSTEM' } }),
+    user('first line\n\n# not a heading'), says('message', 'toolUse', words('Looking.'), call('1', 'read_file', { path: 'a.js' })), gives('1', 'read_file', 'FILE DATA'),
+    says('message', 'toolUse', call('2', 'ask_user_question', { question: 'Which?' })), gives('2', 'ask_user_question', '{"answer":"both"}'),
+    says('attempt', 'error', words('HALF')), event('turn/end', { reason: 'error' }), says('message', 'stop', words('Done.')), event('turn/end', { reason: 'completed' }),
+    event('compaction/start', { reason: 'pressure', firstSeq: 3, lastSeq: 9 }), event('compaction/end', { outcome: 'applied', summary: 'SUMMARY' }),
+    user('plan it'), says('message', 'toolUse', call('3', 'exit_plan_mode', { plan: '# Plan A' })), gives('3', 'exit_plan_mode', 'x', { decision: 'revise', feedback: 'add tests' }),
+    says('message', 'toolUse', call('4', 'exit_plan_mode', { plan: '# Plan B' })), gives('4', 'exit_plan_mode', 'x', { decision: 'approved' }), event('turn/end', { reason: 'completed' }),
+    user('write code'), says('attempt', 'aborted', words('```js\nlet a')), event('turn/end', { reason: 'aborted' }),
+  ]);
+  const [head, ...turns] = file.split('\n\n---\n\n');
+  ok(head!.startsWith(`# ${t('transcript.title')}\n\n`) && head!.includes('2026'), 'title and date: ' + head);
+  const [you, agent] = [`**${t('transcript.user')}**\n\n`, `\n\n**${t('transcript.agent')}**\n\n`];
+  eq(turns, [
+    `${you}> first line\n>\n> # not a heading${agent}Looking.\n\n> Which?\n>\n> ${t('step.answer', { answer: 'both' })}\n\nDone.`,
+    `${you}> plan it${agent}# Plan A\n\n> ${t('plan.revise', { feedback: 'add tests' })}\n\n# Plan B\n\n> ${t('plan.approved')}`,
+    `${you}> write code${agent}\`\`\`js\nlet a\n\`\`\`\n\n*${t('status.stopped')}*\n`,
+  ], 'every turn, also the compacted one, without system text, tool data and failed attempts');
+  eq(['```\na\n```', 'a', '~~~\na', '````\n```', '```', '    code'].map(closeFence), ['```\na\n```', 'a', '~~~\na\n~~~', '````\n```\n````', '```\n```', '    code'], 'only an open code block is closed');
 });
 
 test('markdown: finished blocks keep their nodes while an answer grows', async () => {

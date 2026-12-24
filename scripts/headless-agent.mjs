@@ -226,6 +226,15 @@ async function chooseSessionAction(tab, selector) {
   await click(tab, selector);
   assert.equal((await menuState(tab)).open, false, 'the menu closes after a choice');
 }
+/** Downloads the whole session and returns the text of the file. */
+async function downloadConversation(tab) {
+  const folder = await mkdtemp(join(profile, 'conversation-'));
+  await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: folder }, tab);
+  await chooseSessionAction(tab, '#download-session');
+  const file = await waitFor('conversation downloaded', async () => (await readdir(folder)).find((name) => name.endsWith('.md')));
+  assert.match(file, /^conversation-\d{4}-\d\d-\d\d-\d{4}\.md$/);
+  return readFile(join(folder, file), 'utf8');
+}
 const switchPanel = (tab, panel) => click(tab, `.panel-links [data-panel="${panel}"]`);
 async function sendPrompt(tab, text, modifier = 'Control') {
   assert.equal(await evaluate(tab, `(() => {
@@ -1675,6 +1684,7 @@ async function runFeatures() {
   await click(tab, '#new-session');
   await waitFor('new session', async () => (await sessionText(tab)) === 'New session');
   assert.equal((await copyState()).hidden, true, 'without an answer there is nothing to copy');
+  assert.equal(await evaluate(tab, "document.querySelector('#download-session').disabled"), true, 'an empty session has nothing to download');
   await sendText(tab, 'Please format your answer.');
   await finished(tab);
   const layout = () => evaluate(tab, `(() => {
@@ -1761,6 +1771,14 @@ async function runFeatures() {
   assert.equal(await evaluate(tab, "document.querySelector('#agent-mode').value"), 'code', 'approval selects Code mode');
   assert.equal(await evaluate(tab, "document.querySelector('#agent-prompt').value"), 'Implement the approved plan.');
   assert.match(approved.status, /Plan approved/);
+  const conversationFile = await downloadConversation(tab);
+  const [title, ...exchanges] = conversationFile.split('\n\n---\n\n**You**\n\n');
+  assert.match(title, /^# Coding Studio conversation\n\n.*20\d\d/);
+  assert.equal(exchanges.length, 4, 'one part per request');
+  assert.match(exchanges[0], /^> Please format your answer\.\n\n\*\*AI Agent\*\*\n\n# Singapore\n/);
+  const planText = '# Plan\n1. Edit src/a.js\n2. Verify';
+  assert.ok(exchanges[1].startsWith(`> Please submit the plan.\n\n**AI Agent**\n\n${planText}\n\n> You asked for changes: add tests`), exchanges[1]);
+  assert.ok(exchanges[2].includes(`${planText}\n\n> You dismissed the plan`) && exchanges[3].includes(`${planText}\n\n> You approved the plan`), 'each plan has its decision');
   console.log('PASS plan review supports revision, dismissal and approval that selects Code mode');
 
   // A long plan is laid out like an answer, scrolls inside the panel and leaves every button in reach.
@@ -1914,7 +1932,10 @@ async function runContext() {
   assert.equal(kinds(events, 'user/message').length, 3, 'the full transcript is still in the log');
   assert.equal(kinds(events, 'assistant/message').length, 3);
   assert.match(await contextText(), /compacted 1×/);
-  console.log('PASS pressure compacts before the request that would overflow and the log keeps the full transcript');
+  const whole = await downloadConversation(tab);
+  assert.deepEqual(whole.match(/^> .*$/gm), ['> Give a long answer.', '> Give a long answer please.', '> Please count messages.'], 'the download has the compacted turns');
+  assert.doesNotMatch(whole, /SUMMARY:/);
+  console.log('PASS pressure compacts before the request that would overflow and the log and the downloaded conversation keep the full transcript');
 
   // 2. Overflow: the provider refuses once, the host compacts once and retries once.
   await click(tab, '#new-session');

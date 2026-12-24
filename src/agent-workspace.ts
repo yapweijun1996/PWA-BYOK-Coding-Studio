@@ -26,7 +26,8 @@ import { matchesPick, openWorkspace, selectionPrompt, type AgentTarget } from '.
 import { redactValue } from './session/recorder';
 import { copyOnClick } from './ui/copy-button';
 import { downloadFile } from './ui/download';
-import { answerText, outputItems, renderOutput, type OutputItem } from './ui/agent-output';
+import { answerText, outputItems, renderOutput, userText, type OutputItem } from './ui/agent-output';
+import { transcriptMarkdown } from './ui/transcript';
 import type { StoreKind } from './vfs/store';
 import { Workspace } from './vfs/workspace';
 import type { SelectionRequest } from './tools/workspace-preview';
@@ -81,6 +82,7 @@ const sessionInfo = document.querySelector<HTMLElement>('#session-info')!;
 const newSessionButton = document.querySelector<HTMLButtonElement>('#new-session')!;
 const historyButton = document.querySelector<HTMLButtonElement>('#open-session-history')!;
 const exportLogButton = document.querySelector<HTMLButtonElement>('#export-session-log')!;
+const downloadSessionButton = document.querySelector<HTMLButtonElement>('#download-session')!;
 const sessionDialog = document.querySelector<HTMLDialogElement>('#session-dialog')!;
 const sessionHistoryList = document.querySelector<HTMLOListElement>('#session-history')!;
 const sessionHistoryNote = document.querySelector<HTMLElement>('#session-history-note')!;
@@ -161,12 +163,6 @@ function setIdleStatus() {
 const problemOf = (code = '') => t((toolStatus[code]?.[0] ?? 'status.toolFailed') as 'status.toolFailed');
 const notice = (text: string): OutputItem => ({ kind: 'notice', text });
 
-function userText(message: AgentMessage): string {
-  if (message.role !== 'user') return '';
-  return typeof message.content === 'string' ? message.content
-    : message.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join('\n');
-}
-
 function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${Number((n / 1_000_000).toFixed(2))}M`;
   return n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n);
@@ -203,6 +199,7 @@ function main() {
     newSessionButton.disabled = providerBusy || !target;
     forgetButton.disabled = providerBusy || credentials.clearing;
     historyButton.disabled = exportLogButton.disabled = sessionMenuButton.disabled = providerBusy || session?.status !== 'open';
+    downloadSessionButton.disabled = providerBusy || session?.status !== 'open' || session.derived.turns.length === 0;
     const online = navigator.onLine;
     const mode = selectedMode();
     const codeNeedsCleanEditor = mode === 'code' && fileEditing;
@@ -390,11 +387,12 @@ function main() {
     answerActions.hidden = !answerText(result);
   };
   copyOnClick(copyAnswer, () => answerText(result), result);
-  downloadAnswer.onclick = () => {
+  const downloadMarkdown = (name: string, text: string) => {
     const now = new Date();
     const local = new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString(); // the user's own time
-    downloadFile(`answer-${local.slice(0, 16).replace('T', '-').replace(':', '')}.md`, new Blob([`${answerText(result)}\n`], { type: 'text/markdown' }));
+    downloadFile(`${name}-${local.slice(0, 16).replace('T', '-').replace(':', '')}.md`, new Blob([text], { type: 'text/markdown' }));
   };
+  downloadAnswer.onclick = () => downloadMarkdown('answer', `${answerText(result)}\n`);
   const renderSession = () => {
     sentPrompt.textContent = '';
     sentPrompt.hidden = true;
@@ -529,6 +527,14 @@ function main() {
       sessionHistoryNote.textContent = t('session.exportFailed', { message: errorText(error) });
     }
   }
+  async function downloadSession() {
+    if (!sessionDb || session?.status !== 'open') return;
+    try {
+      downloadMarkdown('conversation', redact(transcriptMarkdown(await sessionDb.loadEvents(session.info.id))));
+    } catch (error) {
+      setStatus(t('session.exportFailed', { message: errorText(error) }), 'error');
+    }
+  }
   // The browser's popover does the opening, Escape and outside-click closing; this places it and keeps aria-expanded true to it.
   sessionMenu.popover = 'auto';
   sessionMenuButton.popoverTargetElement = sessionMenu;
@@ -551,6 +557,7 @@ function main() {
     void action();
   };
   historyButton.onclick = chooseSessionAction(showSessionHistory);
+  downloadSessionButton.onclick = chooseSessionAction(downloadSession);
   exportLogButton.onclick = chooseSessionAction(exportSessionLog);
   closeSessionDialog.onclick = () => sessionDialog.close();
   newSessionButton.onclick = async () => {
