@@ -2019,6 +2019,99 @@ console.log(_);`).toString('base64'),
   }
 }
 
+// Drag, keyboard and persistence of the pane separators, in its own tab so the preview flow above is unaffected.
+async function runPaneResize() {
+  // Close earlier tabs first: a hidden one still reading would keep the workspace lock the new tab needs.
+  for (const target of (await send('Target.getTargets')).targetInfos) {
+    if (target.type === 'page' && target.url.startsWith(url.origin)) await send('Target.closeTarget', { targetId: target.targetId });
+  }
+  const tab = await open();
+  const viewport = (width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }, tab);
+  const widths = () => evaluate(tab, `['#files-pane', '#agent-pane'].map((pane) => Math.round(document.querySelector(pane).getBoundingClientRect().width))`);
+  const becomes = (description, expected) => waitFor(`${description}: ${expected.join(' / ')}`, async () => (await widths()).join() === expected.join());
+  const stored = () => evaluate(tab, "JSON.parse(localStorage.getItem('studio-pane-widths') ?? '{}')");
+  const separator = (side) => `.pane-resizer[data-side="${side}"]`;
+  const centre = (side) => evaluate(tab, `(() => {
+    const box = document.querySelector('${separator(side)}').getBoundingClientRect();
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  })()`);
+  const mouse = (type, x, y, extra) => send('Input.dispatchMouseEvent', { type, x, y, button: 'left', ...extra }, tab);
+  const drag = async (side, delta) => {
+    const { x, y } = await centre(side);
+    await mouse('mousePressed', x, y, { buttons: 1, clickCount: 1 });
+    for (let step = 1; step <= 8; step++) await mouse('mouseMoved', x + delta * step / 8, y, { buttons: 1 });
+    await mouse('mouseReleased', x + delta, y, { buttons: 0, clickCount: 1 });
+  };
+  const doubleClick = async (side) => {
+    const { x, y } = await centre(side);
+    for (const clickCount of [1, 2]) {
+      await mouse('mousePressed', x, y, { buttons: 1, clickCount });
+      await mouse('mouseReleased', x, y, { buttons: 0, clickCount });
+    }
+  };
+  const press = async (side, key, code, shift = false) => {
+    await evaluate(tab, `document.querySelector('${separator(side)}').focus()`);
+    const event = { key, code: key, windowsVirtualKeyCode: code, modifiers: shift ? 8 : 0 };
+    await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...event }, tab);
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event }, tab);
+  };
+
+  await viewport(1919, 935);
+  await evaluate(tab, "localStorage.removeItem('studio-pane-widths')");
+  await reloadReady(tab);
+  await becomes('default widths', [260, 420]);
+
+  await drag('files', 100);
+  await becomes('Explorer dragged wider', [360, 420]);
+  await reloadReady(tab);
+  await becomes('Explorer width after reload', [360, 420]);
+  await doubleClick('files');
+  await becomes('double-click default', [260, 420]);
+  assert.deepEqual(await stored(), {});
+
+  await press('files', 'ArrowRight', 39);
+  await becomes('ArrowRight', [276, 420]);
+  await press('agent', 'ArrowLeft', 37, true);
+  await becomes('Shift+ArrowLeft', [276, 484]);
+  await press('files', 'End', 35);
+  await becomes('End', [480, 484]);
+  await press('files', 'Home', 36);
+  await becomes('Home', [200, 484]);
+  await press('files', 'Enter', 13);
+  await becomes('Enter default', [260, 484]);
+  assert.equal(await evaluate(tab, `document.querySelector('${separator('agent')}').getAttribute('aria-valuenow')`), '484');
+  await press('agent', 'Enter', 13);
+  await becomes('agent default', [260, 420]);
+
+  await switchPanel(tab, 'preview');
+  await click(tab, '#open-preview-sample');
+  await waitFor('preview frame', () => evaluate(tab, "Boolean(document.querySelector('#preview-stage iframe'))"));
+  // Leftwards from the separator, so the pointer travels across the sandboxed preview frame.
+  await drag('agent', -200);
+  await becomes('dragged over the preview frame', [260, 620]);
+  assert.equal(await evaluate(tab, "document.querySelector('.workbench').dataset.resizing ?? ''"), '');
+  await press('agent', 'End', 35);
+  await viewport(1440, 900);
+  const middle = () => evaluate(tab, `['#editor-pane', '#preview-pane'].reduce((sum, pane) => sum + document.querySelector(pane).getBoundingClientRect().width, 0)`);
+  await waitFor('split preview keeps 720px after a window resize', async () => (await middle()) >= 719);
+  const preferred = (await stored()).agent;
+  await press('agent', 'ArrowLeft', 37);
+  assert.equal((await stored()).agent, preferred, 'a keypress against the limit keeps the wider preference');
+  await click(tab, '#close-preview');
+  await waitFor('closing split re-clamps to the preferred width', async () => (await widths())[1] === Math.min(preferred, 1440 - 44 - 3 - 360 - 259));
+
+  await viewport(375, 800);
+  await waitFor('separators hidden when stacked', () => evaluate(tab, `[...document.querySelectorAll('.pane-resizer')].length === 2
+    && [...document.querySelectorAll('.pane-resizer')].every((element) => {
+      element.focus();
+      return getComputedStyle(element).display === 'none' && document.activeElement !== element;
+    })`));
+  await switchPanel(tab, 'agent');
+  assert.equal((await widths())[1], 375, 'the stored width does not affect the stacked layout');
+  await evaluate(tab, "localStorage.removeItem('studio-pane-widths')");
+  console.log('PASS pane separators drag, persist, reset, follow the keyboard, keep limits and hide when stacked');
+}
+
 async function runMock() {
   if (testOfflineReload) await runOfflineReload();
   await runComposer();
@@ -2193,7 +2286,10 @@ try {
     const { runtimeProfile } = await import('./runtime-profile.mjs');
     await runtimeProfile({ send, evaluate, waitFor, url });
   } else if (useOpenAI) await runOpenAI();
-  else if (previewOnly) await runStaticPreview();
+  else if (previewOnly) {
+    await runStaticPreview();
+    await runPaneResize();
+  }
   else if (sessionOnly) await runSession();
   else if (toolsOnly) await runTools();
   else if (contextOnly) await runContext();
