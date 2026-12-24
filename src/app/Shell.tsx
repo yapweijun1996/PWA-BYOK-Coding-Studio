@@ -291,51 +291,64 @@ export function Shell() {
             </h2>
           </div>
           <p id="agent-access" className="agent-access" role="status">
-{"Ask · Read access to the provider’s demo workspace"}
+{"Ask · Reads your files, changes nothing"}
           </p>
           <section className="output-panel" aria-labelledby="result-heading" tabIndex={0}>
             <h2 id="result-heading" className="sr-only">
 {"Agent output"}
             </h2>
-            <p className="session-bar">
-              <span id="session-info" role="status">
+            <div className="session-bar">
+              <p className="session-meta">
+                <span id="session-info" role="status">
 {"Opening session…"}
-              </span>
-              <span id="context-info" title="Estimated size of the conversation sent to the model" />
-              <span className="session-actions">
+                </span>
+                <span id="context-info" title="Estimated size of the conversation sent to the model" />
+              </p>
+              <div className="session-actions">
+                <button id="new-session" className="compact" type="button" disabled>
+{"New session"}
+                </button>
+                <button id="session-menu-button" className="compact" type="button" aria-label="More session actions" title="More session actions" aria-haspopup="dialog" aria-expanded="false" disabled>
+{"⋯"}
+                </button>
+              </div>
+              <div id="session-menu" className="session-menu" role="dialog" aria-label="Session actions">
                 <button id="open-session-history" className="compact" type="button" disabled>
 {"History"}
                 </button>
                 <button id="export-session-log" className="compact" type="button" disabled>
 {"Export log"}
                 </button>
-                <button id="new-session" className="compact" type="button" disabled>
-{"New session"}
-                </button>
-              </span>
-            </p>
+              </div>
+            </div>
             <ul id="todo-list" className="todo-list" aria-label="Agent task list" hidden />
             <p id="sent-prompt" aria-label="Sent request" hidden />
             <pre id="result" aria-label="Agent response" />
-            <p id="output-empty" className="output-empty">
-{"Ask about the code or describe a change."}
-            </p>
+            <div id="output-empty" className="output-empty">
+              <h3>
+{"What should we work on?"}
+              </h3>
+              <p>
+{"Pick an example to put it in the box below, or write your own request."}
+              </p>
+              <ul id="examples" aria-label="Example requests" />
+            </div>
             <button id="retry-workspace" className="compact" type="button" hidden>
 {"Retry opening workspace"}
             </button>
           </section>
           <section id="ask-panel" className="ask-panel" role="group" aria-label="The agent is waiting for you" hidden />
           <form id="run-form" aria-label="Agent composer">
-            <p id="status" className="composer-status" role="status" aria-live="polite">
+            <div className="composer-meta">
+              <p id="status" className="composer-status" role="status" aria-live="polite">
 {"Opening workspace…"}
-            </p>
-            <p id="agent-hint" className="composer-hint">
-{"Local mock uses scripted examples. Choose OpenAI in Settings for coding requests."}
-            </p>
+              </p>
+              <p id="agent-hint" className="composer-hint" />
+            </div>
             <label className="sr-only" htmlFor="agent-prompt">
 {"Request"}
             </label>
-            <textarea id="agent-prompt" placeholder="Ask the agent…" rows={3} aria-describedby="agent-access agent-hint" required disabled />
+            <textarea id="agent-prompt" placeholder="Ask the agent…" rows={2} aria-describedby="agent-access agent-hint" required disabled />
             <div className="actions run-actions">
               <label className="mode-label" htmlFor="agent-mode">
 {"Mode"}
@@ -357,47 +370,13 @@ export function Shell() {
               <button id="run" className="primary" aria-keyshortcuts="Enter Control+Enter Meta+Enter" title="Send (Enter; Shift+Enter for a new line)" disabled>
 {"Send"}
               </button>
-              <button id="stop" type="button" disabled>
+              <button id="add-key" className="primary" type="button" hidden>
+{"Add API key"}
+              </button>
+              <button id="stop" type="button" hidden disabled>
 {"Stop"}
               </button>
             </div>
-            <details className="composer-examples">
-              <summary>
-{"Example requests"}
-              </summary>
-              <label className="sr-only" htmlFor="task">
-{"Example request"}
-              </label>
-              <select id="task" disabled>
-                <option value="">
-{"Choose an example"}
-                </option>
-                <option value="read">
-{"Read src/a.js"}
-                </option>
-                <option value="list">
-{"List files"}
-                </option>
-                <option value="search">
-{"Search for answer"}
-                </option>
-                <option value="create">
-{"Create src/note.txt"}
-                </option>
-                <option value="edit">
-{"Change the answer to 43"}
-                </option>
-                <option value="batch">
-{"Change the answer and update the note"}
-                </option>
-                <option value="delete">
-{"Delete src/a.js"}
-                </option>
-                <option value="move">
-{"Move src/a.js to src/answer.js"}
-                </option>
-              </select>
-            </details>
           </form>
         </aside>
       </main>
@@ -424,9 +403,6 @@ export function Shell() {
 {"Agent provider"}
           </label>
           <select id="provider" disabled autoFocus>
-            <option value="mock">
-{"Local mock"}
-            </option>
             <option value="openai">
 {"OpenAI"}
             </option>

@@ -4,7 +4,8 @@ import { arch, platform } from 'node:os';
 // Executed inside an isolated browser context, without application instrumentation in production.
 function observeStartup() {
   const observer = new MutationObserver(() => {
-    if (document.querySelector('#status')?.textContent !== 'Ready' || document.querySelector('#provider')?.disabled) return;
+    // A fresh profile has no key, so idle is the needs-key text.
+    if (!['Ready', 'Add an API key to start'].includes(document.querySelector('#status')?.textContent) || document.querySelector('#provider')?.disabled) return;
     window.studioReadyMs = performance.now();
     observer.disconnect();
   });

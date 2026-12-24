@@ -1,20 +1,10 @@
 import type { ModelLimits } from '../session/context';
-import { mockModel } from '../tools/mock-model';
 import { providerSpec, realModel } from './providers';
-
-/** Only the loopback mock accepts URL overrides for deterministic browser tests. */
-function mockSetting(name: string) {
-  const value = Number(new URLSearchParams(location.search).get(name));
-  return Number.isFinite(value) && value > 0 ? value : undefined;
-}
 
 export function selectedModel(providerId: string, apiKey: string, modelId: string) {
   const spec = providerSpec(providerId);
-  if (spec) return realModel(spec.id, apiKey, modelId);
-  if (providerId !== 'mock') throw new Error('Unknown model provider');
-  return mockModel('http://127.0.0.1:1234/v1', {
-    contextWindow: mockSetting('mockWindow'), maxTokens: mockSetting('mockMaxTokens'),
-  });
+  if (!spec) throw new Error('Unknown model provider');
+  return realModel(spec.id, apiKey, modelId);
 }
 
 export function limitsOf(model: { contextWindow: number; maxTokens: number }): ModelLimits {
@@ -27,12 +17,8 @@ export function displayLimits(providerId: string, modelId: string) {
   catch { return limitsOf(selectedModel(providerId, '', '').model); }
 }
 
-export function retryPolicy(mock: boolean) {
-  return {
-    idleMs: (mock ? mockSetting('mockIdleMs') : undefined) ?? 60_000,
-    baseDelayMs: (mock ? mockSetting('mockRetryMs') : undefined) ?? 1000,
-  };
-}
+/** A silent model request ends after `idleMs`; retries back off from `baseDelayMs`. */
+export const RETRY_POLICY = { idleMs: 60_000, baseDelayMs: 1000 };
 
 export function pause(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {

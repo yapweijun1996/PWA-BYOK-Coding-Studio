@@ -11,7 +11,7 @@ import { workspaceTools } from './tools/agent-adapter';
 import { ApprovalStore } from './tools/approvals';
 import { createChangeReview } from './agent/change-review';
 import { ToolDispatcher } from './tools/dispatcher';
-import { displayLimits, limitsOf, pause, requestError, retryPolicy, selectedModel } from './llm/model-runtime';
+import { displayLimits, limitsOf, pause, requestError, RETRY_POLICY, selectedModel } from './llm/model-runtime';
 import { SpillStore } from './tools/spill-store';
 import { estimateTokens, manageContext, modelSummarizer } from './session/context';
 import { agentPathAllowed } from './agent/path-policy';
@@ -28,8 +28,8 @@ import type { StoreKind } from './vfs/store';
 import { Workspace } from './vfs/workspace';
 import type { SelectionRequest } from './tools/workspace-preview';
 import { workspaceFiles } from './workspace-files';
+import { EXAMPLES, type Example } from './agent/examples';
 
-const MOCK_WORKSPACE_ID = 'byok-agent-demo';
 // One workspace serves every real provider (the id keeps its first name so existing browsers keep their files).
 const REAL_WORKSPACE_ID = 'byok-agent-demo-openai';
 const provider = document.querySelector<HTMLSelectElement>('#provider')!;
@@ -52,7 +52,10 @@ const promptInput = document.querySelector<HTMLTextAreaElement>('#agent-prompt')
 const modePicker = document.querySelector<HTMLSelectElement>('#agent-mode')!;
 const access = document.querySelector<HTMLElement>('#agent-access')!;
 const hint = document.querySelector<HTMLElement>('#agent-hint')!;
-const task = document.querySelector<HTMLSelectElement>('#task')!;
+const exampleList = document.querySelector<HTMLUListElement>('#examples')!;
+const addKeyButton = document.querySelector<HTMLButtonElement>('#add-key')!;
+const sessionMenu = document.querySelector<HTMLElement>('#session-menu')!;
+const sessionMenuButton = document.querySelector<HTMLButtonElement>('#session-menu-button')!;
 const run = document.querySelector<HTMLButtonElement>('#run')!;
 const stop = document.querySelector<HTMLButtonElement>('#stop')!;
 const status = document.querySelector<HTMLElement>('#status')!;
@@ -81,16 +84,6 @@ const panelHeadings = {
   preview: document.querySelector<HTMLElement>('#preview-heading')!,
   agent: document.querySelector<HTMLElement>('#agent-heading')!,
 };
-const prompts: Record<string, string> = {
-  read: 'Read the file src/a.js.',
-  list: 'List the files in the root directory.',
-  search: 'Search for the text answer.',
-  create: 'Create src/note.txt with the text Reviewed.',
-  edit: 'Edit src/a.js to change the answer to 43.',
-  batch: 'Change the answer and update the note in one patch. Read src/a.js first. Use propose_patch once to set the exported answer in src/a.js to 44 and write src/note.txt with the line Batch answer recorded.',
-  delete: 'Delete src/a.js.',
-  move: 'Move src/a.js to src/answer.js.',
-};
 const toolStatus: Record<string, string> = {
   REJECTED: 'Change rejected',
   STALE_REVISION: 'Workspace changed. Review a new proposal.',
@@ -101,15 +94,15 @@ const toolStatus: Record<string, string> = {
 };
 const modes = {
   ask: {
-    access: 'Ask · Reads files in the provider’s demo workspace',
+    access: 'Ask · Reads your files, changes nothing',
     instruction: 'Answer questions about the workspace. Explain the relevant code and cite paths when useful.',
   },
   plan: {
-    access: 'Plan · Reads files and drafts implementation steps',
+    access: 'Plan · Writes a plan, changes nothing',
     instruction: 'Investigate as needed and write an implementation plan with affected paths and verification steps. Keep the work at the planning stage. When the plan is ready, submit it with exit_plan_mode and stop.',
   },
   code: {
-    access: 'Code · Reads files and proposes changes for approval',
+    access: 'Code · Suggests changes for you to approve',
     instruction: 'Use workspace tools to propose requested changes for the user to review. A rejected change must not be proposed again.',
   },
 };
@@ -138,9 +131,16 @@ function showPanel(name: keyof typeof panelHeadings, focus = false) {
   if (focus) panelHeadings[name].focus({ preventScroll: true });
 }
 
+const NEEDS_KEY_STATUS = 'Add an API key to start';
+
+const needsApiKey = () => !keyInput.value.trim();
+
 function setStatus(text: string) {
+  // Idle is only "Ready" when a request could actually be answered.
+  if (text === 'Ready' || text === NEEDS_KEY_STATUS) text = needsApiKey() ? NEEDS_KEY_STATUS : 'Ready';
   status.textContent = text;
-  status.dataset.state = text === 'Ready' ? 'ready' : /fail|unavailable|rejected|^Enter your|^Remove the|^Start a new/i.test(text) ? 'error' : '';
+  status.dataset.state = text === 'Ready' ? 'ready' : text === NEEDS_KEY_STATUS ? 'needs-key'
+    : /fail|unavailable|rejected|^Remove the|^Start a new/i.test(text) ? 'error' : '';
 }
 
 function responseLines(messages: AgentMessage[]) {
@@ -165,6 +165,7 @@ function main() {
   let target: AgentTarget | undefined;
   let picked: SelectionRequest | undefined;
   let providerBusy = true;
+  let running = false;
   let fileEditing = false;
   let sessionDb: SessionDb | undefined;
   let session: OpenedSession | undefined;
@@ -182,38 +183,44 @@ function main() {
     for (const [id, release] of releases) { release(); releases.delete(id); }
   };
   const updateControls = () => {
-    const real = provider.value !== 'mock';
     const available = !providerBusy && !!target && session?.status === 'open';
     newSessionButton.disabled = providerBusy || !target;
     forgetButton.disabled = providerBusy || credentials.clearing;
-    historyButton.disabled = exportLogButton.disabled = providerBusy || session?.status !== 'open';
+    historyButton.disabled = exportLogButton.disabled = sessionMenuButton.disabled = providerBusy || session?.status !== 'open';
     const online = navigator.onLine;
     const mode = selectedMode();
     const codeNeedsCleanEditor = mode === 'code' && fileEditing;
     provider.disabled = providerBusy || fileEditing;
-    keyInput.disabled = modelBox.disabled = routeBox.disabled = providerBusy || !real;
-    loadModelsButton.disabled = providerBusy || !real || !keyInput.value.trim() || !navigator.onLine;
-    promptInput.disabled = task.disabled = !available;
+    keyInput.disabled = modelBox.disabled = routeBox.disabled = providerBusy;
+    loadModelsButton.disabled = providerBusy || !keyInput.value.trim() || !navigator.onLine;
+    promptInput.disabled = !available;
+    for (const button of exampleList.querySelectorAll('button')) button.disabled = !available;
     modePicker.disabled = !available;
-    run.disabled = !available || !promptInput.value.trim() || (real && !online) || codeNeedsCleanEditor;
+    run.disabled = !available || !promptInput.value.trim() || !online || codeNeedsCleanEditor;
+    // One primary action at a time: Stop during a run, otherwise Add API key until there is one, otherwise Send.
+    const needsKey = needsApiKey();
+    stop.hidden = !running;
+    addKeyButton.hidden = running || !needsKey;
+    addKeyButton.disabled = providerBusy;
+    run.hidden = running || needsKey;
     const permissions = codeNeedsCleanEditor ? 'Code · Save or cancel the draft before sending' : modes[mode].access;
     if (access.textContent !== permissions) access.textContent = permissions;
   };
   const updateConnection = () => {
-    const spec = providerSpec(provider.value);
+    const spec = providerSpec(provider.value)!;
     const online = navigator.onLine;
     connection.dataset.state = online ? 'online' : 'offline';
     connection.textContent = online ? 'Online' : 'Offline · Local editing available';
     renderHint(spec, online);
+    if (status.textContent === 'Ready' || status.textContent === NEEDS_KEY_STATUS) setStatus('Ready');
     updateControls();
   };
   // The line above the prompt says which model the next request goes to, with anything that changes where it goes, and what is
   // missing. The model part is a button that opens Settings, so nothing has to be hunted for there.
-  const renderHint = (spec: ReturnType<typeof providerSpec>, online: boolean) => {
-    const needsKey = Boolean(spec) && !keyInput.value.trim();
-    hint.dataset.state = spec && online && needsKey ? 'needs-key' : '';
-    run.title = spec && needsKey ? `Add your ${spec.label} API key in Settings first` : 'Send (Enter; Shift+Enter for a new line)';
-    if (!spec) { hint.textContent = 'Local mock uses scripted examples. Choose a provider in Settings for coding requests.'; return; }
+  const renderHint = (spec: NonNullable<ReturnType<typeof providerSpec>>, online: boolean) => {
+    const needsKey = needsApiKey();
+    hint.dataset.state = online && needsKey ? 'needs-key' : '';
+    run.title = needsKey ? `Add your ${spec.label} API key in Settings first` : 'Send (Enter; Shift+Enter for a new line)';
     if (!online) { hint.textContent = `${spec.label} requires a connection. Your request stays in the composer.`; return; }
     const model = currentModelId(spec);
     const only = spec.id === 'openrouter' ? routeBox.values : [];
@@ -226,8 +233,9 @@ function main() {
     chip.textContent = parts.join(' · ');
     chip.title = 'Change the provider, key or model in Settings';
     chip.onclick = () => { settings.showModal(); (needsKey ? keyInput : modelBox.input).focus(); };
+    // The status line and the Add API key button say this on screen; the note keeps it in the prompt's description.
     const note = document.createElement('span');
-    note.className = 'hint-note';
+    note.className = 'hint-note sr-only';
     if (needsKey) { note.dataset.state = 'needs-key'; note.textContent = `Add your ${spec.label} API key to send.`; }
     hint.replaceChildren(chip, note);
   };
@@ -265,7 +273,6 @@ function main() {
       promptInput.focus();
     },
   });
-  const workspaceId = () => provider.value === 'mock' ? MOCK_WORKSPACE_ID : REAL_WORKSPACE_ID;
   const currentModelId = (spec: { defaultModel: string }) => modelBox.value.trim() || spec.defaultModel;
   // Every provider's key and model are kept so switching providers loses nothing. They also persist on this device,
   // encrypted (see llm/key-store.ts), so the user is not asked to retype them after a reload.
@@ -342,6 +349,25 @@ function main() {
     forgetButton.hidden = !credentials.canForget;
   };
   credentials.subscribe(showSaved);
+  const useExample = (example: Example) => {
+    picked = undefined;
+    modePicker.value = example.mode;
+    promptInput.value = example.prompt;
+    run.textContent = 'Send';
+    updateControls();
+    promptInput.focus();
+  };
+  const renderExamples = () => {
+    exampleList.replaceChildren(...EXAMPLES.map((example) => {
+      const item = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = example.label;
+      button.onclick = () => useExample(example);
+      item.append(button);
+      return item;
+    }));
+  };
   const renderSession = () => {
     sentPrompt.textContent = '';
     sentPrompt.hidden = true;
@@ -374,8 +400,8 @@ function main() {
     try {
       sessionDb ??= await SessionDb.open();
       let created: SessionInfo | undefined;
-      if (fresh) created = await newSession({ db: sessionDb, workspaceId: workspaceId(), now: Date.now() });
-      session = await openSession({ db: sessionDb, engine, workspaceId: workspaceId(), now: Date.now(), claim: claimSession, prefer: created });
+      if (fresh) created = await newSession({ db: sessionDb, workspaceId: REAL_WORKSPACE_ID, now: Date.now() });
+      session = await openSession({ db: sessionDb, engine, workspaceId: REAL_WORKSPACE_ID, now: Date.now(), claim: claimSession, prefer: created });
       for (const [id, release] of releases) {
         if (id !== session.info.id) { release(); releases.delete(id); }
       }
@@ -479,8 +505,29 @@ function main() {
       sessionHistoryNote.textContent = `Session export failed: ${error instanceof Error ? error.message : String(error)}`;
     }
   }
-  historyButton.onclick = () => void showSessionHistory();
-  exportLogButton.onclick = () => void exportSessionLog();
+  // The browser's popover does the opening, Escape and outside-click closing; this places it and keeps aria-expanded true to it.
+  sessionMenu.popover = 'auto';
+  sessionMenuButton.popoverTargetElement = sessionMenu;
+  sessionMenu.addEventListener('beforetoggle', (event) => {
+    if ((event as ToggleEvent).newState !== 'open') return;
+    const anchor = sessionMenuButton.getBoundingClientRect();
+    sessionMenu.style.top = `${anchor.bottom + 4}px`;
+    sessionMenu.style.right = `${document.documentElement.clientWidth - anchor.right}px`;
+  });
+  sessionMenu.addEventListener('toggle', (event) => {
+    const open = (event as ToggleEvent).newState === 'open';
+    sessionMenuButton.setAttribute('aria-expanded', String(open));
+    if (open) sessionMenu.querySelector<HTMLButtonElement>('button:enabled')?.focus();
+  });
+  window.addEventListener('resize', () => sessionMenu.hidePopover());
+  const chooseSessionAction = (action: () => Promise<void>) => () => {
+    // Close first, so focus is back on the menu button when a dialog later returns it.
+    sessionMenu.hidePopover();
+    sessionMenuButton.focus();
+    void action();
+  };
+  historyButton.onclick = chooseSessionAction(showSessionHistory);
+  exportLogButton.onclick = chooseSessionAction(exportSessionLog);
   closeSessionDialog.onclick = () => sessionDialog.close();
   newSessionButton.onclick = async () => {
     if (providerBusy || !target) return;
@@ -506,8 +553,14 @@ function main() {
       : () => showPanel(button.dataset.panel as keyof typeof panelHeadings, true);
   }
   document.querySelector<HTMLButtonElement>('#open-settings')!.onclick = () => settings.showModal();
+  addKeyButton.onclick = () => {
+    settings.showModal();
+    keyInput.focus();
+    // Once a key is typed the button is gone, so focus moves on to the prompt instead.
+    settings.addEventListener('close', () => (addKeyButton.hidden ? promptInput : addKeyButton).focus(), { once: true });
+  };
   const selectWorkspace = async () => {
-    const spec = providerSpec(provider.value);
+    const spec = providerSpec(provider.value)!;
     providerBusy = true;
     routingToken++;
     modelLoadToken++;
@@ -515,17 +568,16 @@ function main() {
     const restored = saved.get(provider.value);
     keyInput.value = restored?.key ?? '';
     modelsStatus.textContent = '';
-    keyFields.hidden = !spec;
-    modelField.hidden = !spec;
-    if (spec) {
-      keyLabel.textContent = spec.keyLabel;
-      modelIds = modelChoices(spec.id);
-      fillModels(spec, modelIds, restored?.model ?? '');
-      noteCustomModel();
-      void refreshRouting(restored?.providers ?? []);
-      keyScope.textContent = `The key is sent only to ${spec.label}. ${spec.label} receives your request and tool results from the demo workspace. Device storage uses encryption when available.`;
-    }
+    keyFields.hidden = false;
+    modelField.hidden = false;
+    keyLabel.textContent = spec.keyLabel;
+    modelIds = modelChoices(spec.id);
+    fillModels(spec, modelIds, restored?.model ?? '');
+    noteCustomModel();
+    void refreshRouting(restored?.providers ?? []);
+    keyScope.textContent = `The key is sent only to ${spec.label}. ${spec.label} receives your request and tool results from My workspace. Device storage uses encryption when available.`;
     showSaved();
+    renderExamples();
     updateConnection();
     retryWorkspace.hidden = true;
     outputEmpty.hidden = false;
@@ -535,7 +587,7 @@ function main() {
     setStatus('Opening workspace…');
     void files.setActiveWorkspace(undefined);
     try {
-      const active = await openWorkspace(workspaceId());
+      const active = await openWorkspace(REAL_WORKSPACE_ID);
       target = active;
       await files.setActiveWorkspace(active.workspace, active.kind);
       const opened = await loadSession(false);
@@ -603,23 +655,16 @@ function main() {
   restoreExtraModels();
   KeyStore.open()
     .then((store) => credentials.load(store))
-    .finally(() => void selectWorkspace());
+    .finally(() => {
+      // Start on a provider the user already has a key for.
+      provider.value = (PROVIDERS.find((spec) => saved.get(spec.id)?.key.trim()) ?? PROVIDERS[0]!).id;
+      void selectWorkspace();
+    });
 
   promptInput.oninput = () => {
     if (!promptInput.value.trim()) picked = undefined;
-    task.value = '';
     run.textContent = 'Send';
     updateControls();
-  };
-  task.onchange = () => {
-    const example = prompts[task.value];
-    if (!example) return;
-    picked = undefined;
-    promptInput.value = example;
-    run.textContent = 'Send';
-    updateControls();
-    task.closest('details')!.open = false;
-    promptInput.focus();
   };
   promptInput.onkeydown = (event) => {
     // Enter sends and Shift+Enter starts a new line, as in chat apps. Ctrl/Cmd+Enter also sends. On a touch screen Enter stays
@@ -631,17 +676,23 @@ function main() {
     if (!event.repeat && !run.disabled) form.requestSubmit(run);
   };
 
+  // Holding Enter on Send must not repeat into the Stop button that takes its place.
+  stop.onkeydown = (event) => { if (event.repeat) event.preventDefault(); };
+
   form.onsubmit = async (event) => {
     event.preventDefault();
+    // Read focus before anything disables or hides the element that has it.
+    const sentFromButton = document.activeElement === run;
+    const sentFromComposer = form.contains(document.activeElement);
     const workspace = target?.workspace;
     const request = promptInput.value;
     const mode = selectedMode();
     const allowWrites = mode === 'code';
     if (run.disabled || !workspace || !request.trim() || (allowWrites && fileEditing)) return;
-    const spec = providerSpec(provider.value);
-    const key = spec ? keyInput.value.trim() : '';
-    if (spec && !key) {
-      setStatus(`Enter your ${spec.label} API key`);
+    const spec = providerSpec(provider.value)!;
+    const key = keyInput.value.trim();
+    if (!key) {
+      setStatus(NEEDS_KEY_STATUS);
       settings.showModal();
       keyInput.focus();
       return;
@@ -655,7 +706,7 @@ function main() {
       setStatus('Start a new session first');
       return;
     }
-    if (!target || session.info.workspaceId !== workspace.id || workspaceId() !== workspace.id) {
+    if (!target || session.info.workspaceId !== workspace.id || REAL_WORKSPACE_ID !== workspace.id) {
       setStatus('Workspace and session differ. Reopen the workspace.');
       return;
     }
@@ -678,10 +729,11 @@ function main() {
     }
     stop.disabled = false;
     providerBusy = true;
+    running = true;
     files.setAgentWriting(allowWrites);
     promptInput.value = '';
-    task.value = '';
     updateControls();
+    if (sentFromButton) stop.focus();
     sentPrompt.textContent = request;
     sentPrompt.hidden = false;
     outputEmpty.hidden = true;
@@ -707,12 +759,11 @@ function main() {
       const dispatcher = new ToolDispatcher(workspace, new ApprovalStore(), worker, agentPathAllowed, { allowWrites, trackUndo: true });
       const { models, model, opts } = selectedModel(provider.value, key, modelBox.value);
       // Companies the user restricted an OpenRouter request to; empty means OpenRouter chooses.
-      const onlyProviders = spec?.id === 'openrouter' ? routeBox.values : [];
+      const onlyProviders = spec.id === 'openrouter' ? routeBox.values : [];
       const recorder = makeRecorder(opened, sessionDb, () => secretValues());
       logger = new PiEventLogger(recorder, { mode: mode as AgentMode, provider: provider.value, model: model.id });
       const log = logger;
       const limits = limitsOf(model);
-      const policy = retryPolicy(!spec);
       let lastResponse: ResponseInfo | undefined;
       let timedOut = false;
       const summarize = modelSummarizer(models, model, opts, limits.maxTokens, (payload) => routingPayload(payload, onlyProviders));
@@ -784,11 +835,11 @@ function main() {
       });
 
       current = agent;
-      // Idle watchdog: while a model request is open, silence for policy.idleMs ends it as TIMEOUT instead of hanging the run.
+      // Idle watchdog: while a model request is open, silence for RETRY_POLICY.idleMs ends it as TIMEOUT instead of hanging the run.
       const disarm = () => { clearTimeout(idleTimer); idleTimer = undefined; };
       const arm = () => {
         disarm();
-        idleTimer = setTimeout(() => { timedOut = true; agent.abort(); }, policy.idleMs);
+        idleTimer = setTimeout(() => { timedOut = true; agent.abort(); }, RETRY_POLICY.idleMs);
       };
       agent.subscribe((event) => {
         if (event.type === 'turn_start' || event.type === 'message_update' || (event.type === 'message_start' && event.message.role === 'assistant')) arm();
@@ -853,7 +904,7 @@ function main() {
           notes.push('Context was compacted and the request retried.');
         } else {
           const decision = await worker.retryDecision({
-            code: failure.code, attempt: retries, retryAfterMs: failure.retryAfterMs, baseDelayMs: policy.baseDelayMs,
+            code: failure.code, attempt: retries, retryAfterMs: failure.retryAfterMs, baseDelayMs: RETRY_POLICY.baseDelayMs,
           });
           if (!decision.ok || !decision.retry) {
             if (decision.ok && decision.reason === 'RETRY_AFTER_TOO_LONG') {
@@ -881,7 +932,7 @@ function main() {
         await agent.continue();
       }
       const providerError = !stopped && failure && failure.code !== 'ABORTED'
-        ? (spec && agent.state.errorMessage ? requestError(spec.label, agent.state.errorMessage) : (agent.state.errorMessage ?? failure.message))
+        ? (agent.state.errorMessage ? requestError(spec.label, agent.state.errorMessage) : failure.message)
         : undefined;
       const lines = responseLines(agent.state.messages.slice(firstMessage));
       lines.unshift(...notes);
@@ -929,9 +980,14 @@ function main() {
         keepDraft = false;
       }
       run.textContent = keepDraft ? 'Retry' : 'Send';
+      // Back to the prompt if the run took focus away; a touch screen would open its keyboard, so it is left alone.
+      const returnFocus = (document.activeElement === stop || (sentFromComposer && document.activeElement === document.body))
+        && !matchMedia('(hover: none) and (pointer: coarse)').matches;
       providerBusy = false;
+      running = false;
       files.setAgentWriting(false);
       updateControls();
+      if (returnFocus) promptInput.focus();
       if (planApproved) setStatus('Plan approved · Code mode selected');
     }
   };

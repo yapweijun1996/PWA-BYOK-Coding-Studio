@@ -6,7 +6,7 @@ import { anthropicProvider } from '@earendil-works/pi-ai/providers/anthropic';
 import { googleProvider } from '@earendil-works/pi-ai/providers/google';
 import { openrouterProvider } from '@earendil-works/pi-ai/providers/openrouter';
 import { obj, str } from '@earendil-works/pi-schema';
-import { mockModel } from './tools/mock-model';
+import { mockModel } from './s1-mock-model';
 
 const DEFAULT_MODEL = {
   openai: 'gpt-6-luna', anthropic: 'claude-haiku-5-5', google: 'gemini-3.1-flash-lite', openrouter: 'openai/gpt-6-luna',
