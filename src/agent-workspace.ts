@@ -257,6 +257,7 @@ function main() {
     revision.dataset.state = workspace ? 'ready' : 'error';
     const storage = kind === 'idb' ? t('bar.localIdb') : t('bar.localOpfs');
     revision.textContent = workspace ? t('bar.revision', { storage, revision: workspace.revision }) : t('bar.noWorkspace');
+    if (workspace && workspace === target?.workspace) renderResult(shownOutput.items, shownOutput.toolResults); // a change may be undone now
   };
   const files = workspaceFiles({
     allowsExport: agentPathAllowed,
@@ -382,13 +383,20 @@ function main() {
       return item;
     }));
   };
-  const renderResult = (items: OutputItem[]) => {
-    renderOutput(result, items, redact);
+  /** The output on screen. The files in `toolResults` are listed below it, compared with the workspace as it is now. */
+  let shownOutput: { items: OutputItem[]; toolResults: AgentMessage[] } = { items: [], toolResults: [] };
+  const hashOf = (path: string) => {
+    const entry = target?.workspace.stat(path);
+    return entry?.type === 'file' ? entry.hash : null;
+  };
+  const renderResult = (items: OutputItem[], toolResults: AgentMessage[] = []) => {
+    shownOutput = { items, toolResults };
+    renderOutput(result, [...items, ...changesItem(toolResults, target && hashOf)], redact);
     answerActions.hidden = !answerText(result);
   };
   result.addEventListener('click', (event) => {
-    const path = event.target instanceof Element ? event.target.closest<HTMLElement>('.agent-changes [data-path]')?.dataset.path : undefined;
-    if (path) void files.openFile(path).then((problem) => { if (problem) setStatus(problem); }, (error) => setStatus(errorText(error)));
+    const { path, line } = (event.target instanceof Element && event.target.closest<HTMLElement>('.agent-changes [data-path]')?.dataset) || {};
+    if (path) void files.openFile(path, line ? Number(line) : undefined).then((problem) => { if (problem) setStatus(problem); }, (error) => setStatus(errorText(error)));
   });
   copyOnClick(copyAnswer, () => answerText(result), result);
   const downloadMarkdown = (name: string, text: string) => {
@@ -417,12 +425,12 @@ function main() {
     const items = outputItems(messages.slice(lastUser) as AgentMessage[], problemOf);
     if (turns.at(-1)?.reason === 'interrupted') items.push(notice(t('agent.interrupted')));
     const { events } = session;
-    items.push(...changesItem(events.slice(events.map((event) => event.type).lastIndexOf('user/message'))
-      .flatMap((event) => event.type === 'tool/result' ? [event.data.message as unknown as AgentMessage] : [])));
+    const toolResults = events.slice(events.map((event) => event.type).lastIndexOf('user/message'))
+      .flatMap((event) => event.type === 'tool/result' ? [event.data.message as unknown as AgentMessage] : []);
     sentPrompt.textContent = userText(messages[lastUser] as AgentMessage);
     sentPrompt.hidden = false;
     outputEmpty.hidden = true;
-    renderResult(items);
+    renderResult(items, toolResults);
   };
   const loadSession = async (fresh: boolean, render = true): Promise<boolean> => {
     session = undefined;
@@ -798,7 +806,7 @@ function main() {
     const toolResults: AgentMessage[] = []; // of the whole run, also when compaction replaces the history in between
     const renderResponse = (items: OutputItem[]) => {
       const follow = output.scrollHeight - output.scrollTop - output.clientHeight < 24;
-      renderResult([...items, ...changesItem(toolResults)]);
+      renderResult(items, toolResults);
       if (follow) output.scrollTop = output.scrollHeight;
     };
     try {

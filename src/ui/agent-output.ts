@@ -3,7 +3,7 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { PlanDecision } from '../agent/agent-tools';
 import { t } from '../i18n';
-import { changedFiles, changeText, resultData, type ChangedFile } from './changed-files';
+import { changedFiles, changeText, isUndone, resultData, type ChangedFile } from './changed-files';
 import { updateMarkdown } from './markdown';
 
 export type OutputItem =
@@ -15,8 +15,9 @@ export type OutputItem =
   | { kind: 'question'; question: string; answer?: string }
   /** `plan` and `decision` are for the transcript: the screen shows a plan only while it is reviewed. */
   | { kind: 'step'; text: string; problem?: string; plan?: string; decision?: string }
-  /** The files the turn changed. */
-  | { kind: 'changes'; files: ChangedFile[] };
+  /** The files the turn changed, and whether each change is undone now. */
+  | { kind: 'changes'; files: ShownFile[] };
+type ShownFile = ChangedFile & { undone: boolean };
 
 export function userText(message: AgentMessage): string {
   if (message.role !== 'user') return '';
@@ -79,9 +80,9 @@ export function outputItems(messages: readonly AgentMessage[], problemOf: (code?
   return items;
 }
 
-/** The list below an answer; nothing when no file changed. */
-export function changesItem(messages: readonly AgentMessage[]): OutputItem[] {
-  const files = changedFiles(messages);
+/** The list below an answer; nothing when no file changed. `hashOf` reads the workspace as it is now, null for no file. */
+export function changesItem(messages: readonly AgentMessage[], hashOf?: (path: string) => string | null): OutputItem[] {
+  const files = changedFiles(messages).map((file) => ({ ...file, undone: !!hashOf && isUndone(file, hashOf) }));
   return files.length ? [{ kind: 'changes', files }] : [];
 }
 
@@ -92,19 +93,21 @@ const line = (className: string, text: string) => {
   return p;
 };
 
-/** The path of a file that still exists is a button; the page opens `data-path` in the editor. */
-function changeEntry(file: ChangedFile): HTMLElement {
+/** The path of a file that still exists is a button; the page opens `data-path` in the editor, at `data-line`. */
+function changeEntry(file: ShownFile): HTMLElement {
   const entry = document.createElement('li');
-  if (file.kind === 'deleted') {
-    entry.textContent = changeText(file, (path) => path);
+  const undone = file.undone ? ` · ${t('changes.undone')}` : '';
+  if (file.kind !== 'edited' && (file.kind === 'deleted') !== file.undone) {
+    entry.textContent = changeText(file, (path) => path) + undone;
     return entry;
   }
   const open = document.createElement('button');
   open.type = 'button';
   open.dataset.path = open.textContent = file.path;
+  if (file.line) open.dataset.line = String(file.line);
   // A path has no control characters, so NUL marks where the translated line has the button.
   const [before = '', after = ''] = changeText(file, (path) => path === file.path ? '\0' : path).split('\0');
-  entry.append(before, open, after);
+  entry.append(before, open, after + undone);
   return entry;
 }
 

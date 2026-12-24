@@ -963,7 +963,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
     /** An open draft or a running restore that a page reload would lose. */
     get unsaved() { return editing || archiveWorking; },
     /** Shows a file of the agent's workspace, also when another workspace is on screen. Returns the reason when it cannot. */
-    async openFile(path: string): Promise<string | undefined> {
+    async openFile(path: string, line?: number): Promise<string | undefined> {
       const workspace = activeWorkspace;
       if (editing) {
         if (path !== selectedFilePath || viewedWorkspace !== workspace) return t('editor.finishFirst');
@@ -978,6 +978,7 @@ export function workspaceFiles({ allowsExport, onWorkspaceChange, onFileSelected
       workspacePicker.value = '';
       fileFilter.value = '';
       selectedFilePath = path;
+      pendingLine = line ? { path, line } : undefined;
       onFileSelected();
       await showWorkspace();
       return undefined;

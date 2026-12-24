@@ -101,6 +101,9 @@ function plan(messages) {
   if (u.includes('submit the plan')) return { kind: 'tool', name: 'exit_plan_mode', args: { plan: '# Plan\n1. Edit src/a.js\n2. Verify' } };
   if (u.includes('parallel reads')) return { kind: 'tools', calls: [['read_file', { path: 'src/a.js' }], ['read_dir', {}], ['search_text', { pattern: 'answer', literal: true }]] };
   if (u.includes('reads around a write')) return { kind: 'tools', calls: [['read_file', { path: 'src/a.js' }], ['write_file', { path: 'src/order.txt', content: 'ordered\n' }], ['read_file', { path: 'src/order.txt' }]] };
+  const long = (changed) => Array.from({ length: 80 }, (_, i) => `// line ${i + 1}${i + 1 === changed ? ' changed' : ''}\n`).join('');
+  if (u.includes('create long file')) return { kind: 'tool', name: 'write_file', args: { path: 'src/long.js', content: long() } };
+  if (u.includes('change line 60')) return { kind: 'tool', name: 'write_file', args: { path: 'src/long.js', content: long(60) } };
   if (u.includes('create big file')) return { kind: 'tool', name: 'write_file', args: { path: 'src/big.txt', content: big } };
   if (u.includes('read big file window')) return { kind: 'tool', name: 'read_file', args: { path: 'src/big.txt', offset: 70000, max_chars: 20000 } };
   if (u.includes('read big file')) return { kind: 'tool', name: 'read_file', args: { path: 'src/big.txt' } };

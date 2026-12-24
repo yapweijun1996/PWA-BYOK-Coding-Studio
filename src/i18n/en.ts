@@ -322,6 +322,7 @@ export const en = {
   'changes.edited': 'Edited {path}',
   'changes.deleted': 'Deleted {path}',
   'changes.moved': 'Moved {from} to {to}',
+  'changes.undone': 'Undone',
   'plan.approved': 'You approved the plan',
   'plan.revise': 'You asked for changes: {feedback}',
   'plan.dismissed': 'You dismissed the plan',

@@ -1,3 +1,13 @@
+/** The line of the new text where the first change is, or undefined when nothing changed. */
+export function firstChangedLine(diff: string): number | undefined {
+  const lines = diff.split('\n');
+  const hunk = lines.findIndex((line) => line.startsWith('@@ '));
+  const start = Number(/^@@ -\S+ \+(\d+)/.exec(lines[hunk] ?? '')?.[1]);
+  if (!Number.isInteger(start)) return undefined;
+  const context = lines.slice(hunk + 1).findIndex((line) => line.startsWith('+') || line.startsWith('-'));
+  return context < 0 ? undefined : Math.max(1, start + context);
+}
+
 export function renderUnifiedDiff(target: HTMLPreElement, diff: string) {
   const content = document.createDocumentFragment();
   let inHunk = false;

@@ -2139,6 +2139,40 @@ async function runTools() {
   await finished(tab);
   await editorShows('src/next.txt', 'next\n');
   console.log('PASS a changed file opens in the editor and an open draft or a missing file is explained');
+
+  // 6. An edited file opens at the changed line, and Undo marks the change until it is applied again.
+  for (const text of ['Please create long file now.', 'Please change line 60 now.']) {
+    await sendText(tab, text, 'code');
+    await reviewed(tab);
+    await click(tab, '#approve');
+    await finished(tab);
+  }
+  const atLine = (line) => waitFor(`editor at line ${line}`, () => evaluate(tab, `(() => {
+    const editor = document.querySelector('#file-preview');
+    const top = (${line} - 1) * parseFloat(getComputedStyle(editor).lineHeight);
+    return !document.querySelector('#file-editor').hidden && editor.value.slice(0, editor.selectionStart).split('\\n').length === ${line}
+      && editor.scrollTop > 0 && editor.scrollTop <= top + 1 && editor.scrollTop + editor.clientHeight > top;
+  })()`));
+  const edited = 'Edited src/long.js';
+  assert.deepEqual(await changesShown(tab), [edited]);
+  await openListed('src/long.js');
+  await atLine(60);
+  await reloadReady(tab);
+  await openListed('src/long.js');
+  await atLine(60);
+  const marked = (text) => waitFor(text, async () => (await changesShown(tab))[0] === text);
+  const { revision } = await state(tab);
+  await openCheckpoints(tab, revision);
+  await click(tab, '#undo-workspace');
+  await confirmCheckpoint(tab, revision + 1);
+  await marked(`${edited} · Undone`);
+  await reloadReady(tab);
+  await marked(`${edited} · Undone`);
+  await openCheckpoints(tab, revision + 1);
+  await click(tab, '#undo-workspace');
+  await confirmCheckpoint(tab, revision + 2);
+  await marked(edited);
+  console.log('PASS an edited file opens at the changed line and an undone change is marked');
 }
 
 async function runSession() {

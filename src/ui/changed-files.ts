@@ -1,6 +1,7 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { ToolResultMessage } from '@earendil-works/pi-ai';
 import { t } from '../i18n';
+import type { ChangedLine } from '../tools/agent-adapter';
 import { MUTATING } from '../tools/dispatcher';
 import type { Change } from '../vfs/workspace';
 
@@ -14,8 +15,12 @@ export function resultData(message: ToolResultMessage): Record<string, unknown> 
   }
 }
 
-/** `path` is where the file is now, or where it was when it is deleted. */
-export type ChangedFile = { kind: 'created' | 'edited' | 'deleted'; path: string } | { kind: 'moved'; from: string; path: string };
+/**
+ * `path` is where the turn left the file, or where it was when it is deleted. `line` is where its last edit starts, in sessions
+ * that recorded it. `before` has the content hash each path had before the turn, null for no file.
+ */
+export type ChangedFile = { path: string; line?: number; before: { path: string; hash: string | null }[] }
+  & ({ kind: 'created' | 'edited' | 'deleted' } | { kind: 'moved'; from: string });
 
 /**
  * The files a turn left different, from what the workspace reported after each approved write and not from what was proposed.
@@ -23,12 +28,14 @@ export type ChangedFile = { kind: 'created' | 'edited' | 'deleted'; path: string
  */
 export function changedFiles(messages: readonly AgentMessage[]): ChangedFile[] {
   const net = new Map<string, Change>();
+  const lines = new Map<string, number>();
   for (const message of messages) {
     if (message.role !== 'toolResult' || message.isError || !MUTATING.has(message.toolName)) continue;
     const { changes } = resultData(message);
     for (const { path, before, after } of Array.isArray(changes) ? changes as Change[] : []) {
       net.set(path, { path, before: net.has(path) ? net.get(path)!.before : before, after });
     }
+    for (const { path, line } of (message.details as { lines?: ChangedLine[] } | undefined)?.lines ?? []) lines.set(path, line);
   }
   const files = [...net.values()].filter(({ before, after }) => before !== after);
   const created = files.filter(({ before }) => before === null);
@@ -37,11 +44,17 @@ export function changedFiles(messages: readonly AgentMessage[]): ChangedFile[] {
     if (before === null) continue;
     // The same content under a new path is a move.
     const target = after === null ? created.findIndex((file) => file.after === before) : -1;
-    if (target >= 0) changed.push({ kind: 'moved', from: path, path: created.splice(target, 1)[0]!.path });
-    else changed.push({ kind: after === null ? 'deleted' : 'edited', path });
+    if (target >= 0) {
+      const to = created.splice(target, 1)[0]!.path;
+      changed.push({ kind: 'moved', from: path, path: to, before: [{ path, hash: before }, { path: to, hash: null }] });
+    } else if (after === null) changed.push({ kind: 'deleted', path, before: [{ path, hash: before }] });
+    else changed.push({ kind: 'edited', path, line: lines.get(path), before: [{ path, hash: before }] });
   }
-  return [...changed, ...created.map(({ path }) => ({ kind: 'created' as const, path }))];
+  return [...changed, ...created.map(({ path }) => ({ kind: 'created' as const, path, before: [{ path, hash: null }] }))];
 }
+
+/** Whether the workspace is back to what it had before the change, whoever did that: Undo, a checkpoint or the user. */
+export const isUndone = (file: ChangedFile, hashOf: (path: string) => string | null) => file.before.every(({ path, hash }) => hashOf(path) === hash);
 
 /** One line about a file, with its paths written by `show`. */
 export function changeText(file: ChangedFile, show: (path: string) => string): string {

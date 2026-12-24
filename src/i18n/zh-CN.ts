@@ -322,6 +322,7 @@ export const zhCN: Record<Key, Message> = {
   'changes.edited': '修改 {path}',
   'changes.deleted': '删除 {path}',
   'changes.moved': '移动 {from} 到 {to}',
+  'changes.undone': '已撤销',
   'plan.approved': '你批准了这份计划',
   'plan.revise': '你要求修改：{feedback}',
   'plan.dismissed': '你忽略了这份计划',

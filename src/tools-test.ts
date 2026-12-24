@@ -4,6 +4,7 @@ import { Agent, type AgentMessage, type AgentTool } from '@earendil-works/pi-age
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai';
 import { ApprovalStore } from './tools/approvals';
 import { workspaceTools } from './tools/agent-adapter';
+import { firstChangedLine } from './tools/diff-view';
 import { ToolDispatcher } from './tools/dispatcher';
 import { BOUNDS, headAndTail, sliceWindow } from './tools/result-bound';
 import { SpillStore } from './tools/spill-store';
@@ -23,7 +24,7 @@ import { buildSystemPrompt, promptSections } from './agent/prompt';
 import { interactiveTools, MAX_OPTIONS, type AskAnswer, type AskSpec } from './agent/agent-tools';
 import { createInteraction } from './agent/interaction';
 import { latestTodos, parseTodos } from './agent/todo';
-import { answerText, outputItems, renderOutput } from './ui/agent-output';
+import { answerText, changesItem, outputItems, renderOutput } from './ui/agent-output';
 import { closeFence, updateMarkdown } from './ui/markdown';
 import { transcriptMarkdown } from './ui/transcript';
 import { highlightBlock } from './tools/code-highlight';
@@ -484,18 +485,21 @@ test('markdown: streaming, notices, keys and unchanged parts', async () => {
   renderOutput(target, [
     { kind: 'text', text: '# One sk_a_b_c\n' }, { kind: 'step', text: 'Read a.js' }, { kind: 'question', question: 'Which?', answer: 'x' },
     { kind: 'text', text: '- two' }, { kind: 'notice', text: 'Stopped' }, {
-      kind: 'changes', files: [{ kind: 'edited', path: '<b>.js' }, { kind: 'moved', from: 'a.js', path: 'b.js' }, { kind: 'deleted', path: 'd.js' }, { kind: 'created', path: 'sk_a_b_c' }],
+      kind: 'changes', files: [
+        { kind: 'edited', path: '<b>.js', line: 7, before: [], undone: false }, { kind: 'moved', from: 'a.js', path: 'b.js', before: [], undone: false },
+        { kind: 'deleted', path: 'd.js', before: [], undone: false }, { kind: 'created', path: 'sk_a_b_c', before: [], undone: false },
+      ],
     },
   ], redact);
   eq([...target.querySelectorAll('.agent-changes li')].map((li) => li.textContent), [
     t('changes.edited', { path: '<b>.js' }), t('changes.moved', { from: 'a.js', to: 'b.js' }), t('changes.deleted', { path: 'd.js' }), t('changes.created', { path: '[redacted]' }),
   ], 'one line per changed file, as text');
-  eq([...target.querySelectorAll<HTMLElement>('.agent-changes button')].map((button) => [button.textContent, button.dataset.path]),
-    [['<b>.js', '<b>.js'], ['b.js', 'b.js'], ['[redacted]', '[redacted]']], 'a file that still exists can be opened');
+  eq([...target.querySelectorAll<HTMLElement>('.agent-changes button')].map((button) => [button.textContent, button.dataset.path, button.dataset.line]),
+    [['<b>.js', '<b>.js', '7'], ['b.js', 'b.js', undefined], ['[redacted]', '[redacted]', undefined]], 'a file that still exists can be opened');
   eq(answerText(target), '# One [redacted]\n\n- two', 'the answer to copy is only what the model wrote, without the key');
   renderOutput(target, [{ kind: 'notice', text: 'Stopped' }], redact);
   eq(answerText(target), '', 'a notice is not an answer');
-  const files = { kind: 'changes' as const, files: [{ kind: 'edited' as const, path: 'a.js' }] };
+  const files = { kind: 'changes' as const, files: [{ kind: 'edited' as const, path: 'a.js', before: [], undone: false }] };
   renderOutput(target, [{ kind: 'text', text: 'one' }, files], redact);
   const [answer, list] = target.children;
   renderOutput(target, [{ kind: 'text', text: 'one two' }, files], redact);
@@ -508,6 +512,40 @@ test('markdown: streaming, notices, keys and unchanged parts', async () => {
   const each = (performance.now() - started) / 5;
   console.log(`markdown: 30 KB in ${each.toFixed(1)} ms`);
   ok(each < 200, `a 30 KB answer is laid out in ${each.toFixed(1)} ms`);
+});
+
+test('changed files: first changed line and undone changes', async () => {
+  const engine = new WasmTools();
+  const text = (count: number, changed = 0) => Array.from({ length: count }, (_, i) => `line ${i + 1}${i + 1 === changed ? ' changed' : ''}\n`).join('');
+  const lineOf = async (before: string, after: string) => firstChangedLine((await engine.diff(before, after)).unified);
+  eq(await lineOf(text(60), text(60, 40)), 40, 'an edited line');
+  eq(await lineOf(text(60), text(60, 1)), 1, 'the first line');
+  eq(await lineOf(text(60), text(61)), 61, 'a line added at the end');
+  eq(await lineOf(text(60), text(59)), 60, 'a line removed at the end');
+  eq(await lineOf(text(3), ''), 1, 'an emptied file');
+  eq(await lineOf('', text(3)), 1, 'a filled file');
+  eq(await lineOf(text(3), text(3)), undefined, 'no change');
+
+  const result = (changes: [string, string | null, string | null][], details: unknown = {}) => ({
+    role: 'toolResult', toolCallId: '1', toolName: 'propose_patch', isError: false, details,
+    content: [{ type: 'text', text: JSON.stringify({ revision: 2, changes: changes.map(([path, before, after]) => ({ path, before, after })) }) }],
+  }) as unknown as AgentMessage;
+  const turn = [
+    result([['e.js', 'e0', 'e1'], ['n.js', null, 'n1'], ['d.js', 'd0', null], ['from.js', 'm', null], ['to.js', null, 'm']], { lines: [{ path: 'e.js', line: 3 }] }),
+    result([['e.js', 'e1', 'e2']], { lines: [{ path: 'e.js', line: 9 }] }),
+  ];
+  const shown = (now?: Record<string, string>) => {
+    const target = document.createElement('div');
+    renderOutput(target, changesItem(turn, now && ((path) => now[path] ?? null)), (value) => value);
+    return [...target.querySelectorAll('li')].map((li) => [li.textContent, li.querySelector('button')?.dataset.line ?? Boolean(li.querySelector('button'))]);
+  };
+  const lines = [t('changes.edited', { path: 'e.js' }), t('changes.deleted', { path: 'd.js' }), t('changes.moved', { from: 'from.js', to: 'to.js' }), t('changes.created', { path: 'n.js' })];
+  const applied = [[lines[0], '9'], [lines[1], false], [lines[2], true], [lines[3], true]];
+  eq(shown({ 'e.js': 'e2', 'n.js': 'n1', 'to.js': 'm' }), applied, 'as the turn left them, at the line of the last edit');
+  eq(shown({ 'e.js': 'e1', 'n.js': 'n2', 'd.js': 'other', 'to.js': 'x' }), applied, 'a later change is not an undo');
+  eq(shown(), applied, 'without a workspace nothing counts as undone');
+  const undone = (text?: string) => `${text} · ${t('changes.undone')}`;
+  eq(shown({ 'e.js': 'e0', 'd.js': 'd0', 'from.js': 'm' }), [[undone(lines[0]), '9'], [undone(lines[1]), true], [undone(lines[2]), false], [undone(lines[3]), false]], 'back to the content before the turn');
 });
 
 test('transcript: a session becomes one Markdown file', async () => {

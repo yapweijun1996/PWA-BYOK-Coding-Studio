@@ -6,6 +6,7 @@ import type { ApprovalRequest } from './approvals';
 import { PATCH_LIMITS, type FileOperation, type ToolDispatcher, type ToolResult } from './dispatcher';
 import { BOUNDS, headAndTail, sliceWindow } from './result-bound';
 import type { SpillStore } from './spill-store';
+import { firstChangedLine } from './diff-view';
 import type { WasmTools } from './worker-client';
 
 const encoder = new TextEncoder();
@@ -40,10 +41,14 @@ interface FilePreview {
   diff: string;
 }
 
+/** Where an edited file first changed. Kept in the `details` of the result, which are logged and never sent to the model. */
+export interface ChangedLine { path: string; line: number }
+
 export interface ChangePreview {
   summary: string;
   revision: number;
   files: FilePreview[];
+  lines: ChangedLine[];
   added: number;
   removed: number;
 }
@@ -95,7 +100,7 @@ async function previewChange(
   await workspace.refresh();
   if (workspace.revision !== request.revision) throw new Error('Workspace changed before the preview was ready');
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-  const preview: ChangePreview = { summary: t('review.patch', { count: operations.length }), revision: request.revision, files: [], added: 0, removed: 0 };
+  const preview: ChangePreview = { summary: t('review.patch', { count: operations.length }), revision: request.revision, files: [], lines: [], added: 0, removed: 0 };
   let totalBytes = 0;
   for (const operation of operations) {
     signal?.throwIfAborted();
@@ -127,6 +132,8 @@ async function previewChange(
           : t(entry ? 'review.write' : 'review.create', { path, bytes: nextBytes.length });
     }
     preview.files.push({ title, diff: diff.unified });
+    const line = operation.type === 'put' && entry ? firstChangedLine(diff.unified) : undefined;
+    if (line) preview.lines.push({ path, line });
     preview.added += diff.added;
     preview.removed += diff.removed;
   }
@@ -173,7 +180,8 @@ export function workspaceTools(
         await decide('allowed-once');
         const applied = await dispatcher.dispatch(call, { approvalId: request.id, signal });
         if (applied.status === 'approval_required') return toolError('NOT_GRANTED', 'The change requires a new approval');
-        return modelResult(applied, spill);
+        const output = await modelResult(applied, spill);
+        return applied.status === 'ok' && preview.lines.length ? { ...output, details: { ...output.details, lines: preview.lines } } : output;
       } catch (error) {
         if (signal?.aborted) {
           await decide('cancelled').catch(() => undefined);
