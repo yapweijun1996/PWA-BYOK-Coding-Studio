@@ -3,7 +3,7 @@ import { Combobox } from './ui/combobox';
 import { KeyStore } from './llm/key-store';
 import { CUSTOM_LIMITS, isKnownModel, isValidModelId, loadEndpoints, loadModels, modelChoices, restoreExtraModels, routingPayload, PROVIDERS, providerSpec } from './llm/providers';
 import { initPwa } from './pwa/updates';
-import { SessionDb, type SessionInfo } from './session/db';
+import { SessionDb } from './session/db';
 import { makeRecorder, newSession, openSession, type OpenedSession } from './session/open';
 import { PiEventLogger } from './session/pi-events';
 import type { AgentMode, LogEvent, TurnEndReason } from './session/types';
@@ -29,6 +29,7 @@ import { downloadFile } from './ui/download';
 import { answerText, changesItem, outputItems, renderOutput, userText, type OutputItem } from './ui/agent-output';
 import { changedFiles, earlierContent, editDiffs } from './ui/changed-files';
 import { transcriptMarkdown } from './ui/transcript';
+import { store, stored } from './tab-storage';
 import type { StoreKind } from './vfs/store';
 import { Workspace } from './vfs/workspace';
 import type { SelectionRequest } from './tools/workspace-preview';
@@ -41,6 +42,7 @@ import { initLanguageSetting } from './i18n/setting';
 
 // One workspace serves every real provider (the id keeps its first name so existing browsers keep their files).
 const REAL_WORKSPACE_ID = 'byok-agent-demo-openai';
+const OWN_SESSION = 'studio-session'; // sessionStorage: the id of the session this tab runs
 const provider = document.querySelector<HTMLSelectElement>('#provider')!;
 const settings = document.querySelector<HTMLDialogElement>('#settings-dialog')!;
 const keyFields = document.querySelector<HTMLElement>('#provider-fields')!;
@@ -182,6 +184,8 @@ function main() {
   let session: OpenedSession | undefined;
   let sessionError = '';
   const releases = new Map<string, () => void>();
+  /** The session of this tab, also after a reload: another tab can have started a newer one. */
+  let ownSession = stored(OWN_SESSION) ?? undefined;
   // Updating reloads the page, so it waits while that would lose work. The update module checks the page itself for the rest.
   initPwa(() => fileEditing ? 'draft' : providerBusy ? 'working' : null);
   // A tab owns the session it runs: the Web Lock is held until the tab closes or moves to another session.
@@ -446,9 +450,10 @@ function main() {
     const engine = new WasmTools();
     try {
       sessionDb ??= await SessionDb.open();
-      let created: SessionInfo | undefined;
-      if (fresh) created = await newSession({ db: sessionDb, workspaceId: REAL_WORKSPACE_ID, now: Date.now() });
-      session = await openSession({ db: sessionDb, engine, workspaceId: REAL_WORKSPACE_ID, now: Date.now(), claim: claimSession, prefer: created });
+      if (fresh) ownSession = (await newSession({ db: sessionDb, workspaceId: REAL_WORKSPACE_ID, now: Date.now() })).id;
+      session = await openSession({ db: sessionDb, engine, workspaceId: REAL_WORKSPACE_ID, now: Date.now(), claim: claimSession, prefer: ownSession });
+      ownSession = session.info.id;
+      store(OWN_SESSION, ownSession);
       for (const [id, release] of releases) {
         if (id !== session.info.id) { release(); releases.delete(id); }
       }

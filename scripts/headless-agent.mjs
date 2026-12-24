@@ -2449,6 +2449,38 @@ async function runSession() {
   const logs = await readLog(other);
   assert.ok(logs.sessions >= 3);
   console.log('PASS a second tab owns its own session');
+
+  // 7. The older tab keeps its conversation while a newer session belongs to the other tab.
+  const turnsBefore = Number((await sessionText(tab)).match(/(\d+) turn/)[1]);
+  const countMessages = async () => {
+    await sendText(tab, 'Please count messages.');
+    return Number((await finished(tab)).result.match(/MESSAGE_COUNT:(\d+)/)?.[1]);
+  };
+  const messagesBefore = await countMessages();
+  assert.equal(await sessionText(tab), `Session · ${turnsBefore + 1} turns`);
+  assert.equal(await countMessages(), messagesBefore + 2, 'the next request carries the whole conversation');
+  const pickProvider = async (id, status) => {
+    await evaluate(tab, `{ const p = document.querySelector('#provider'); p.value = ${JSON.stringify(id)}; p.dispatchEvent(new Event('change')); }`);
+    await waitFor(`${id} selected`, async () => { const now = await state(tab); return now.ready && now.status === status; });
+  };
+  await pickProvider('openai', NEEDS_KEY);
+  await pickProvider('openrouter', 'Ready');
+  assert.equal(await sessionText(tab), `Session · ${turnsBefore + 2} earlier turns`, 'also after another provider was picked');
+  assert.equal(await countMessages(), messagesBefore + 4);
+  await reloadReady(tab);
+  assert.equal(await sessionText(tab), `Session · ${turnsBefore + 3} earlier turns`, 'and after a reload');
+  assert.match(await evaluate(tab, "document.querySelector('#result').textContent"), /MESSAGE_COUNT/);
+  assert.equal(await countMessages(), messagesBefore + 6);
+  await sendText(tab, 'Please submit the plan.', 'plan');
+  await waitFor('plan review', () => evaluate(tab, "!document.querySelector('#ask-panel').hidden"));
+  await evaluate(tab, "[...document.querySelectorAll('#ask-panel button')].find((button) => button.textContent === 'Approve').click()");
+  await finished(tab);
+  assert.equal(await sessionText(tab), `Session · ${turnsBefore + 5} turns`, 'an approved plan stays in the conversation that Code mode goes on with');
+  assert.equal((await readLog(other)).sessions, logs.sessions, 'no session was started on the way');
+  assert.equal(await sessionText(other), 'New session', 'the other tab is untouched');
+  await sendText(other, 'Please count messages.');
+  assert.ok(Number((await finished(other)).result.match(/MESSAGE_COUNT:(\d+)/)?.[1]) < messagesBefore, 'and has its own conversation');
+  console.log('PASS a tab keeps its conversation while another tab has a newer one');
 }
 
 async function runStaticPreview() {

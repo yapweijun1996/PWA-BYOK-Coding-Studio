@@ -5,6 +5,7 @@
 
 import { t } from '../i18n';
 import { credentials } from '../llm/credentials';
+import { store, stored } from '../tab-storage';
 
 // Build-time constants from vite.config.mjs.
 declare const __APP_VERSION__: string;
@@ -116,16 +117,6 @@ function reaches(worker: ServiceWorker, settled: (state: ServiceWorkerState) => 
     worker.addEventListener('statechange', check);
     check();
   });
-}
-
-function stored(key: string): string | null {
-  try { return sessionStorage.getItem(key); } catch { return null; }
-}
-function store(key: string, value: string | null) {
-  try {
-    if (value === null) sessionStorage.removeItem(key);
-    else sessionStorage.setItem(key, value);
-  } catch {}
 }
 
 /** Where the user was before an update reload. Names of places only: never file contents, prompts or keys. */

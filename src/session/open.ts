@@ -27,14 +27,15 @@ export interface OpenOptions {
    * or append, so two tabs on one workspace never share a log. Default: every session can be claimed.
    */
   claim?: (sessionId: string) => Promise<boolean>;
-  /** A freshly created session to open directly instead of racing on the newest createdAt. */
-  prefer?: SessionInfo;
+  /** The id of the session this tab runs or has just created, to open instead of the newest one. */
+  prefer?: string;
 }
 
 export async function openSession({ db, engine, workspaceId, now, claim = async () => true, prefer }: OpenOptions): Promise<OpenedSession> {
-  // Only the newest session is a candidate: if another tab owns it, this tab starts its own rather than reviving an old one.
-  const latest = prefer ?? (await db.sessionsOf(workspaceId))[0];
-  let info: SessionInfo | undefined = latest && (await claim(latest.id)) ? latest : undefined;
+  // Only one session is a candidate: if another tab owns it, this tab starts its own rather than reviving an old one.
+  const sessions = await db.sessionsOf(workspaceId);
+  const candidate = sessions.find(({ id }) => id === prefer) ?? sessions[0];
+  let info: SessionInfo | undefined = candidate && (await claim(candidate.id)) ? candidate : undefined;
   if (!info) {
     info = await db.createSession(workspaceId, now);
     if (!(await claim(info.id))) throw new Error(t('sessionError.claim'));

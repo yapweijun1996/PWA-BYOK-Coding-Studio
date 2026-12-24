@@ -302,6 +302,19 @@ test('open: newSession creates a fresh session that becomes the latest', async (
   eq((await db.loadEvents(fresh.id)).length, 1, 'only session/start');
 });
 
+test('open: a tab gets its own session back, else the newest, and never one that another tab owns', async ({ db, ws }) => {
+  const own = await db.createSession(ws, 1);
+  const newest = await db.createSession(ws, 2);
+  const ok = { ok: true } as never;
+  const engine: SessionEngine = { sessionValidate: async () => ok, sessionRepair: async () => ({ ok: true, append: [] }) as never, sessionDerive: async () => ok };
+  const open = async (prefer?: string, owned: string[] = []) => (await openSession({ db, engine, workspaceId: ws, now: 3, prefer, claim: async (id) => !owned.includes(id) })).info.id;
+  eq([await open(own.id), await open(), await open('gone')], [own.id, newest.id, newest.id], 'which session opens');
+  const other = await db.createSession(`${ws}-other`, 9);
+  eq(await open(other.id), newest.id, 'not a session of another workspace');
+  const fresh = await open(own.id, [own.id]);
+  assert(![own.id, newest.id].includes(fresh), 'a copy of the tab starts its own');
+});
+
 // ---------- real engine ----------
 // These need WasmTools.sessionValidate/sessionDerive/sessionRepair (the Rust engine worker). Without them they are reported as skipped.
 const wasm = new WasmTools();
