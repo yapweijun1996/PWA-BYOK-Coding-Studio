@@ -226,6 +226,8 @@ async function chooseSessionAction(tab, selector) {
   await click(tab, selector);
   assert.equal((await menuState(tab)).open, false, 'the menu closes after a choice');
 }
+/** The changed files listed below the answer. */
+const changesShown = (tab) => evaluate(tab, "[...document.querySelectorAll('#result > .agent-changes:last-child li')].map((li) => li.textContent)");
 /** Downloads the whole session and returns the text of the file. */
 async function downloadConversation(tab) {
   const folder = await mkdtemp(join(profile, 'conversation-'));
@@ -1956,6 +1958,22 @@ async function runContext() {
   assert.equal(events.at(-1).data.reason, 'completed');
   console.log('PASS an overflow error triggers one compaction and a successful retry');
 
+  // A write before the compaction stays in the list of changed files, also after a reload.
+  await click(tab, '#new-session');
+  await waitFor('new session', async () => (await sessionText(tab)) === 'New session');
+  for (const text of ['Give a short answer.', 'Give a short answer again.']) {
+    await sendText(tab, text);
+    await finished(tab);
+  }
+  await sendText(tab, 'Please write and overflow.', 'code');
+  await reviewed(tab);
+  await click(tab, '#approve');
+  assert.match((await finished(tab)).result, /Context was compacted and the request retried\./);
+  assert.deepEqual(await changesShown(tab), ['Created src/kept.txt']);
+  await reloadReady(tab);
+  assert.deepEqual(await changesShown(tab), ['Created src/kept.txt'], 'after a reload');
+  console.log('PASS compaction during a run keeps the list of changed files complete');
+
   // 3. A second refusal is final: no second recovery.
   await click(tab, '#new-session');
   await waitFor('new session', async () => (await sessionText(tab)) === 'New session');
@@ -2043,18 +2061,23 @@ async function runTools() {
   await reviewed(tab);
   await click(tab, '#reject');
   await finished(tab);
+  assert.deepEqual(await changesShown(tab), [], 'a rejected write changed nothing');
   await sendText(tab, 'Change the answer and update the note.', 'code');
   await reviewed(tab);
   await click(tab, '#approve');
   await finished(tab);
+  assert.deepEqual(await changesShown(tab), ['Edited src/a.js', 'Created src/note.txt']);
   await sendText(tab, 'Move src/a.js please.', 'code');
   await reviewed(tab);
   await click(tab, '#approve');
   await finished(tab);
+  assert.deepEqual(await changesShown(tab), ['Moved src/a.js to src/answer.js']);
+  await reloadReady(tab);
+  assert.deepEqual(await changesShown(tab), ['Moved src/a.js to src/answer.js'], 'a reload shows the same list');
   const changedFiles = (await downloadConversation(tab)).split('\n\n---\n\n**You**\n\n').slice(1).map((turn) => turn.split('**Changed files**\n\n')[1]?.trim());
   assert.deepEqual(changedFiles, [undefined, '- Created `src/order.txt`', '- Created `src/big.txt`', undefined, undefined, undefined,
     '- Edited `src/a.js`\n- Created `src/note.txt`', '- Moved `src/a.js` to `src/answer.js`']);
-  console.log('PASS the downloaded conversation lists the files each turn changed');
+  console.log('PASS the answer and the downloaded conversation list the files each turn changed');
 }
 
 async function runSession() {

@@ -609,6 +609,9 @@ footer.studio-status { padding-bottom: calc(.2rem + env(safe-area-inset-bottom))
 .agent-step[data-state="failed"]::before { content: '✕ '; }
 .agent-question { padding-inline-start: .65rem; border-inline-start: 2px solid var(--accent); }
 .agent-question .answer { color: var(--muted); }
+.agent-changes { font-size: .8rem; }
+.agent-changes p { margin: 0; font-weight: 600; }
+.agent-changes ul { margin: .2rem 0 0; padding-inline-start: 1.2rem; }
 #result:empty { display: none; }
 #answer-actions { margin-top: .6rem; }
 #retry-workspace { margin-top: .6rem; }

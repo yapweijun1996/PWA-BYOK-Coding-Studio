@@ -26,7 +26,7 @@ import { matchesPick, openWorkspace, selectionPrompt, type AgentTarget } from '.
 import { redactValue } from './session/recorder';
 import { copyOnClick } from './ui/copy-button';
 import { downloadFile } from './ui/download';
-import { answerText, outputItems, renderOutput, userText, type OutputItem } from './ui/agent-output';
+import { answerText, changesItem, outputItems, renderOutput, userText, type OutputItem } from './ui/agent-output';
 import { transcriptMarkdown } from './ui/transcript';
 import type { StoreKind } from './vfs/store';
 import { Workspace } from './vfs/workspace';
@@ -412,6 +412,9 @@ function main() {
     if (lastUser < 0) return;
     const items = outputItems(messages.slice(lastUser) as AgentMessage[], problemOf);
     if (turns.at(-1)?.reason === 'interrupted') items.push(notice(t('agent.interrupted')));
+    const { events } = session;
+    items.push(...changesItem(events.slice(events.map((event) => event.type).lastIndexOf('user/message'))
+      .flatMap((event) => event.type === 'tool/result' ? [event.data.message as unknown as AgentMessage] : [])));
     sentPrompt.textContent = userText(messages[lastUser] as AgentMessage);
     sentPrompt.hidden = false;
     outputEmpty.hidden = true;
@@ -788,9 +791,10 @@ function main() {
     let keepDraft = false;
     let firstMessage = 0;
     let stopped = false;
+    const toolResults: AgentMessage[] = []; // of the whole run, also when compaction replaces the history in between
     const renderResponse = (items: OutputItem[]) => {
       const follow = output.scrollHeight - output.scrollTop - output.clientHeight < 24;
-      renderResult(items);
+      renderResult([...items, ...changesItem(toolResults)]);
       if (follow) output.scrollTop = output.scrollHeight;
     };
     try {
@@ -886,6 +890,7 @@ function main() {
       let failureCode: string | undefined;
       agent.subscribe(log.handle);
       agent.subscribe((event) => {
+        if (event.type === 'message_end' && event.message.role === 'toolResult') toolResults.push(event.message);
         if (event.type === 'message_update' || event.type === 'message_end') {
           const partial = agent.state.streamingMessage;
           const messages = (partial ? [...agent.state.messages, partial] : agent.state.messages).slice(firstMessage);

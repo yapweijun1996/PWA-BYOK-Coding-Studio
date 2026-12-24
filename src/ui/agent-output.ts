@@ -1,9 +1,9 @@
 // What a run looks like to the user: the answers, the questions the user was asked, and one short line per tool step.
 // A tool result is data for the model and is never shown here; Session history keeps it in full.
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import type { ToolResultMessage } from '@earendil-works/pi-ai';
 import type { PlanDecision } from '../agent/agent-tools';
 import { t } from '../i18n';
+import { changedFiles, resultData } from './changed-files';
 import { updateMarkdown } from './markdown';
 
 export type OutputItem =
@@ -14,7 +14,9 @@ export type OutputItem =
   /** Without an answer the user skipped the question. */
   | { kind: 'question'; question: string; answer?: string }
   /** `plan` and `decision` are for the transcript: the screen shows a plan only while it is reviewed. */
-  | { kind: 'step'; text: string; problem?: string; plan?: string; decision?: string };
+  | { kind: 'step'; text: string; problem?: string; plan?: string; decision?: string }
+  /** The files the turn changed, one per line. */
+  | { kind: 'changes'; text: string };
 
 export function userText(message: AgentMessage): string {
   if (message.role !== 'user') return '';
@@ -39,20 +41,6 @@ function stepText(name: string, args: Record<string, unknown>): string {
     case 'ask_user_question': return t('step.ask');
     default: return name;
   }
-}
-
-function parse(text: string): Record<string, unknown> {
-  try {
-    const value: unknown = JSON.parse(text);
-    return value && typeof value === 'object' ? value as Record<string, unknown> : {};
-  } catch {
-    return {}; // not every tool answers with JSON
-  }
-}
-
-/** What a tool answered, or an empty object when that is not JSON. */
-export function resultData(message: ToolResultMessage): Record<string, unknown> {
-  return parse(message.content.flatMap((part) => part.type === 'text' ? [part.text] : []).join(''));
 }
 
 function planOf(details: unknown, args: Record<string, unknown>): { plan?: string; decision?: string } {
@@ -91,6 +79,12 @@ export function outputItems(messages: readonly AgentMessage[], problemOf: (code?
   return items;
 }
 
+/** The list below an answer; nothing when no file changed. */
+export function changesItem(messages: readonly AgentMessage[]): OutputItem[] {
+  const files = changedFiles(messages);
+  return files.length ? [{ kind: 'changes', text: files.join('\n') }] : [];
+}
+
 const line = (className: string, text: string) => {
   const p = document.createElement('p');
   p.className = className;
@@ -110,6 +104,18 @@ function renderItem(item: OutputItem): HTMLElement {
       const step = line('agent-step', item.problem ? `${item.text} · ${item.problem}` : item.text);
       step.dataset.state = item.problem ? 'failed' : 'done';
       return step;
+    }
+    case 'changes': {
+      const block = document.createElement('div');
+      block.className = 'agent-changes';
+      const list = document.createElement('ul');
+      list.append(...item.text.split('\n').map((file) => {
+        const entry = document.createElement('li');
+        entry.textContent = file;
+        return entry;
+      }));
+      block.append(line('', t('changes.heading')), list);
+      return block;
     }
     case 'question': {
       const block = document.createElement('div');

@@ -483,8 +483,9 @@ test('markdown: streaming, notices, keys and unchanged parts', async () => {
   ok(target.children[0] === first && target.children[1] === second && second!.textContent === 'one two', 'a growing answer is extended in place');
   renderOutput(target, [
     { kind: 'text', text: '# One sk_a_b_c\n' }, { kind: 'step', text: 'Read a.js' }, { kind: 'question', question: 'Which?', answer: 'x' },
-    { kind: 'text', text: '- two' }, { kind: 'notice', text: 'Stopped' },
+    { kind: 'text', text: '- two' }, { kind: 'notice', text: 'Stopped' }, { kind: 'changes', text: 'Edited <b>.js\nCreated sk_a_b_c' },
   ], redact);
+  eq([...target.querySelectorAll('.agent-changes li')].map((li) => li.textContent), ['Edited <b>.js', 'Created [redacted]'], 'one line per changed file, as text');
   eq(answerText(target), '# One [redacted]\n\n- two', 'the answer to copy is only what the model wrote, without the key');
   renderOutput(target, [{ kind: 'notice', text: 'Stopped' }], redact);
   eq(answerText(target), '', 'a notice is not an answer');
@@ -528,13 +529,13 @@ test('transcript: a session becomes one Markdown file', async () => {
   ], 'every turn, also the compacted one, without system text, tool data and failed attempts');
   const wrote = (name: string, changes: [string, string | null, string | null][], isError = false) => gives('5', name,
     JSON.stringify({ revision: 2, changes: changes.map(([path, before, after]) => ({ path, before, after })) }), {}, isError);
-  const changed = (...results: LogEvent[]) => transcriptMarkdown([user('go'), ...results]).split(`**${t('transcript.files')}**\n\n`)[1];
+  const changed = (...results: LogEvent[]) => transcriptMarkdown([user('go'), ...results]).split(`**${t('changes.heading')}**\n\n`)[1];
   eq(changed(
     wrote('write_file', [['new.js', null, 'h1']]), wrote('write_file', [['new.js', 'h1', 'h2']]), wrote('move_file', [['a`b.js', 'h3', null], ['c.js', null, 'h3']]),
     wrote('propose_patch', [['e.js', 'h4', 'h5'], ['d.js', 'h6', null], ['t.js', null, 'h7']]), wrote('delete_file', [['t.js', 'h7', null]]),
   ), [
-    t('transcript.moved', { from: '`` a`b.js ``', to: '`c.js`' }), t('transcript.edited', { path: '`e.js`' }),
-    t('transcript.deleted', { path: '`d.js`' }), t('transcript.created', { path: '`new.js`' }),
+    t('changes.moved', { from: '`` a`b.js ``', to: '`c.js`' }), t('changes.edited', { path: '`e.js`' }),
+    t('changes.deleted', { path: '`d.js`' }), t('changes.created', { path: '`new.js`' }),
   ].map((line) => `- ${line}\n`).join(''), 'the net change of a turn');
   eq(changed(wrote('write_file', [['x.js', null, 'h1']], true), wrote('read_file', [['y.js', null, 'h1']]), gives('6', 'write_file', 'not JSON')), undefined, 'a refused write and other tools change nothing');
   eq(['```\na\n```', 'a', '~~~\na', '````\n```', '```', '    code'].map(closeFence), ['```\na\n```', 'a', '~~~\na\n~~~', '````\n```\n````', '```\n```', '    code'], 'only an open code block is closed');

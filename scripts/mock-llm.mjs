@@ -65,6 +65,11 @@ function plan(messages) {
     const steps = [ask(9), ask(8), { kind: 'tool', name: 'read_file', args: { path: 'src/missing.js' } }, { kind: 'tool', name: 'read_dir', args: {} }];
     return steps[messages.slice(lastUser).filter((m) => m.role === 'tool').length] ?? { kind: 'text', text: 'Here is the report.' };
   }
+  const compacted = messages.some((m) => textOf(m.content).includes('[Summary of earlier conversation]'));
+  // One approved write, then a request that is too large until the history is compacted.
+  if (!compacted && textOf(messages[lastUser]?.content).includes('write and overflow')) {
+    return last.role === 'tool' ? { kind: 'overflow' } : { kind: 'tool', name: 'write_file', args: { path: 'src/kept.txt', content: 'kept\n' } };
+  }
   if (last.role === 'tool') {
     const text = typeof last.content === 'string' ? last.content : JSON.stringify(last.content);
     return { kind: 'text', text: `TOOL_RESULT_SEEN: ${text}` };
@@ -78,7 +83,6 @@ function plan(messages) {
   if (u.includes('fail401 now')) return failWith(401, 'Incorrect API key provided', 'invalid_request_error');
   if (u.includes('stall once')) return tries('stall', u) <= 1 ? { kind: 'slow', text: 'partial ' } : { kind: 'text', text: 'pong' };
   if (u.includes('empty once')) return tries('empty', u) <= 1 ? { kind: 'empty' } : { kind: 'text', text: 'pong' };
-  const compacted = messages.some((m) => textOf(m.content).includes('[Summary of earlier conversation]'));
   if (u.includes('overflow always') || (u.includes('overflow please') && !compacted)) return { kind: 'overflow' };
   if (u.includes('long answer')) return { kind: 'text', text: 'word '.repeat(500) };
   if (u.includes('short answer')) return { kind: 'text', text: 'pong' };

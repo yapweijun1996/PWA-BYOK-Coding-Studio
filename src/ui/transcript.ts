@@ -2,9 +2,8 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { intlLocale, t } from '../i18n';
 import type { LogEvent, TurnEndReason } from '../session/types';
-import { MUTATING } from '../tools/dispatcher';
-import type { Change } from '../vfs/workspace';
-import { outputItems, resultData, userText, type OutputItem } from './agent-output';
+import { outputItems, userText, type OutputItem } from './agent-output';
+import { changedFiles } from './changed-files';
 import { closeFence } from './markdown';
 
 type Exchange = { request: string; messages: AgentMessage[]; end?: TurnEndReason };
@@ -31,35 +30,12 @@ function itemMarkdown(item: OutputItem): string[] {
     case 'text': return [closeFence(item.text.trim())];
     case 'question': return [quote(`${item.question}\n\n${item.answer === undefined ? t('step.skipped') : t('step.answer', { answer: item.answer })}`)];
     case 'step': return item.plan === undefined ? [] : [closeFence(item.plan.trim()), ...(item.decision ? [quote(item.decision)] : [])];
-    case 'notice': return [];
+    case 'notice':
+    case 'changes': return []; // written once per turn, below
   }
 }
 
 const code = (path: string) => path.includes('`') ? `\`\` ${path} \`\`` : `\`${path}\``;
-
-/** The files a turn left different, from what the workspace reported after each approved write and not from what was proposed. */
-function changedFiles(messages: readonly AgentMessage[]): string[] {
-  const net = new Map<string, Change>();
-  for (const message of messages) {
-    if (message.role !== 'toolResult' || message.isError || !MUTATING.has(message.toolName)) continue;
-    const { changes } = resultData(message);
-    for (const { path, before, after } of Array.isArray(changes) ? changes as Change[] : []) {
-      net.set(path, { path, before: net.has(path) ? net.get(path)!.before : before, after });
-    }
-  }
-  const files = [...net.values()].filter(({ before, after }) => before !== after);
-  const created = files.filter(({ before }) => before === null);
-  const lines: string[] = [];
-  for (const { path, before, after } of files) {
-    if (before === null) continue;
-    // The same content under a new path is a move.
-    const target = after === null ? created.findIndex((file) => file.after === before) : -1;
-    if (target >= 0) lines.push(t('transcript.moved', { from: code(path), to: code(created.splice(target, 1)[0]!.path) }));
-    else lines.push(t(after === null ? 'transcript.deleted' : 'transcript.edited', { path: code(path) }));
-  }
-  lines.push(...created.map(({ path }) => t('transcript.created', { path: code(path) })));
-  return lines.length ? [`**${t('transcript.files')}**`, lines.map((line) => `- ${line}`).join('\n')] : [];
-}
 
 export function transcriptMarkdown(events: readonly LogEvent[]): string {
   const started = new Date(events[0]?.time ?? 0).toLocaleString(intlLocale, { dateStyle: 'medium', timeStyle: 'short' });
@@ -68,7 +44,9 @@ export function transcriptMarkdown(events: readonly LogEvent[]): string {
     if (end === 'aborted') answer.push(`*${t('status.stopped')}*`);
     else if (end === 'interrupted') answer.push(`*${t('agent.interrupted')}*`);
     else if (end === 'error') answer.push(`*${t('status.agentFailed')}*`);
-    return [`**${t('transcript.user')}**`, quote(request), `**${t('transcript.agent')}**`, ...answer, ...changedFiles(messages)].join('\n\n');
+    const files = changedFiles(messages, code);
+    if (files.length) answer.push(`**${t('changes.heading')}**`, files.map((file) => `- ${file}`).join('\n'));
+    return [`**${t('transcript.user')}**`, quote(request), `**${t('transcript.agent')}**`, ...answer].join('\n\n');
   });
   return `${[`# ${t('transcript.title')}\n\n${started}`, ...parts].join('\n\n---\n\n')}\n`;
 }
