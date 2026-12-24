@@ -1037,9 +1037,11 @@ const readLog = (tab) => evaluate(tab, `new Promise((resolve, reject) => {
 const sessionText = (tab) => evaluate(tab, "document.querySelector('#session-info').textContent");
 async function reloadReady(tab, expected = 'Ready') {
   await send('Page.enable', {}, tab);
+  // The old document can still answer after the reload request and may already show the expected status.
+  await evaluate(tab, 'window.__beforeReload = true');
   await send('Page.reload', {}, tab);
   await waitFor('reloaded workspace and session', () => evaluate(tab,
-    `[${JSON.stringify(expected)}, 'Session unavailable'].includes(document.querySelector('#status')?.textContent)
+    `!window.__beforeReload && [${JSON.stringify(expected)}, 'Session unavailable'].includes(document.querySelector('#status')?.textContent)
       && !/Opening/.test(document.querySelector('#session-info')?.textContent ?? 'Opening')`));
 }
 async function sendText(tab, text, mode = 'ask') {
