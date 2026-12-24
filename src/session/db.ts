@@ -20,6 +20,18 @@ export interface SessionInfo {
   createdAt: number;
 }
 
+export interface UsedSession extends SessionInfo {
+  /** Time of its last event. */
+  usedAt: number;
+}
+
+/** A session with at least one request, as the list of earlier conversations shows it. */
+export interface Conversation extends UsedSession {
+  firstMessage: LogEvent<'user/message'>['data']['message'];
+}
+
+const eventsOf = (sessionId: string) => IDBKeyRange.bound([sessionId, 0], [sessionId, Infinity]);
+
 const DEFAULT_NAME = 'studio-sessions';
 
 /** Wait for the transaction to commit, so a resolved promise means the write is durable. */
@@ -86,11 +98,32 @@ export class SessionDb {
     return info;
   }
 
-  /** Sessions of a workspace, newest first; the id breaks createdAt ties deterministically. */
-  async sessionsOf(workspaceId: string): Promise<SessionInfo[]> {
-    const tx = this.db.transaction('sessions', 'readonly');
+  /** Sessions of a workspace, last used first; creation time and id break ties deterministically. */
+  async sessionsOf(workspaceId: string): Promise<UsedSession[]> {
+    const tx = this.db.transaction(['sessions', 'events'], 'readonly');
     const all = await request<SessionInfo[]>(tx.objectStore('sessions').index('workspaceId').getAll(workspaceId));
-    return all.sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id));
+    const used = await Promise.all(all.map(async (info) => {
+      const last = await request(tx.objectStore('events').openCursor(eventsOf(info.id), 'prev'));
+      return { ...info, usedAt: Math.max(info.createdAt, (last?.value as LogEvent | undefined)?.time ?? 0) };
+    }));
+    return used.sort((a, b) => b.usedAt - a.usedAt || b.createdAt - a.createdAt || b.id.localeCompare(a.id));
+  }
+
+  /** The sessions somebody wrote in, last used first. Reads only the start of each log, because logs can be large. */
+  async conversationsOf(workspaceId: string): Promise<Conversation[]> {
+    const sessions = await this.sessionsOf(workspaceId);
+    const store = this.db.transaction('events', 'readonly').objectStore('events');
+    const found = await Promise.all(sessions.map((info) => new Promise<Conversation[]>((resolve, reject) => {
+      const req = store.openCursor(eventsOf(info.id));
+      req.onerror = () => reject(toError(req.error));
+      req.onsuccess = () => {
+        const event = req.result?.value as LogEvent | undefined;
+        if (!event) resolve([]);
+        else if (event.type === 'user/message') resolve([{ ...info, firstMessage: event.data.message }]);
+        else req.result!.continue();
+      };
+    })));
+    return found.flat();
   }
 
   async latestSession(workspaceId: string): Promise<SessionInfo | undefined> {
@@ -100,7 +133,7 @@ export class SessionDb {
   async loadEvents(sessionId: string): Promise<LogEvent[]> {
     const tx = this.db.transaction('events', 'readonly');
     const rows = await request<(LogEvent & { sessionId: string })[]>(
-      tx.objectStore('events').getAll(IDBKeyRange.bound([sessionId, 0], [sessionId, Infinity])),
+      tx.objectStore('events').getAll(eventsOf(sessionId)),
     );
     return rows.map(({ sessionId: _s, ...event }) => event as LogEvent);
   }
@@ -121,7 +154,7 @@ export class SessionDb {
   async deleteSession(sessionId: string): Promise<void> {
     const tx = this.db.transaction(['sessions', 'events'], 'readwrite');
     tx.objectStore('sessions').delete(sessionId);
-    tx.objectStore('events').delete(IDBKeyRange.bound([sessionId, 0], [sessionId, Infinity]));
+    tx.objectStore('events').delete(eventsOf(sessionId));
     await committed(tx);
   }
 }

@@ -37,7 +37,7 @@ import { fileHash, workspaceFiles } from './workspace-files';
 import { initPaneResize } from './ui/pane-resize';
 import { initTheme } from './ui/theme';
 import { EXAMPLES, type Example } from './agent/examples';
-import { errorText, t, type Key } from './i18n';
+import { errorText, intlLocale, t, type Key } from './i18n';
 import { initLanguageSetting } from './i18n/setting';
 
 // One workspace serves every real provider (the id keeps its first name so existing browsers keep their files).
@@ -83,12 +83,17 @@ const outputEmpty = document.querySelector<HTMLElement>('#output-empty')!;
 const contextInfo = document.querySelector<HTMLElement>('#context-info')!;
 const sessionInfo = document.querySelector<HTMLElement>('#session-info')!;
 const newSessionButton = document.querySelector<HTMLButtonElement>('#new-session')!;
+const conversationsButton = document.querySelector<HTMLButtonElement>('#open-conversations')!;
+const conversationsDialog = document.querySelector<HTMLDialogElement>('#conversations-dialog')!;
+const conversationsNote = document.querySelector<HTMLElement>('#conversations-note')!;
+const conversationList = document.querySelector<HTMLUListElement>('#conversation-list')!;
 const historyButton = document.querySelector<HTMLButtonElement>('#open-session-history')!;
 const exportLogButton = document.querySelector<HTMLButtonElement>('#export-session-log')!;
 const downloadSessionButton = document.querySelector<HTMLButtonElement>('#download-session')!;
 const sessionDialog = document.querySelector<HTMLDialogElement>('#session-dialog')!;
 const sessionHistoryList = document.querySelector<HTMLOListElement>('#session-history')!;
 const sessionHistoryNote = document.querySelector<HTMLElement>('#session-history-note')!;
+const closeConversations = document.querySelector<HTMLButtonElement>('#close-conversations')!;
 const closeSessionDialog = document.querySelector<HTMLButtonElement>('#close-session-dialog')!;
 const retryWorkspace = document.querySelector<HTMLButtonElement>('#retry-workspace')!;
 const revision = document.querySelector<HTMLElement>('#revision')!;
@@ -184,14 +189,15 @@ function main() {
   let session: OpenedSession | undefined;
   let sessionError = '';
   const releases = new Map<string, () => void>();
-  /** The session of this tab, also after a reload: another tab can have started a newer one. */
+  /** The session of this tab, also after a reload: another tab can have used a newer one. */
   let ownSession = stored(OWN_SESSION) ?? undefined;
   // Updating reloads the page, so it waits while that would lose work. The update module checks the page itself for the rest.
   initPwa(() => fileEditing ? 'draft' : providerBusy ? 'working' : null);
+  const sessionLock = (id: string) => `studio-session:${id}`;
   // A tab owns the session it runs: the Web Lock is held until the tab closes or moves to another session.
   const claimSession = (id: string) => new Promise<boolean>((resolve) => {
     if (releases.has(id)) return resolve(true);
-    void navigator.locks.request(`studio-session:${id}`, { ifAvailable: true }, (lock) => {
+    void navigator.locks.request(sessionLock(id), { ifAvailable: true }, (lock) => {
       if (!lock) { resolve(false); return; }
       return new Promise<void>((release) => { releases.set(id, release); resolve(true); });
     }).catch(() => resolve(false));
@@ -203,7 +209,9 @@ function main() {
     const available = !providerBusy && !!target && session?.status === 'open';
     newSessionButton.disabled = providerBusy || !target;
     forgetButton.disabled = providerBusy || credentials.clearing;
-    historyButton.disabled = exportLogButton.disabled = sessionMenuButton.disabled = providerBusy || session?.status !== 'open';
+    // A session that cannot be opened leaves the way to the other conversations.
+    sessionMenuButton.disabled = conversationsButton.disabled = providerBusy || !target || !sessionDb;
+    historyButton.disabled = exportLogButton.disabled = providerBusy || session?.status !== 'open';
     downloadSessionButton.disabled = providerBusy || session?.status !== 'open' || session.derived.turns.length === 0;
     const online = navigator.onLine;
     const mode = selectedMode();
@@ -508,6 +516,60 @@ function main() {
       default: return '';
     }
   };
+  const switchSession = async (load: () => Promise<boolean>) => {
+    if (providerBusy || !target) return;
+    providerBusy = true;
+    updateControls();
+    try {
+      const opened = await load();
+      if (opened) setIdleStatus();
+      else setStatus(session?.status === 'refused' ? t('status.sessionUnavailable') : sessionError || t('status.sessionUnavailable'), 'error');
+    } finally {
+      providerBusy = false;
+      updateControls();
+    }
+  };
+  const openConversation = async (id: string) => {
+    // Claimed first: loadSession would start an empty session instead of one that another tab owns.
+    if (!(await claimSession(id))) {
+      conversationsNote.textContent = t('conversations.locked');
+      return;
+    }
+    conversationsDialog.close();
+    await switchSession(() => { ownSession = id; return loadSession(false); });
+    sessionMenuButton.focus(); // it was disabled meanwhile, which drops the focus
+  };
+  async function showConversations() {
+    if (!sessionDb) return;
+    conversationList.replaceChildren();
+    conversationsNote.textContent = t('session.loading');
+    conversationsDialog.showModal();
+    try {
+      const [conversations, locks] = await Promise.all([sessionDb.conversationsOf(REAL_WORKSPACE_ID), navigator.locks.query()]);
+      const owned = new Set(locks.held?.map(({ name }) => name));
+      conversationsNote.textContent = t(conversations.length ? 'conversations.note' : 'conversations.empty');
+      conversationList.replaceChildren(...conversations.map(({ id, usedAt, firstMessage }) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        const title = document.createElement('span');
+        title.textContent = clipText(redact(userText(firstMessage as unknown as AgentMessage)).replace(/\s+/g, ' ').trim(), 200);
+        const detail = document.createElement('small');
+        const time = new Date(usedAt).toLocaleString(intlLocale, { dateStyle: 'medium', timeStyle: 'short' });
+        const current = id === session?.info.id;
+        const elsewhere = !current && owned.has(sessionLock(id));
+        detail.textContent = current ? t('conversations.current', { time }) : elsewhere ? t('conversations.elsewhere', { time }) : time;
+        button.disabled = current || elsewhere;
+        if (current) button.setAttribute('aria-current', 'true');
+        button.onclick = () => void openConversation(id);
+        button.append(title, detail);
+        const item = document.createElement('li');
+        item.append(button);
+        return item;
+      }));
+    } catch (error) {
+      conversationsNote.textContent = t('conversations.failed', { message: errorText(error) });
+    }
+  }
   async function showSessionHistory() {
     if (!sessionDb || session?.status !== 'open') return;
     sessionHistoryList.replaceChildren();
@@ -583,23 +645,13 @@ function main() {
     sessionMenuButton.focus();
     void action();
   };
+  conversationsButton.onclick = chooseSessionAction(showConversations);
+  closeConversations.onclick = () => conversationsDialog.close();
   historyButton.onclick = chooseSessionAction(showSessionHistory);
   downloadSessionButton.onclick = chooseSessionAction(downloadSession);
   exportLogButton.onclick = chooseSessionAction(exportSessionLog);
   closeSessionDialog.onclick = () => sessionDialog.close();
-  newSessionButton.onclick = async () => {
-    if (providerBusy || !target) return;
-    providerBusy = true;
-    updateControls();
-    try {
-      const opened = await loadSession(true);
-      if (opened) setIdleStatus();
-      else setStatus(session?.status === 'refused' ? t('status.sessionUnavailable') : sessionError || t('status.sessionUnavailable'), 'error');
-    } finally {
-      providerBusy = false;
-      updateControls();
-    }
-  };
+  newSessionButton.onclick = () => void switchSession(() => loadSession(true));
   window.addEventListener('online', updateConnection);
   window.addEventListener('offline', updateConnection);
   const showPreview = () => {

@@ -93,13 +93,31 @@ test('db: createSession writes the session and its session/start event together'
   eq(events, [{ seq: 1, type: 'session/start', time: 500, data: { format: SESSION_FORMAT_VERSION, workspaceId: ws } }], 'start event, no sessionId field');
 });
 
-test('db: latestSession picks the greatest createdAt for the workspace only', async ({ db, ws }) => {
+test('db: latestSession picks the last used one of the workspace only', async ({ db, ws }) => {
   assert((await db.latestSession(ws)) === undefined, 'none yet');
   await db.createSession(ws, 100);
   const newer = await db.createSession(ws, 300);
   await db.createSession(ws, 200);
   await db.createSession('other-' + ws, 999);
   eq((await db.latestSession(ws))?.id, newer.id, 'latest');
+  const [, , oldest] = await db.sessionsOf(ws);
+  await db.append(oldest!.id, { seq: 2, type: 'step/start', time: 400, data: {} });
+  eq((await db.latestSession(ws))?.id, oldest!.id, 'an older one that was used since');
+});
+
+test('db: conversationsOf lists the sessions with a request, last used first, by their first request', async ({ db, ws }) => {
+  const message = (seq: number, time: number, content: string) => ({ seq, type: 'user/message', time, data: { message: { role: 'user', content, timestamp: time } } }) as unknown as LogEvent;
+  const older = await db.createSession(ws, 1);
+  const newer = await db.createSession(ws, 2);
+  await db.createSession(ws, 3); // nobody wrote in it
+  await db.append(newer.id, message(2, 10, 'second'));
+  await db.append(older.id, { seq: 2, type: 'step/start', time: 5, data: {} });
+  await db.append(older.id, message(3, 6, 'first'));
+  await db.append(older.id, message(4, 20, 'more'));
+  const other = await db.createSession(`${ws}-other`, 9);
+  await db.append(other.id, message(2, 30, 'elsewhere'));
+  const list = (await db.conversationsOf(ws)).map(({ id, usedAt, firstMessage }) => [id, usedAt, (firstMessage as { content?: unknown }).content]);
+  eq(list, [[older.id, 20, 'first'], [newer.id, 10, 'second']], 'list');
 });
 
 test('db: loadEvents orders by seq and isolates sessions', async ({ db, ws }) => {

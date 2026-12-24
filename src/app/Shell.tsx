@@ -331,6 +331,9 @@ export function Shell() {
                 </button>
               </div>
               <div id="session-menu" className="session-menu" role="dialog" aria-label={t('session.menu')}>
+                <button id="open-conversations" className="compact" type="button" disabled>
+{t('conversations.heading')}
+                </button>
                 <button id="open-session-history" className="compact" type="button" disabled>
 {t('session.history')}
                 </button>
@@ -607,6 +610,20 @@ export function Shell() {
         <div className="dialog-body">
           <p id="recovery-note" />
           <ul id="recovery-list" className="recovery-list" />
+        </div>
+      </dialog>
+      <dialog id="conversations-dialog" aria-labelledby="conversations-heading">
+        <div className="dialog-heading">
+          <h2 id="conversations-heading">
+{t('conversations.heading')}
+          </h2>
+          <button id="close-conversations" className="compact" type="button">
+{t('session.done')}
+          </button>
+        </div>
+        <div className="dialog-body">
+          <p id="conversations-note" className="pane-note" role="status" />
+          <ul id="conversation-list" className="conversation-list" />
         </div>
       </dialog>
       <dialog id="session-dialog" aria-labelledby="session-dialog-heading">

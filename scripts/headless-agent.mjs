@@ -663,7 +663,8 @@ async function runManualEditing() {
   await waitFor('stale Command+S save', () => evaluate(first,
     "document.querySelector('#file-status').textContent.startsWith('Workspace changed.')"));
   assert.equal(await evaluate(first, "document.querySelector('#file-preview').value"), 'Keep my stale draft.\n');
-  assert.equal(await evaluate(first, "document.querySelector('#file-preview').readOnly"), false);
+  // The status is shown first, while the conflict is still being read.
+  await waitFor('draft editable again', () => evaluate(first, "!document.querySelector('#file-preview').readOnly"));
   assert.equal(await evaluate(first, "document.querySelector('#copy-file-draft').hidden"), false);
   await waitFor('conflict compare dialog', () => evaluate(first, "document.querySelector('#conflict-dialog').open"));
   assert.equal(await evaluate(first, `(() => {
@@ -1508,7 +1509,7 @@ async function runComposerPane() {
   await evaluate(tab, "document.querySelector('#session-menu-button').focus()");
   await pressKey(tab, 'Enter', 'Enter', 13);
   await waitFor('menu open', async () => (await menuState(tab)).expanded === 'true');
-  assert.equal(await focused(tab), 'open-session-history');
+  assert.equal(await focused(tab), 'open-conversations');
   assert.equal(await shown(tab, '#export-session-log'), true);
   await pressKey(tab, 'Escape', 'Escape', 27);
   await waitFor('menu closed', async () => (await menuState(tab)).expanded === 'false');
@@ -2481,6 +2482,54 @@ async function runSession() {
   await sendText(other, 'Please count messages.');
   assert.ok(Number((await finished(other)).result.match(/MESSAGE_COUNT:(\d+)/)?.[1]) < messagesBefore, 'and has its own conversation');
   console.log('PASS a tab keeps its conversation while another tab has a newer one');
+
+  // 8. Earlier conversations: the list opens one again, except one that another tab has open.
+  const listed = async () => {
+    await chooseSessionAction(tab, '#open-conversations');
+    return waitFor('conversations listed', () => evaluate(tab, `(() => {
+      const rows = [...document.querySelectorAll('#conversation-list button')];
+      return document.querySelector('#conversations-dialog').open && rows.length > 0 && rows.map((row) => ({
+        title: row.querySelector('span').textContent, detail: row.querySelector('small').textContent, disabled: row.disabled,
+      }));
+    })()`));
+  };
+  const pick = (index) => evaluate(tab, `document.querySelectorAll('#conversation-list button')[${index}].click()`);
+  const ownId = () => evaluate(tab, "sessionStorage.getItem('studio-session')");
+  const own = await ownId();
+  let rows = await listed();
+  assert.deepEqual(rows.map((row) => row.title), ['Please count messages.', 'Read the file src/a.js.', 'Read the file src/a.js.'], 'last used first, by the first request');
+  assert.deepEqual(rows.map((row) => row.disabled), [true, true, false]);
+  assert.match(rows[0].detail, / · open in another tab$/);
+  assert.match(rows[1].detail, / · open now$/);
+  assert.match(rows[2].detail, /^\w+ \d+, 20\d\d, \d+:\d\d [AP]M$/);
+  // Another tab can open one after the list was drawn.
+  await evaluate(tab, "document.querySelector('#conversation-list button').disabled = false");
+  await pick(0);
+  await waitFor('taken by the other tab', () => evaluate(tab, "document.querySelector('#conversations-note').textContent.includes('is open in another tab')"));
+  assert.equal(await ownId(), own, 'the conversation of this tab stays');
+  await click(tab, '#close-conversations');
+  await click(tab, '#new-session');
+  await waitFor('new session', async () => (await sessionText(tab)) === 'New session');
+  const sessionsBefore = (await readLog(tab)).sessions;
+  rows = await listed();
+  assert.deepEqual(rows.map((row) => row.disabled), [true, false, false], 'an empty session is not listed');
+  await pick(2);
+  await waitFor('refused session', async () => /cannot be opened \(UNKNOWN_EVENT\)/.test(await sessionText(tab)));
+  assert.match((await listed())[2].detail, / · open now$/, 'the list stays within reach');
+  await pick(1);
+  await waitFor('conversation open again', async () => (await sessionText(tab)) === `Session · ${turnsBefore + 5} earlier turns`);
+  await waitFor('focus back on the menu button', async () => (await focused(tab)) === 'session-menu-button');
+  assert.equal(await ownId(), own);
+  assert.equal((await state(tab)).status, 'Ready');
+  assert.equal((await readLog(tab)).sessions, sessionsBefore, 'opening one creates none');
+  assert.ok(await countMessages() > messagesBefore + 6, 'and the model gets its history');
+  await reloadReady(tab);
+  assert.equal(await sessionText(tab), `Session · ${turnsBefore + 6} earlier turns`, 'also after a reload');
+  await send('Target.closeTarget', { targetId: (await send('Target.getTargetInfo', {}, tab)).targetInfo.targetId });
+  const again = await open();
+  assert.equal(await sessionText(again), `Session · ${turnsBefore + 6} earlier turns`, 'a new tab goes on with the last used conversation');
+  assert.equal(await evaluate(again, "sessionStorage.getItem('studio-session')"), own);
+  console.log('PASS an earlier conversation can be opened again from the list');
 }
 
 async function runStaticPreview() {

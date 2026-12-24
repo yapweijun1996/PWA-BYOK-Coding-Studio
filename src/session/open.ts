@@ -27,7 +27,7 @@ export interface OpenOptions {
    * or append, so two tabs on one workspace never share a log. Default: every session can be claimed.
    */
   claim?: (sessionId: string) => Promise<boolean>;
-  /** The id of the session this tab runs or has just created, to open instead of the newest one. */
+  /** The id of the session this tab runs or has just created, to open instead of the last used one. */
   prefer?: string;
 }
 

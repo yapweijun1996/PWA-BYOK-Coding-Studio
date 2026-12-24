@@ -546,6 +546,7 @@ footer.studio-status { padding-bottom: calc(.2rem + env(safe-area-inset-bottom))
 .session-menu button { min-width: 9rem; min-height: 44px; text-align: start; }
 .session-actions { display: flex; flex: none; gap: .35rem; }
 #session-dialog { width: min(44rem, calc(100% - 2rem)); }
+#conversations-dialog { width: min(34rem, calc(100% - 2rem)); }
 #recovery-dialog { width: min(38rem, calc(100% - 2rem)); }
 #compare-dialog { width: min(76rem, calc(100% - 2rem)); }
 #compare-dialog .dialog-body { display: grid; gap: .55rem; }
@@ -557,6 +558,11 @@ footer.studio-status { padding-bottom: calc(.2rem + env(safe-area-inset-bottom))
 .compare-viewport iframe { display: block; height: 100%; border: 0; background: var(--preview-canvas); }
 @media (max-width: 60rem) { .compare-frames { grid-template-columns: minmax(0, 1fr); } .compare-viewport { height: 22rem; } }
 .recovery-list { margin: .35rem 0 0; padding-inline-start: 1.25rem; font: .78rem/1.6 var(--mono); overflow-wrap: anywhere; }
+#conversations-note { padding: 0; }
+.conversation-list { display: grid; gap: .35rem; margin: .5rem 0 0; padding: 0; list-style: none; }
+.conversation-list button { display: grid; gap: .1rem; width: 100%; min-height: 44px; text-align: start; }
+.conversation-list span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conversation-list small { color: var(--muted); font-weight: 400; }
 .session-history { margin: .25rem 0 0; padding-inline-start: 1.5rem; font: .78rem/1.5 var(--mono); overflow-wrap: anywhere; }
 .session-history li { margin-block: .35rem; }
 .session-history .event-type { color: var(--accent); }
