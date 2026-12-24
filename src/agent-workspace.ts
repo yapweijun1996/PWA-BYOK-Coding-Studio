@@ -2,7 +2,7 @@ import { Agent, type AgentMessage } from '@earendil-works/pi-agent-core';
 import { Combobox } from './ui/combobox';
 import { KeyStore } from './llm/key-store';
 import { CUSTOM_LIMITS, isKnownModel, isValidModelId, loadEndpoints, loadModels, modelChoices, restoreExtraModels, routingPayload, PROVIDERS, providerSpec } from './llm/providers';
-import './register-service-worker';
+import { initPwa } from './pwa/updates';
 import { SessionDb, type SessionInfo } from './session/db';
 import { makeRecorder, newSession, openSession, type OpenedSession } from './session/open';
 import { PiEventLogger } from './session/pi-events';
@@ -170,6 +170,8 @@ function main() {
   let session: OpenedSession | undefined;
   let sessionError = '';
   const releases = new Map<string, () => void>();
+  // Updating reloads the page, so it waits while that would lose work.
+  initPwa(() => fileEditing ? 'draft' : providerBusy ? 'working' : promptInput.value.trim() ? 'request' : null);
   // A tab owns the session it runs: the Web Lock is held until the tab closes or moves to another session.
   const claimSession = (id: string) => new Promise<boolean>((resolve) => {
     if (releases.has(id)) return resolve(true);

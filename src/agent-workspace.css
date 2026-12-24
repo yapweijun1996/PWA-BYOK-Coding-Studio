@@ -19,11 +19,13 @@
 *, *::before, *::after { box-sizing: border-box; }
 #root { display: contents; }
 [hidden] { display: none !important; }
+html { touch-action: manipulation; }
 body {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
   height: 100dvh;
   margin: 0;
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
   overflow: hidden;
   background: var(--background);
   color: var(--text);
@@ -50,6 +52,11 @@ input::placeholder { color: var(--muted); }
 .primary { border-color: var(--accent); background: var(--accent); color: var(--ink); }
 .primary:hover:not(:disabled) { border-color: var(--accent-strong); background: var(--accent-strong); }
 .compact { min-height: 1.85rem; padding: .2rem .55rem; font-size: .8rem; }
+/* Touch screens and phones: 44 px targets. !important because later, more specific rules shrink some controls. */
+@media (pointer: coarse), (max-width: 39rem) {
+  button, select, input:not([type="checkbox"]):not([type="radio"]) { min-height: 44px !important; }
+  label:has(> input[type="checkbox"]) { min-height: 44px; }
+}
 .actions { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; }
 .sr-only {
   position: absolute;
@@ -63,7 +70,7 @@ input::placeholder { color: var(--muted); }
 
 .studio-bar {
   min-height: 2.875rem;
-  padding: .35rem .85rem;
+  padding: calc(.35rem + env(safe-area-inset-top)) .85rem .35rem;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -84,6 +91,11 @@ input::placeholder { color: var(--muted); }
   font: 700 .75rem var(--mono);
 }
 .brand h1 { font-size: .9rem; font-weight: 700; }
+#update-note { flex-basis: 100%; color: var(--warning); font-size: .8rem; }
+.settings-about { display: grid; gap: .45rem; margin-top: .85rem; padding-top: .85rem; border-top: 1px solid var(--border); }
+.settings-about h3 { font-size: .9rem; }
+.dialog-body .settings-about p { margin: 0; color: var(--muted); font-size: .78rem; overflow-wrap: anywhere; }
+footer.studio-status { padding-bottom: calc(.2rem + env(safe-area-inset-bottom)); }
 .studio-status {
   display: flex;
   justify-content: space-between;

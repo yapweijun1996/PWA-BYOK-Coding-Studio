@@ -22,6 +22,7 @@ import { modelSummarizer } from './session/context';
 import { IdbStore, MemoryStore } from './vfs/store';
 import { Workspace } from './vfs/workspace';
 import { exportZip } from './vfs/zip';
+import { applyUpdate, planUpdate, type Busy } from './pwa/updates';
 
 // Key order is not part of JSON equality: the Rust engine writes object keys sorted.
 const canonical = (value: unknown) => JSON.stringify(value, (_key, v) => v && typeof v === 'object' && !Array.isArray(v)
@@ -789,6 +790,49 @@ test('combobox: custom text can be kept, but only when the box allows it and the
   box.setOptions([{ value: 'beta/two', text: 'beta/two' }]);
   eq(box.value, 'gamma/typed-and-left', 'a custom value survives a new option list');
   host.remove();
+});
+
+// ---------- app updates ----------
+test('updates: the plan follows the builds of the page, the active worker and the waiting worker', async () => {
+  const one = { version: '1.0.0', build: 'aaaaaaa' };
+  const two = { version: '1.0.1', build: 'bbbbbbb' };
+  eq(planUpdate(one, undefined, undefined), 'current', 'no worker yet');
+  eq(planUpdate(one, undefined, one), 'current', 'first install is not an update');
+  eq(planUpdate(one, one, undefined), 'current', 'same build');
+  eq(planUpdate(one, one, two), 'ready', 'new version waiting');
+  eq(planUpdate(one, one, null), 'ready', 'waiting build unknown');
+  eq(planUpdate(two, null, two), 'activate', 'page already runs the waiting build (old worker upgrade)');
+  eq(planUpdate(two, null, undefined), 'current', 'old worker says nothing');
+  eq(planUpdate(one, two, undefined), 'applied', 'another tab applied an update');
+});
+
+test('updates: Update never reloads over an agent run or an unsaved draft', async () => {
+  let reason: ReturnType<Busy> = 'working';
+  let activations = 0;
+  let reloads = 0;
+  let during: ReturnType<Busy> = null;
+  let succeeds = true;
+  const steps = {
+    busy: () => reason,
+    activate: async () => { activations++; reason = during; return succeeds; },
+    reload: () => { reloads++; },
+  };
+  for (const blocked of ['working', 'draft', 'request'] as const) {
+    reason = blocked;
+    eq(await applyUpdate(steps), blocked, 'blocked with its reason');
+  }
+  eq([activations, reloads], [0, 0], 'nothing was activated or reloaded');
+  reason = null;
+  during = 'working';
+  eq(await applyUpdate(steps), 'applied', 'a run started during activation');
+  eq(reloads, 0, 'no reload over the new run');
+  reason = during = null;
+  succeeds = false;
+  eq(await applyUpdate(steps), 'failed', 'activation failure is reported');
+  eq(reloads, 0, 'no reload after a failure');
+  succeeds = true;
+  eq(await applyUpdate(steps), 'reloading', 'applies');
+  eq(reloads, 1, 'reloads once');
 });
 
 // ---------- runner ----------

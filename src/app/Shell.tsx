@@ -21,9 +21,13 @@ export function Shell() {
 {"Coding Studio"}
           </h1>
         </div>
-        <button id="open-settings" className="compact" type="button" aria-haspopup="dialog">
+        <div className="actions">
+          <button id="update-app" className="compact primary" type="button" hidden />
+          <button id="open-settings" className="compact" type="button" aria-haspopup="dialog">
 {"Settings"}
-        </button>
+          </button>
+        </div>
+        <p id="update-note" className="sr-only" role="status" />
       </header>
       <main className="workbench">
         <nav className="panel-links" aria-label="Workspace panels">
@@ -472,6 +476,16 @@ export function Shell() {
 {"Remove saved keys"}
             </button>
           </div>
+          <section className="settings-about" aria-labelledby="about-heading">
+            <h3 id="about-heading" />
+            <p id="app-version" />
+            <p id="update-versions" hidden />
+            <div className="actions">
+              <button id="check-updates" className="compact" type="button" />
+              <button id="about-update" className="compact primary" type="button" hidden />
+            </div>
+            <p id="update-status" role="status" />
+          </section>
         </div>
       </dialog>
       <dialog id="checkpoints-dialog" aria-labelledby="checkpoints-heading">

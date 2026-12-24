@@ -4,7 +4,6 @@ import { anthropicProvider } from '@earendil-works/pi-ai/providers/anthropic';
 import { googleProvider } from '@earendil-works/pi-ai/providers/google';
 import { openrouterProvider } from '@earendil-works/pi-ai/providers/openrouter';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
-import './register-service-worker';
 
 const models = createModels();
 for (const p of [openaiProvider(), anthropicProvider(), googleProvider(), openrouterProvider()]) {
