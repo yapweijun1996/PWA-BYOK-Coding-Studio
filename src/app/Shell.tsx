@@ -625,6 +625,9 @@ export function Shell() {
         <div className="dialog-body">
           <p id="conversations-note" className="pane-note" role="status" />
           <ul id="conversation-list" className="conversation-list" />
+          <button id="delete-all-conversations" className="compact" type="button" hidden>
+{t('conversations.deleteAll')}
+          </button>
         </div>
         <div id="confirm-delete-conversation" className="dialog-footer checkpoint-confirm" hidden>
           <p id="delete-conversation-text" />

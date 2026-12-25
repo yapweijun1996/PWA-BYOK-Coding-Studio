@@ -2601,6 +2601,16 @@ async function runSession() {
     db.close();
     return id === null ? { sessions, events: events.length } : { session: sessions.includes(id), events: events.filter(([owner]) => owner === id).length };
   })()`);
+  /** Makes deletions fail in the page until `window.__restoreDelete()`. */
+  const breakDelete = () => evaluate(again, `(() => {
+    const original = IDBObjectStore.prototype.delete;
+    window.__restoreDelete = () => { IDBObjectStore.prototype.delete = original; };
+    IDBObjectStore.prototype.delete = function (key) {
+      const request = original.call(this, key);
+      queueMicrotask(() => { try { this.transaction.abort(); } catch { /* already aborted */ } });
+      return request;
+    };
+  })()`);
   await send('Page.bringToFront', {}, again);
   await viewportOf(again, 390, 700);
   await switchPanel(again, 'agent');
@@ -2629,7 +2639,10 @@ async function runSession() {
   await click(again, '#delete-conversation');
   await waitFor('not deleted while in use', async () => (await note(again)).includes('is open in another tab'));
   assert.deepEqual(await stored(again), allBefore);
+  assert.equal(await evaluate(again, "Boolean(document.querySelector('#conversation-list li:last-child .conversation-delete'))"), false, 'the list shows that it is taken');
   await evaluate(other, 'window.__release()');
+  await click(again, '#close-conversations');
+  await listIn(again);
   // The one that cannot be opened can be deleted, with all its events.
   assert.ok((await stored(again, sessionId)).events > 0);
   await click(again, '#conversation-list li:last-child .conversation-delete');
@@ -2658,15 +2671,7 @@ async function runSession() {
   assert.ok((await stored(again, own)).events > 0);
   // When that fails, the tab keeps the conversation and its lock.
   const storedBefore = await stored(again);
-  await evaluate(again, `(() => {
-    const original = IDBObjectStore.prototype.delete;
-    window.__restoreDelete = () => { IDBObjectStore.prototype.delete = original; };
-    IDBObjectStore.prototype.delete = function (key) {
-      const request = original.call(this, key);
-      queueMicrotask(() => { try { this.transaction.abort(); } catch { /* already aborted */ } });
-      return request;
-    };
-  })()`);
+  await breakDelete();
   await click(again, '#delete-conversation');
   await waitFor('deletion failed', async () => (await note(again)).startsWith('Could not delete'));
   await evaluate(again, 'window.__restoreDelete()');
@@ -2678,6 +2683,7 @@ async function runSession() {
   await waitFor('open one deleted', async () => (await note(again)) === 'Deleted “Read the file src/a.js.”.');
   assert.deepEqual(await stored(again, own), { session: false, events: 0 });
   assert.equal(await rowCount(again), 1, 'the other tab keeps its own');
+  assert.equal(await shown(again, '#delete-all-conversations'), false, 'nothing to delete at once');
   assert.equal(await sessionText(again), 'New session');
   assert.deepEqual(await requestsShown(again), []);
   const fresh = await evaluate(again, "sessionStorage.getItem('studio-session')");
@@ -2690,6 +2696,53 @@ async function runSession() {
   assert.equal(await sessionText(again), 'Session · 1 earlier turn', 'the new one goes on after a reload');
   assert.deepEqual(await stored(again, own), { session: false, events: 0 }, 'and the deleted one stays away');
   console.log('PASS a conversation can be deleted from the list, except one that another tab runs');
+
+  // 10. Deleting all of them at once: one that another tab runs, also when it was opened after the list was drawn, stays.
+  for (let count = 0; count < 2; count++) {
+    await click(again, '#new-session');
+    await waitFor('new session', async () => (await sessionText(again)) === 'New session');
+    await sendText(again, 'Please count messages.');
+    await finished(again);
+  }
+  await listIn(again);
+  assert.equal(await rowCount(again), 4);
+  const ids = (await stored(again)).sessions;
+  const [running, taken] = [await evaluate(other, "sessionStorage.getItem('studio-session')"), fresh];
+  const lastOwn = await evaluate(again, "sessionStorage.getItem('studio-session')");
+  await click(again, '#delete-all-conversations');
+  assert.match(await evaluate(again, "document.querySelector('#delete-conversation-text').textContent"), /^Delete 3 conversations, including the one that is open now\?/);
+  await click(again, '#cancel-delete-conversation');
+  assert.equal(await focused(again), 'delete-all-conversations');
+  assert.deepEqual((await stored(again)).sessions, ids, 'Cancel deletes nothing');
+  const allStored = await stored(again);
+  await breakDelete();
+  await click(again, '#delete-all-conversations');
+  await click(again, '#delete-conversation');
+  await waitFor('deleting all failed', async () => (await note(again)).startsWith('Could not delete'));
+  await evaluate(again, 'window.__restoreDelete()');
+  assert.deepEqual(await stored(again), allStored, 'all or none');
+  assert.equal(await evaluate(again, "sessionStorage.getItem('studio-session')"), lastOwn);
+  assert.equal(await evaluate(again, `navigator.locks.query().then(({ held }) => held.some(({ name }) => name === 'studio-session:${lastOwn}'))`), true, 'the tab still owns its conversation');
+  assert.equal(await evaluate(again, "document.querySelectorAll('.conversation-delete').length"), 3, 'and the others are not shown as open in another tab');
+  await evaluate(other, `(() => { window.__release = null; void navigator.locks.request('studio-session:${taken}', () => new Promise((release) => { window.__release = release; })); })()`);
+  await waitFor('lock taken', () => evaluate(other, 'Boolean(window.__release)'));
+  await click(again, '#delete-all-conversations');
+  await click(again, '#delete-conversation');
+  await waitFor('all deleted', async () => (await note(again)) === 'Deleted 2 conversations.');
+  assert.equal(await rowCount(again), 2);
+  assert.equal(await shown(again, '#delete-all-conversations'), false);
+  for (const id of [running, taken]) assert.ok((await stored(again, id)).events > 0, 'one that another tab runs stays');
+  assert.deepEqual(await stored(again, lastOwn), { session: false, events: 0 });
+  assert.equal(await sessionText(again), 'New session');
+  assert.deepEqual((await stored(again)).sessions.filter((id) => ids.includes(id)).length, ids.length - 2, 'only those two are gone');
+  await evaluate(other, 'window.__release()');
+  await click(again, '#close-conversations');
+  await reloadReady(again);
+  assert.equal(await sessionText(again), 'New session');
+  await listIn(again);
+  assert.equal(await rowCount(again), 2, 'also after a reload');
+  await click(again, '#close-conversations');
+  console.log('PASS all conversations can be deleted at once, except those that another tab runs');
 }
 
 async function runStaticPreview() {

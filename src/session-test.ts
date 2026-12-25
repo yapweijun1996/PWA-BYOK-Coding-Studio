@@ -137,11 +137,12 @@ test('db: a duplicate seq fails with CONFLICT and writes nothing', async ({ db, 
   eq(types(events), ['session/start', 'step/start'], 'original kept');
 });
 
-test('db: deleteSession removes the session and its events', async ({ db, ws }) => {
-  const info = await db.createSession(ws, 1);
-  await db.deleteSession(info.id);
-  eq(await db.loadEvents(info.id), [], 'events gone');
-  assert((await db.latestSession(ws)) === undefined, 'session gone');
+test('db: deleteSessions removes the sessions and their events, and no others', async ({ db, ws }) => {
+  const [first, kept, last] = [await db.createSession(ws, 1), await db.createSession(ws, 2), await db.createSession(ws, 3)];
+  await db.deleteSessions([first.id, last.id]);
+  eq([await db.loadEvents(first.id), await db.loadEvents(last.id)], [[], []], 'events gone');
+  eq((await db.sessionsOf(ws)).map(({ id }) => id), [kept.id], 'sessions gone');
+  eq((await db.loadEvents(kept.id)).length, 1, 'the other keeps its events');
 });
 
 // ---------- recorder ----------

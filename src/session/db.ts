@@ -151,10 +151,13 @@ export class SessionDb {
     await done;
   }
 
-  async deleteSession(sessionId: string): Promise<void> {
+  /** One transaction: all of them are deleted or none. */
+  async deleteSessions(sessionIds: string[]): Promise<void> {
     const tx = this.db.transaction(['sessions', 'events'], 'readwrite');
-    tx.objectStore('sessions').delete(sessionId);
-    tx.objectStore('events').delete(eventsOf(sessionId));
+    for (const id of sessionIds) {
+      tx.objectStore('sessions').delete(id);
+      tx.objectStore('events').delete(eventsOf(id));
+    }
     await committed(tx);
   }
 }

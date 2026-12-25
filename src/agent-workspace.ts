@@ -96,6 +96,7 @@ const sessionDialog = document.querySelector<HTMLDialogElement>('#session-dialog
 const sessionHistoryList = document.querySelector<HTMLOListElement>('#session-history')!;
 const sessionHistoryNote = document.querySelector<HTMLElement>('#session-history-note')!;
 const closeConversations = document.querySelector<HTMLButtonElement>('#close-conversations')!;
+const deleteAll = document.querySelector<HTMLButtonElement>('#delete-all-conversations')!;
 const confirmDelete = document.querySelector<HTMLElement>('#confirm-delete-conversation')!;
 const confirmDeleteText = document.querySelector<HTMLElement>('#delete-conversation-text')!;
 const cancelDelete = document.querySelector<HTMLButtonElement>('#cancel-delete-conversation')!;
@@ -609,9 +610,9 @@ function main() {
     await switchSession(() => { ownSession = id; return loadSession(false); });
     sessionMenuButton.focus(); // it was disabled meanwhile, which drops the focus
   };
-  const askDelete = (id: string, title: string, from: HTMLButtonElement) => {
-    const current = id === session?.info.id;
-    confirmDeleteText.textContent = t(current ? 'conversations.deleteOpenConfirm' : 'conversations.deleteConfirm', { title });
+  /** Asks before deleting `ids`; `from` is the button that asked. A session that another tab has opened meanwhile stays. */
+  const askDelete = (ids: string[], question: string, deleted: (count: number) => string, from: HTMLButtonElement) => {
+    confirmDeleteText.textContent = question;
     confirmDelete.hidden = false;
     cancelDelete.onclick = () => {
       confirmDelete.hidden = true;
@@ -620,20 +621,21 @@ function main() {
     applyDelete.onclick = async () => {
       confirmDelete.hidden = true;
       const row = [...conversationList.children].indexOf(from.parentElement!);
+      const claimed: string[] = [];
       let note = t('conversations.locked');
-      if (await claimSession(id)) { // another tab can have opened it after the list was drawn
-        try {
-          const deleting = () => sessionDb!.deleteSession(id);
-          if (current) await switchSession(async () => { await deleting(); return loadSession(true); }); // this tab needs one to go on with
-          else await deleting();
-          note = (await listConversations()) ? t('conversations.deleted', { title }) : '';
-        } catch (error) {
-          note = t('conversations.deleteFailed', { message: errorText(error) });
-        } finally {
-          if (id !== session?.info.id) releaseSession(id); // still the one of this tab when it could not be deleted
-        }
+      try {
+        for (const id of ids) if (await claimSession(id)) claimed.push(id);
+        const deleting = () => sessionDb!.deleteSessions(claimed);
+        if (session && claimed.includes(session.info.id)) await switchSession(async () => { await deleting(); return loadSession(true); }); // this tab needs one to go on with
+        else await deleting();
+        if (claimed.length) note = deleted(claimed.length);
+      } catch (error) {
+        note = t('conversations.deleteFailed', { message: errorText(error) });
       }
-      if (note) conversationsNote.textContent = note;
+      const listed = await listConversations();
+      // After the list is drawn, which would show them as open in another tab. When deleting failed, this tab keeps its own.
+      for (const id of claimed) if (id !== session?.info.id) releaseSession(id);
+      if (listed) conversationsNote.textContent = note;
       (conversationList.children[row]?.querySelector<HTMLButtonElement>('button:enabled') ?? closeConversations).focus();
     };
     cancelDelete.focus();
@@ -642,7 +644,7 @@ function main() {
     if (!sessionDb) return;
     conversationList.replaceChildren();
     conversationsNote.textContent = t('session.loading');
-    confirmDelete.hidden = true;
+    confirmDelete.hidden = deleteAll.hidden = true;
     conversationsDialog.showModal();
     await listConversations();
   }
@@ -653,6 +655,7 @@ function main() {
       const [conversations, locks] = await Promise.all([sessionDb.conversationsOf(REAL_WORKSPACE_ID), navigator.locks.query()]);
       const owned = new Set(locks.held?.map(({ name }) => name));
       conversationsNote.textContent = t(conversations.length ? 'conversations.note' : 'conversations.empty');
+      const removable: string[] = [];
       conversationList.replaceChildren(...conversations.map(({ id, usedAt, firstMessage }) => {
         const button = document.createElement('button');
         button.type = 'button';
@@ -662,7 +665,7 @@ function main() {
         const detail = document.createElement('small');
         const time = new Date(usedAt).toLocaleString(intlLocale, { dateStyle: 'medium', timeStyle: 'short' });
         const current = id === session?.info.id;
-        const elsewhere = !current && owned.has(sessionLock(id));
+        const elsewhere = !current && !releases.has(id) && owned.has(sessionLock(id));
         detail.textContent = current ? t('conversations.current', { time }) : elsewhere ? t('conversations.elsewhere', { time }) : time;
         button.disabled = current || elsewhere;
         if (current) button.setAttribute('aria-current', 'true');
@@ -676,11 +679,21 @@ function main() {
           remove.className = 'conversation-delete';
           remove.textContent = t('conversations.delete');
           remove.setAttribute('aria-label', t('conversations.deleteLabel', { title: title.textContent }));
-          remove.onclick = () => askDelete(id, title.textContent!, remove);
+          remove.onclick = () => {
+            const named = { title: title.textContent! };
+            askDelete([id], t(current ? 'conversations.deleteOpenConfirm' : 'conversations.deleteConfirm', named), () => t('conversations.deleted', named), remove);
+          };
+          removable.push(id);
           item.append(remove);
         }
         return item;
       }));
+      deleteAll.hidden = removable.length < 2;
+      deleteAll.onclick = () => {
+        const open = !!session && removable.includes(session.info.id);
+        askDelete(removable, t(open ? 'conversations.deleteAllOpenConfirm' : 'conversations.deleteAllConfirm', { count: removable.length }),
+          (count) => t('conversations.deletedAll', { count }), deleteAll);
+      };
       return true;
     } catch (error) {
       conversationsNote.textContent = t('conversations.failed', { message: errorText(error) });
