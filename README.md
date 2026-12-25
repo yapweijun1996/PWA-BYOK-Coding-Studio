@@ -37,7 +37,7 @@ npm run verify
 
 This builds production assets, checks the [size budgets](scripts/check-budget.mjs), runs TypeScript checks including unused symbols, then executes the Rust and browser suites, including the preview isolation suite (`npm run test:s6`). Browser tests use temporary profiles and stubbed provider calls; no paid key is required. `npm test` runs the suites against already generated WASM. `npm run test:ui` isolates provider and preview journeys. GitHub Actions runs the verification command on pull requests and pushes to main, and publishes main when it passes.
 
-`scripts/mock-llm.mjs` is a scripted model server for tests only; the app has no option to use it. To run the agent flows, start it and a dev server on port 4178, then run `node scripts/headless-agent.mjs`. The runner enters a fake OpenRouter key and redirects provider requests to the script through Chrome's debugging protocol, so no request leaves the machine.
+`scripts/mock-llm.mjs` is a scripted model server for tests only; the app has no option to use it. To run the agent flows, start it and a dev server on port 4178, then run `node scripts/headless-agent.mjs`. The runner enters a fake OpenRouter key and redirects provider requests to the script through Chrome's debugging protocol, so no request leaves the machine. `npm run verify` and CI run only its `--providers` and `--preview` flows. After a change to conversations, tools, context or the model loop, also run it with `--session`, `--features`, `--tools`, `--context` and `--llm`, and once without a flag.
 
 ## Measure performance
 
