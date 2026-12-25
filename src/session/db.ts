@@ -54,6 +54,19 @@ function request<T>(req: IDBRequest<T>): Promise<T> {
   });
 }
 
+/**
+ * Calls `next` with each result of `req`, undefined for a record that cannot be read: Chrome keeps a large one in a file of its
+ * own, which a crash can lose. Without preventDefault the error would abort the transaction and the reads of all other sessions.
+ */
+function readable<T>(req: IDBRequest<T>, next: (result: T | undefined) => void, fail: (error: SessionLogError) => void): void {
+  req.onsuccess = () => next(req.result);
+  req.onerror = (event) => {
+    if (req.error?.name === 'AbortError') return fail(toError(req.error)); // the whole transaction failed and not this record
+    event.preventDefault();
+    next(undefined);
+  };
+}
+
 export class SessionDb {
   private constructor(private readonly db: IDBDatabase) {}
 
@@ -98,14 +111,18 @@ export class SessionDb {
     return info;
   }
 
-  /** Sessions of a workspace, last used first; creation time and id break ties deterministically. */
+  /**
+   * Sessions of a workspace, last used first; creation time and id break ties deterministically. One whose last event cannot be
+   * read counts as used when it was created.
+   */
   async sessionsOf(workspaceId: string): Promise<UsedSession[]> {
     const tx = this.db.transaction(['sessions', 'events'], 'readonly');
     const all = await request<SessionInfo[]>(tx.objectStore('sessions').index('workspaceId').getAll(workspaceId));
-    const used = await Promise.all(all.map(async (info) => {
-      const last = await request(tx.objectStore('events').openCursor(eventsOf(info.id), 'prev'));
-      return { ...info, usedAt: Math.max(info.createdAt, (last?.value as LogEvent | undefined)?.time ?? 0) };
-    }));
+    const used = await Promise.all(all.map((info) => new Promise<UsedSession>((resolve, reject) => {
+      readable(tx.objectStore('events').openCursor(eventsOf(info.id), 'prev'), (last) => {
+        resolve({ ...info, usedAt: Math.max(info.createdAt, (last?.value as LogEvent | undefined)?.time ?? 0) });
+      }, reject);
+    })));
     return used.sort((a, b) => b.usedAt - a.usedAt || b.createdAt - a.createdAt || b.id.localeCompare(a.id));
   }
 
@@ -114,14 +131,12 @@ export class SessionDb {
     const sessions = await this.sessionsOf(workspaceId);
     const store = this.db.transaction('events', 'readonly').objectStore('events');
     const found = await Promise.all(sessions.map((info) => new Promise<Conversation[]>((resolve, reject) => {
-      const req = store.openCursor(eventsOf(info.id));
-      req.onerror = () => reject(toError(req.error));
-      req.onsuccess = () => {
-        const event = req.result?.value as LogEvent | undefined;
+      readable(store.openCursor(eventsOf(info.id)), (cursor) => {
+        const event = cursor?.value as LogEvent | undefined;
         if (!event) resolve([]);
         else if (event.type === 'user/message') resolve([{ ...info, firstMessage: event.data.message }]);
-        else req.result!.continue();
-      };
+        else cursor!.continue();
+      }, reject);
     })));
     return found.flat();
   }

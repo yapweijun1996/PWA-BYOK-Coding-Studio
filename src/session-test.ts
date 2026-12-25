@@ -42,6 +42,25 @@ const toolResult = (id: string, text: string) => ({ role: 'toolResult' as const,
 const newRecorder = (db: SessionDb, id: string, nextSeq = 2, secrets: string[] = []) => new SessionRecorder({ db, sessionId: id, nextSeq, secrets: () => secrets, now: () => 1000 });
 const ev = (e: unknown) => e as AgentEvent;
 const types = (events: LogEvent[]) => events.map((e) => e.type);
+const asked = (seq: number, time: number, content: string) => ({ seq, type: 'user/message', time, data: { message: { role: 'user', content, timestamp: time } } }) as unknown as LogEvent;
+
+/** Runs `fn` while no event of session `id` can be read. The requests fail for real, so one that nobody handles aborts its transaction. */
+async function withUnreadable(id: string, fn: () => Promise<void>): Promise<void> {
+  const { transaction } = IDBDatabase.prototype;
+  const { openCursor, getAll } = IDBObjectStore.prototype;
+  // Every session has a first event, so adding it once more is an error.
+  const failing = (store: IDBObjectStore, range: unknown): IDBRequest | undefined => range instanceof IDBKeyRange && (range.lower as unknown[])[0] === id
+    ? store.add({ sessionId: id, seq: 1 }) : undefined;
+  IDBDatabase.prototype.transaction = function (stores, _mode, options) { return transaction.call(this, stores, 'readwrite', options); };
+  IDBObjectStore.prototype.openCursor = function (range, direction) { return failing(this, range) ?? openCursor.call(this, range, direction); };
+  IDBObjectStore.prototype.getAll = function (range, count) { return failing(this, range) ?? getAll.call(this, range as IDBKeyRange, count); };
+  try {
+    await fn();
+  } finally {
+    Object.assign(IDBDatabase.prototype, { transaction });
+    Object.assign(IDBObjectStore.prototype, { openCursor, getAll });
+  }
+}
 
 /** Feeds a normal tool run to the logger: one step with a tool call, then a final step. */
 async function normalRun(logger: PiEventLogger) {
@@ -106,18 +125,28 @@ test('db: latestSession picks the last used one of the workspace only', async ({
 });
 
 test('db: conversationsOf lists the sessions with a request, last used first, by their first request', async ({ db, ws }) => {
-  const message = (seq: number, time: number, content: string) => ({ seq, type: 'user/message', time, data: { message: { role: 'user', content, timestamp: time } } }) as unknown as LogEvent;
   const older = await db.createSession(ws, 1);
   const newer = await db.createSession(ws, 2);
   await db.createSession(ws, 3); // nobody wrote in it
-  await db.append(newer.id, message(2, 10, 'second'));
+  await db.append(newer.id, asked(2, 10, 'second'));
   await db.append(older.id, { seq: 2, type: 'step/start', time: 5, data: {} });
-  await db.append(older.id, message(3, 6, 'first'));
-  await db.append(older.id, message(4, 20, 'more'));
+  await db.append(older.id, asked(3, 6, 'first'));
+  await db.append(older.id, asked(4, 20, 'more'));
   const other = await db.createSession(`${ws}-other`, 9);
-  await db.append(other.id, message(2, 30, 'elsewhere'));
+  await db.append(other.id, asked(2, 30, 'elsewhere'));
   const list = (await db.conversationsOf(ws)).map(({ id, usedAt, firstMessage }) => [id, usedAt, (firstMessage as { content?: unknown }).content]);
   eq(list, [[older.id, 20, 'first'], [newer.id, 10, 'second']], 'list');
+});
+
+test('db: a session that cannot be read does not hide the others', async ({ db, ws }) => {
+  const damaged = await db.createSession(ws, 5);
+  const good = await db.createSession(ws, 1);
+  for (const { id } of [damaged, good]) await db.append(id, asked(2, 10, 'hello'));
+  await withUnreadable(damaged.id, async () => {
+    eq((await db.sessionsOf(ws)).map(({ id, usedAt }) => [id, usedAt]), [[good.id, 10], [damaged.id, 5]], 'sessions');
+    eq((await db.conversationsOf(ws)).map(({ id }) => id), [good.id], 'conversations');
+  });
+  eq((await db.conversationsOf(ws)).length, 2, 'nothing was changed');
 });
 
 test('db: loadEvents orders by seq and isolates sessions', async ({ db, ws }) => {
@@ -332,6 +361,26 @@ test('open: a tab gets its own session back, else the newest, and never one that
   eq(await open(other.id), newest.id, 'not a session of another workspace');
   const fresh = await open(own.id, [own.id]);
   assert(![own.id, newest.id].includes(fresh), 'a copy of the tab starts its own');
+});
+
+test('open: a tab without a session gets the last conversation that can be read, also when an empty session is newer', async ({ db, ws }) => {
+  const older = await db.createSession(ws, 1);
+  const last = await db.createSession(ws, 2);
+  await db.append(older.id, asked(2, 10, 'older'));
+  await db.append(last.id, asked(2, 20, 'last'));
+  await db.createSession(ws, 30); // nobody wrote in it
+  const open = async (workspaceId: string, prefer?: string) => (await openSession({ db, engine: stubEngine(), workspaceId, now: 40, prefer })).info.id;
+  eq(await open(ws), last.id, 'the last conversation');
+  await withUnreadable(last.id, async () => {
+    eq(await open(ws), older.id, 'the one before it');
+    const asWanted = await open(ws, last.id).then(() => 'opened', () => 'failed');
+    eq(asWanted, 'failed', 'one that was asked for is not replaced by another');
+  });
+  const only = await db.createSession(`${ws}-other`, 1);
+  await db.append(only.id, asked(2, 10, 'only'));
+  await withUnreadable(only.id, async () => {
+    assert(await open(`${ws}-other`) !== only.id, 'a new session when none can be read');
+  });
 });
 
 // ---------- real engine ----------

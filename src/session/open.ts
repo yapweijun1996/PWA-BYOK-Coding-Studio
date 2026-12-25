@@ -27,20 +27,33 @@ export interface OpenOptions {
    * or append, so two tabs on one workspace never share a log. Default: every session can be claimed.
    */
   claim?: (sessionId: string) => Promise<boolean>;
-  /** The id of the session this tab runs or has just created, to open instead of the last used one. */
+  /** The id of the session this tab runs, has just created or was asked for, to open instead of the last used conversation. */
   prefer?: string;
 }
 
 export async function openSession({ db, engine, workspaceId, now, claim = async () => true, prefer }: OpenOptions): Promise<OpenedSession> {
-  // Only one session is a candidate: if another tab owns it, this tab starts its own rather than reviving an old one.
   const sessions = await db.sessionsOf(workspaceId);
-  const candidate = sessions.find(({ id }) => id === prefer) ?? sessions[0];
-  let info: SessionInfo | undefined = candidate && (await claim(candidate.id)) ? candidate : undefined;
+  const wanted = sessions.find(({ id }) => id === prefer);
+  // Conversations first: a session nobody wrote in can be newer than the conversation the user went back to.
+  const candidates = wanted ? [wanted] : [...await db.conversationsOf(workspaceId), ...sessions];
+  let info: SessionInfo | undefined;
+  let events: LogEvent[] = [];
+  for (const candidate of candidates) {
+    // If another tab owns it, this tab starts its own rather than reviving an older one.
+    if (!(await claim(candidate.id))) break;
+    try {
+      events = await db.loadEvents(candidate.id);
+      info = candidate;
+      break;
+    } catch (error) {
+      if (wanted) throw error; // this one was asked for; otherwise the next one that can be read will do
+    }
+  }
   if (!info) {
     info = await db.createSession(workspaceId, now);
     if (!(await claim(info.id))) throw new Error(t('sessionError.claim'));
+    events = await db.loadEvents(info.id);
   }
-  let events = await db.loadEvents(info.id);
   const valid = await engine.sessionValidate(events);
   if (!valid.ok) return { status: 'refused', info, error: valid };
 
