@@ -360,6 +360,7 @@ export const zhCN: Record<Key, Message> = {
   'conversations.delete': '删除',
   'conversations.deleteLabel': '删除会话“{title}”',
   'conversations.deleteConfirm': '要删除“{title}”吗？删除后无法恢复。你的文件会保持现在的样子。',
+  'conversations.deleteOpenConfirm': '要删除当前会话“{title}”吗？删除后无法恢复。之后会自动新建一个会话，你的文件会保持现在的样子。',
   'conversations.deleted': '已删除“{title}”。',
   'conversations.deleteFailed': '无法删除会话：{message}',
   'conversations.gone': '这个会话已在另一个标签页删除。',

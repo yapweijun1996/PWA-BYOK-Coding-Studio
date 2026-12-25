@@ -360,6 +360,7 @@ export const en = {
   'conversations.delete': 'Delete',
   'conversations.deleteLabel': 'Delete the conversation “{title}”',
   'conversations.deleteConfirm': 'Delete “{title}”? This cannot be undone. Your files stay as they are now.',
+  'conversations.deleteOpenConfirm': 'Delete “{title}”, the conversation that is open now? This cannot be undone. A new one starts, and your files stay as they are now.',
   'conversations.deleted': 'Deleted “{title}”.',
   'conversations.deleteFailed': 'Could not delete the conversation: {message}',
   'conversations.gone': 'That conversation was deleted in another tab.',

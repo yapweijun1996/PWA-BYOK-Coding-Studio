@@ -1,6 +1,6 @@
 {
   "name": "pwa-byok-coding-studio",
-  "version": "1.21.0",
+  "version": "1.22.0",
   "description": "Browser coding workspace with local storage, sandboxed previews and a Rust/WASM engine",
   "private": true,
   "scripts": {

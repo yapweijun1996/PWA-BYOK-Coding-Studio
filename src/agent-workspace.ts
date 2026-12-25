@@ -610,7 +610,8 @@ function main() {
     sessionMenuButton.focus(); // it was disabled meanwhile, which drops the focus
   };
   const askDelete = (id: string, title: string, from: HTMLButtonElement) => {
-    confirmDeleteText.textContent = t('conversations.deleteConfirm', { title });
+    const current = id === session?.info.id;
+    confirmDeleteText.textContent = t(current ? 'conversations.deleteOpenConfirm' : 'conversations.deleteConfirm', { title });
     confirmDelete.hidden = false;
     cancelDelete.onclick = () => {
       confirmDelete.hidden = true;
@@ -622,12 +623,14 @@ function main() {
       let note = t('conversations.locked');
       if (await claimSession(id)) { // another tab can have opened it after the list was drawn
         try {
-          await sessionDb!.deleteSession(id);
+          const deleting = () => sessionDb!.deleteSession(id);
+          if (current) await switchSession(async () => { await deleting(); return loadSession(true); }); // this tab needs one to go on with
+          else await deleting();
           note = (await listConversations()) ? t('conversations.deleted', { title }) : '';
         } catch (error) {
           note = t('conversations.deleteFailed', { message: errorText(error) });
         } finally {
-          releaseSession(id);
+          if (id !== session?.info.id) releaseSession(id); // still the one of this tab when it could not be deleted
         }
       }
       if (note) conversationsNote.textContent = note;
@@ -667,7 +670,7 @@ function main() {
         button.append(title, detail);
         const item = document.createElement('li');
         item.append(button);
-        if (!button.disabled) {
+        if (!elsewhere) {
           const remove = document.createElement('button');
           remove.type = 'button';
           remove.className = 'conversation-delete';

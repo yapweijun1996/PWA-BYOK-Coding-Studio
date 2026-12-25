@@ -2452,7 +2452,8 @@ async function runSession() {
   const exported = await waitFor('session log export downloaded', async () => {
     const files = (await readdir(sessionDownloads)).filter((name) => name.endsWith('.json'));
     if (!files.length) return false;
-    return JSON.parse(await readFile(join(sessionDownloads, files[0]), 'utf8'));
+    const text = await readFile(join(sessionDownloads, files[0]), 'utf8');
+    return text && JSON.parse(text); // Chrome creates the file empty and fills it afterwards
   });
   assert.equal(exported.recording, 1);
   assert.equal(exported.workspaceId, 'byok-agent-demo-openai');
@@ -2522,7 +2523,7 @@ async function runSession() {
   let rows = await listed();
   assert.deepEqual(rows.map((row) => row.title), ['Please count messages.', 'Read the file src/a.js.', 'Read the file src/a.js.'], 'last used first, by the first request');
   assert.deepEqual(rows.map((row) => row.disabled), [true, true, false]);
-  assert.deepEqual(rows.map((row) => row.deletable), [false, false, true], 'one that a tab runs cannot be deleted');
+  assert.deepEqual(rows.map((row) => row.deletable), [false, true, true], 'one that another tab runs cannot be deleted');
   assert.match(rows[0].detail, / · open in another tab$/);
   assert.match(rows[1].detail, / · open now$/);
   assert.match(rows[2].detail, /^\w+ \d+, 20\d\d, \d+:\d\d [AP]M$/);
@@ -2606,7 +2607,7 @@ async function runSession() {
   await listIn(again);
   await listIn(other);
   assert.equal(await rowCount(again), 3);
-  assert.equal(await evaluate(again, "document.querySelectorAll('.conversation-delete').length"), 1);
+  assert.equal(await evaluate(again, "document.querySelectorAll('.conversation-delete').length"), 2);
   assert.equal(await evaluate(again, "document.querySelector('.conversation-delete').getAttribute('aria-label')"), 'Delete the conversation “Read the file src/a.js.”');
   const fits = await evaluate(again, `(() => {
     const button = document.querySelector('.conversation-delete').getBoundingClientRect();
@@ -2615,7 +2616,7 @@ async function runSession() {
   })()`);
   assert.ok(fits.inside && fits.height >= 44 && fits.overflow <= 0, 'the button fits a phone: ' + JSON.stringify(fits));
   const allBefore = await stored(again);
-  await click(again, '.conversation-delete');
+  await click(again, '#conversation-list li:last-child .conversation-delete');
   assert.match(await evaluate(again, "document.querySelector('#delete-conversation-text').textContent"), /^Delete “Read the file src\/a\.js\.”\? This cannot be undone\./);
   await click(again, '#cancel-delete-conversation');
   assert.equal(await shown(again, '#confirm-delete-conversation'), false);
@@ -2624,14 +2625,14 @@ async function runSession() {
   // Another tab can take it after the list was drawn.
   await evaluate(other, `navigator.locks.request('studio-session:${sessionId}', () => new Promise((release) => { window.__release = release; })) && true`);
   await waitFor('lock taken', () => evaluate(other, 'Boolean(window.__release)'));
-  await click(again, '.conversation-delete');
+  await click(again, '#conversation-list li:last-child .conversation-delete');
   await click(again, '#delete-conversation');
   await waitFor('not deleted while in use', async () => (await note(again)).includes('is open in another tab'));
   assert.deepEqual(await stored(again), allBefore);
   await evaluate(other, 'window.__release()');
   // The one that cannot be opened can be deleted, with all its events.
   assert.ok((await stored(again, sessionId)).events > 0);
-  await click(again, '.conversation-delete');
+  await click(again, '#conversation-list li:last-child .conversation-delete');
   await click(again, '#delete-conversation');
   await waitFor('deleted', async () => (await note(again)) === 'Deleted “Read the file src/a.js.”.');
   assert.equal(await rowCount(again), 2);
@@ -2651,8 +2652,44 @@ async function runSession() {
   await listIn(again);
   assert.equal(await rowCount(again), 2, 'also after a reload');
   assert.equal(await evaluate(again, "sessionStorage.getItem('studio-session')"), own);
+  // Deleting the one that is open starts a new one.
+  await click(again, '#conversation-list li:has([aria-current]) .conversation-delete');
+  assert.match(await evaluate(again, "document.querySelector('#delete-conversation-text').textContent"), /, the conversation that is open now\? .* A new one starts/);
+  assert.ok((await stored(again, own)).events > 0);
+  // When that fails, the tab keeps the conversation and its lock.
+  const storedBefore = await stored(again);
+  await evaluate(again, `(() => {
+    const original = IDBObjectStore.prototype.delete;
+    window.__restoreDelete = () => { IDBObjectStore.prototype.delete = original; };
+    IDBObjectStore.prototype.delete = function (key) {
+      const request = original.call(this, key);
+      queueMicrotask(() => { try { this.transaction.abort(); } catch { /* already aborted */ } });
+      return request;
+    };
+  })()`);
+  await click(again, '#delete-conversation');
+  await waitFor('deletion failed', async () => (await note(again)).startsWith('Could not delete'));
+  await evaluate(again, 'window.__restoreDelete()');
+  assert.deepEqual(await stored(again), storedBefore, 'nothing was deleted');
+  assert.equal(await evaluate(again, "sessionStorage.getItem('studio-session')"), own);
+  assert.equal(await evaluate(again, `navigator.locks.query().then(({ held }) => held.some(({ name }) => name === 'studio-session:${own}'))`), true, 'the tab still owns it');
+  await click(again, '#conversation-list li:has([aria-current]) .conversation-delete');
+  await click(again, '#delete-conversation');
+  await waitFor('open one deleted', async () => (await note(again)) === 'Deleted “Read the file src/a.js.”.');
+  assert.deepEqual(await stored(again, own), { session: false, events: 0 });
+  assert.equal(await rowCount(again), 1, 'the other tab keeps its own');
+  assert.equal(await sessionText(again), 'New session');
+  assert.deepEqual(await requestsShown(again), []);
+  const fresh = await evaluate(again, "sessionStorage.getItem('studio-session')");
+  assert.notEqual(fresh, own);
+  assert.equal((await stored(again, fresh)).session, true);
   await click(again, '#close-conversations');
-  console.log('PASS a conversation can be deleted from the list, except one that a tab runs');
+  await sendText(again, 'Please count messages.');
+  assert.match((await finished(again)).result, /MESSAGE_COUNT:\d+/);
+  await reloadReady(again);
+  assert.equal(await sessionText(again), 'Session · 1 earlier turn', 'the new one goes on after a reload');
+  assert.deepEqual(await stored(again, own), { session: false, events: 0 }, 'and the deleted one stays away');
+  console.log('PASS a conversation can be deleted from the list, except one that another tab runs');
 }
 
 async function runStaticPreview() {
