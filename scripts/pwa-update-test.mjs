@@ -456,6 +456,8 @@ async function supersededFlow(v1, v2, v3) {
   await setPrompt(tab, 'not sent yet');
   await publish(tab, v2);
   site.dir = v3;
+  // The update can be offered before the first check has ended, and the button does nothing until then.
+  await waitFor('first check to finish', tab, `!${q('#check-updates')}.disabled`, 150_000);
   await click(tab, '#check-updates');
   await waitFor('newest version waiting', tab, `${q('#update-versions')}.textContent.includes(${JSON.stringify(label(V3))})`, 150_000);
   await layout(tab, 'mobile', true);
