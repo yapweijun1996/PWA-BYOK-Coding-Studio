@@ -279,7 +279,7 @@ async function main() {
   const idle = start('', {});
   const attackerBefore = bridge.foreign;
   const attacker = start(ATTACKER_FIXTURE, {}, idle);
-  await sleep(600);
+  await until(() => bridge.foreign - attackerBefore >= 5, 10000); // a slow machine takes longer to load the frame
   check('bridge: a different frame with a copied nonce is ignored', idle.accepted === 0 && bridge.foreign - attackerBefore >= 5, `accepted=${idle.accepted} foreign=${bridge.foreign - attackerBefore}`);
   attacker.frame.remove();
   stop(idle);

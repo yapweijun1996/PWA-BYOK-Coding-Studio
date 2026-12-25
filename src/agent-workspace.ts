@@ -438,14 +438,18 @@ function main() {
       entry.className = 'earlier-turn';
       entry.append(request, box);
       if (answerText(box)) {
-        const copy = document.createElement('button');
-        copy.type = 'button';
-        copy.className = 'compact';
-        copy.textContent = t('copy.answer');
+        const [copy, download] = [t('copy.answer'), t('download.answer')].map((label) => {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'compact';
+          button.textContent = label;
+          return button;
+        }) as [HTMLButtonElement, HTMLButtonElement];
         copyOnClick(copy, () => answerText(box), box);
+        download.onclick = () => downloadAnswerOf(box);
         const actions = document.createElement('div');
         actions.className = 'actions answer-actions';
-        actions.append(copy);
+        actions.append(copy, download);
         entry.append(actions);
       }
       earlierTurns.append(entry);
@@ -491,7 +495,8 @@ function main() {
     const local = new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString(); // the user's own time
     downloadFile(`${name}-${local.slice(0, 16).replace('T', '-').replace(':', '')}.md`, new Blob([text], { type: 'text/markdown' }));
   };
-  downloadAnswer.onclick = () => downloadMarkdown('answer', `${answerText(result)}\n`);
+  const downloadAnswerOf = (box: HTMLElement) => downloadMarkdown('answer', `${answerText(box)}\n`);
+  downloadAnswer.onclick = () => downloadAnswerOf(result);
   const renderSession = () => {
     clearOutput();
     if (!session) {

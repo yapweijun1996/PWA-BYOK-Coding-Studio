@@ -234,15 +234,20 @@ const latestInView = (tab) => evaluate(tab, `(() => {
   const [panel, bar, request] = ['.output-panel', '.session-bar', '#sent-prompt'].map((s) => document.querySelector(s).getBoundingClientRect());
   return panel.height > 0 && request.top >= bar.bottom - 1 && request.top < panel.bottom && bar.top >= panel.top - 1;
 })()`);
-/** Downloads the whole session and returns the text of the file. */
-async function downloadConversation(tab) {
-  const folder = await mkdtemp(join(profile, 'conversation-'));
+/** Returns the text of the Markdown file that `press` downloads. */
+async function downloadedMarkdown(tab, name, press) {
+  const folder = await mkdtemp(join(profile, `${name}-`));
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: folder }, tab);
-  await chooseSessionAction(tab, '#download-session');
-  const file = await waitFor('conversation downloaded', async () => (await readdir(folder)).find((name) => name.endsWith('.md')));
-  assert.match(file, /^conversation-\d{4}-\d\d-\d\d-\d{4}\.md$/);
-  return readFile(join(folder, file), 'utf8');
+  await press();
+  const [file, text] = await waitFor(`${name} downloaded`, async () => {
+    const found = (await readdir(folder)).find((entry) => entry.endsWith('.md'));
+    const content = found && await readFile(join(folder, found), 'utf8');
+    return content && [found, content]; // Chrome creates the file empty and fills it afterwards
+  });
+  assert.match(file, new RegExp(`^${name}-\\d{4}-\\d\\d-\\d\\d-\\d{4}\\.md$`));
+  return text;
 }
+const downloadConversation = (tab) => downloadedMarkdown(tab, 'conversation', () => chooseSessionAction(tab, '#download-session'));
 const switchPanel = (tab, panel) => click(tab, `.panel-links [data-panel="${panel}"]`);
 async function sendPrompt(tab, text, modifier = 'Control') {
   assert.equal(await evaluate(tab, `(() => {
@@ -1640,8 +1645,8 @@ async function runFeatures() {
   await panelOpen();
   await reloadReady(tab);
   assert.equal(await panelClosed(), true, 'a reload does not revive the question');
-  const copyable = await evaluate(tab, "[...document.querySelectorAll('.earlier-turn')].map((turn) => [Boolean(turn.querySelector('.turn-result > .agent-text')), Boolean(turn.querySelector('.answer-actions button'))])");
-  assert.ok(copyable.every(([answer, button]) => answer === button), 'an earlier turn has a copy button when it has an answer: ' + JSON.stringify(copyable));
+  const copyable = await evaluate(tab, "[...document.querySelectorAll('.earlier-turn')].map((turn) => [Boolean(turn.querySelector('.turn-result > .agent-text')), turn.querySelectorAll('.answer-actions button').length])");
+  assert.ok(copyable.every(([answer, buttons]) => buttons === (answer ? 2 : 0)), 'an earlier turn has a copy and a download button when it has an answer: ' + JSON.stringify(copyable));
   assert.equal(new Set(copyable.map(([answer]) => answer)).size, 2, 'both kinds are there');
   assert.ok(toolResults(await events()).some((message) => message.details?.code === 'TOOL_OUTCOME_UNKNOWN'), 'the unanswered call is marked unknown');
   console.log('PASS ask_user_question blocks for options, typed answers and skip, and Stop or a reload ends it cleanly');
@@ -1750,13 +1755,7 @@ async function runFeatures() {
   assert.equal(more.length, 0);
   assert.match(answer, /^# Singapore\n[^]*\*\*city-state\*\*[^]*\n```js\nconst answer = 42;[^]*\n```\n[^]*<script>window\.__pwned = 1<\/script>/, 'the answer is copied as Markdown');
   // Download saves the same text as a file.
-  const answerDownloads = join(profile, 'answer-downloads');
-  await mkdir(answerDownloads, { recursive: true });
-  await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: answerDownloads }, tab);
-  await click(tab, '#download-answer');
-  const answerFile = await waitFor('answer downloaded', async () => (await readdir(answerDownloads)).find((name) => name.endsWith('.md')));
-  assert.match(answerFile, /^answer-\d{4}-\d\d-\d\d-\d{4}\.md$/);
-  assert.equal(await readFile(join(answerDownloads, answerFile), 'utf8'), answer + '\n', 'the file has the copied text');
+  assert.equal(await downloadedMarkdown(tab, 'answer', () => click(tab, '#download-answer')), answer + '\n', 'the file has the copied text');
   await waitFor('the answer label returns', () => evaluate(tab, "document.querySelector('#copy-answer').textContent === 'Copy answer'"));
   console.log('PASS an answer is laid out from Markdown with coloured, copyable code, can be copied or downloaded whole, stays inert and fits the pane, also after a reload');
 
@@ -2551,14 +2550,16 @@ async function runSession() {
   assert.equal(conversation.length, turnsBefore + 5);
   assert.equal(await evaluate(tab, "document.querySelectorAll('#earlier-turns .turn-result').length"), conversation.length - 1);
   assert.match(await evaluate(tab, "document.querySelector('#earlier-turns .turn-result').textContent"), /TOOL_RESULT_SEEN/);
-  // Each earlier answer has its own copy button.
+  // Each earlier answer has its own copy and download buttons.
   await evaluate(tab, "window.__copied = []; Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: async (text) => { window.__copied.push(text); } })");
-  const copyLabels = () => evaluate(tab, "[...document.querySelectorAll('#earlier-turns .answer-actions button')].map((button) => button.textContent)");
+  const copyLabels = () => evaluate(tab, "[...document.querySelectorAll('#earlier-turns .answer-actions button:first-child')].map((button) => button.textContent)");
   assert.deepEqual(await copyLabels(), Array(conversation.length - 1).fill('Copy answer'));
-  await evaluate(tab, "document.querySelectorAll('#earlier-turns .answer-actions button')[1].click()");
+  await evaluate(tab, "document.querySelectorAll('#earlier-turns .answer-actions button:first-child')[1].click()");
   await waitFor('the second answer copied', async () => (await copyLabels())[1] === 'Copied');
   assert.equal((await copyLabels()).filter((label) => label === 'Copied').length, 1, 'only that button answers');
-  assert.deepEqual(await evaluate(tab, 'window.__copied'), [await evaluate(tab, "document.querySelectorAll('#earlier-turns .turn-result')[1].querySelector('.agent-text').textContent")], 'the answer of that turn');
+  const secondAnswer = await evaluate(tab, "document.querySelectorAll('#earlier-turns .turn-result')[1].querySelector('.agent-text').textContent");
+  assert.deepEqual(await evaluate(tab, 'window.__copied'), [secondAnswer], 'the answer of that turn');
+  assert.equal(await downloadedMarkdown(tab, 'answer', () => evaluate(tab, "document.querySelectorAll('#earlier-turns .answer-actions button:last-child')[1].click()")), secondAnswer + '\n', 'and its file');
   assert.equal(await latestInView(tab), true, 'the panel is at the latest request');
   assert.equal((await readLog(tab)).sessions, sessionsBefore, 'opening one creates none');
   assert.ok(await countMessages() > messagesBefore + 6, 'and the model gets its history');
