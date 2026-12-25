@@ -428,6 +428,17 @@ function main() {
       const entry = document.createElement('div');
       entry.className = 'earlier-turn';
       entry.append(request, box);
+      if (answerText(box)) {
+        const copy = document.createElement('button');
+        copy.type = 'button';
+        copy.className = 'compact';
+        copy.textContent = t('copy.answer');
+        copyOnClick(copy, () => answerText(box), box);
+        const actions = document.createElement('div');
+        actions.className = 'actions answer-actions';
+        actions.append(copy);
+        entry.append(actions);
+      }
       earlierTurns.append(entry);
     }
   };

@@ -1640,6 +1640,9 @@ async function runFeatures() {
   await panelOpen();
   await reloadReady(tab);
   assert.equal(await panelClosed(), true, 'a reload does not revive the question');
+  const copyable = await evaluate(tab, "[...document.querySelectorAll('.earlier-turn')].map((turn) => [Boolean(turn.querySelector('.turn-result > .agent-text')), Boolean(turn.querySelector('.answer-actions button'))])");
+  assert.ok(copyable.every(([answer, button]) => answer === button), 'an earlier turn has a copy button when it has an answer: ' + JSON.stringify(copyable));
+  assert.equal(new Set(copyable.map(([answer]) => answer)).size, 2, 'both kinds are there');
   assert.ok(toolResults(await events()).some((message) => message.details?.code === 'TOOL_OUTCOME_UNKNOWN'), 'the unanswered call is marked unknown');
   console.log('PASS ask_user_question blocks for options, typed answers and skip, and Stop or a reload ends it cleanly');
 
@@ -2546,6 +2549,14 @@ async function runSession() {
   assert.equal(conversation.length, turnsBefore + 5);
   assert.equal(await evaluate(tab, "document.querySelectorAll('#earlier-turns .turn-result').length"), conversation.length - 1);
   assert.match(await evaluate(tab, "document.querySelector('#earlier-turns .turn-result').textContent"), /TOOL_RESULT_SEEN/);
+  // Each earlier answer has its own copy button.
+  await evaluate(tab, "window.__copied = []; Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: async (text) => { window.__copied.push(text); } })");
+  const copyLabels = () => evaluate(tab, "[...document.querySelectorAll('#earlier-turns .answer-actions button')].map((button) => button.textContent)");
+  assert.deepEqual(await copyLabels(), Array(conversation.length - 1).fill('Copy answer'));
+  await evaluate(tab, "document.querySelectorAll('#earlier-turns .answer-actions button')[1].click()");
+  await waitFor('the second answer copied', async () => (await copyLabels())[1] === 'Copied');
+  assert.equal((await copyLabels()).filter((label) => label === 'Copied').length, 1, 'only that button answers');
+  assert.deepEqual(await evaluate(tab, 'window.__copied'), [await evaluate(tab, "document.querySelectorAll('#earlier-turns .turn-result')[1].querySelector('.agent-text').textContent")], 'the answer of that turn');
   assert.equal(await latestInView(tab), true, 'the panel is at the latest request');
   assert.equal((await readLog(tab)).sessions, sessionsBefore, 'opening one creates none');
   assert.ok(await countMessages() > messagesBefore + 6, 'and the model gets its history');

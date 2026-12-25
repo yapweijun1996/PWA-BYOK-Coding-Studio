@@ -624,7 +624,7 @@ footer.studio-status { padding-bottom: calc(.2rem + env(safe-area-inset-bottom))
 .agent-changes small { display: block; color: var(--muted); font-size: .75rem; }
 .turn-result:empty { display: none; }
 .earlier-turn { margin-bottom: 1.1rem; }
-#answer-actions { margin-top: .6rem; }
+.answer-actions { margin-top: .6rem; }
 #retry-workspace { margin-top: .6rem; }
 
 pre {

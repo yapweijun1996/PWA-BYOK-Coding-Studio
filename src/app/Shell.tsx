@@ -349,7 +349,7 @@ export function Shell() {
             <ul id="todo-list" className="todo-list" aria-label={t('agent.todoLabel')} hidden />
             <p id="sent-prompt" className="sent-prompt" aria-label={t('agent.sentLabel')} hidden />
             <div id="result" className="turn-result" role="group" aria-label={t('agent.responseLabel')} />
-            <div id="answer-actions" className="actions" hidden>
+            <div id="answer-actions" className="actions answer-actions" hidden>
               <button id="copy-answer" className="compact" type="button">
 {t('copy.answer')}
               </button>
