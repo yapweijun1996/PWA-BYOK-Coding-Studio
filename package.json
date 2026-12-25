@@ -18,7 +18,7 @@
     "test:ui": "node scripts/test-ui.mjs",
     "profile": "npm run build && node scripts/test-ui.mjs --profile",
     "test:budget": "node scripts/check-budget.mjs",
-    "test": "npm run test:workspace && npm run test:session && npm run test:tools && npm run test:browser && npm run test:replay && npm run test:ui && npm run test:pwa",
+    "test": "npm run test:workspace && npm run test:session && npm run test:tools && npm run test:browser && npm run test:replay && npm run test:s6 && npm run test:ui && npm run test:pwa",
     "verify": "npm run build && npm run test:budget && npm run lint && npm test",
     "test:s6": "node scripts/s6-run.mjs",
     "test:session": "node scripts/run-test-page.mjs session-test.html 120000",
