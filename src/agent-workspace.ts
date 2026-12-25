@@ -657,7 +657,7 @@ function main() {
       for (const { dataset: { id } } of [...conversationList.children] as HTMLElement[]) {
         const events = await sessionDb!.loadEvents(id!);
         if (contents !== reading) return; // the list was closed or opened again
-        reading.texts.set(id!, redact(searchText(events)).replace(/\s+/g, ' '));
+        reading.texts.set(id!, searchText(events, redact).replace(/\s+/g, ' '));
       }
       reading.complete = true;
       filterConversations();

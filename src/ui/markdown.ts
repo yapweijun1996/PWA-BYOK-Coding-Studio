@@ -52,10 +52,14 @@ function codeBlock(token: Tokens.Code): Child {
   return el('div', [el('div', [el('span', [label]), copy], 'agent-code-bar'), el('pre', [code])], 'agent-code');
 }
 
-function table(token: Tokens.Table): Child {
-  // Markdown drops the cells of a row that is longer than the header, so such a table is shown as it came.
+/** Markdown drops the cells of a row that is longer than the header, so such a table is shown as it came. */
+function losesCells(token: Tokens.Table): boolean {
   const cellCount = (line: string) => line.replace(/\\./g, '').trim().replace(/^\||\|$/g, '').split('|').length;
-  if (token.raw.split('\n').some((line) => cellCount(line) > token.header.length)) return el('p', [token.raw.trim()], 'agent-plain');
+  return token.raw.split('\n').some((line) => cellCount(line) > token.header.length);
+}
+
+function table(token: Tokens.Table): Child {
+  if (losesCells(token)) return el('p', [token.raw.trim()], 'agent-plain');
   const row = (cells: Tokens.TableCell[], tag: 'th' | 'td') => el('tr', cells.map((cell) => {
     const element = el(tag, nodes(cell.tokens));
     if (cell.align) element.style.textAlign = cell.align;
@@ -106,6 +110,34 @@ function node(generic: Token): Child[] {
 }
 
 const nodes = (tokens: readonly Token[]): Child[] => tokens.flatMap(node);
+
+function words(generic: Token): string {
+  const token = generic as MarkedToken;
+  const inside = (tokens: readonly Token[]) => tokens.map(words).join('');
+  switch (token.type) {
+    case 'space': case 'hr': case 'br': return '\n';
+    case 'paragraph': case 'heading': case 'blockquote': return `${inside(token.tokens)}\n`;
+    case 'list': return `\n${token.items.map((item) => inside(item.tokens)).join('\n')}\n`;
+    case 'checkbox': return '';
+    case 'code': return `${token.text}\n`;
+    case 'table': return losesCells(token) ? token.raw : `${[token.header, ...token.rows].map((cells) => cells.map((cell) => inside(cell.tokens)).join(' ')).join('\n')}\n`;
+    case 'strong': case 'em': case 'del': return inside(token.tokens);
+    case 'codespan': case 'escape': return token.text;
+    case 'link': return token.text === token.href ? token.href : `${inside(token.tokens)} (${token.href})`;
+    case 'image': return `${token.text} (${token.href})`;
+    case 'text': return token.tokens ? inside(token.tokens) : decode(token.text);
+    default: return generic.raw;
+  }
+}
+
+/** The words of `source` as they are read on screen, without the signs of the layout. Code keeps every character. */
+export function plainText(source: string): string {
+  try {
+    return new Lexer({ gfm: true, breaks: true }).lex(source).map(words).join('').trim();
+  } catch {
+    return source; // as `updateMarkdown` shows it
+  }
+}
 
 /** Closes a code block that was cut off, so that text put after `source` does not become code. */
 export function closeFence(source: string): string {

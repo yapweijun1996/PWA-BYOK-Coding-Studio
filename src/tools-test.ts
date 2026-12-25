@@ -27,7 +27,7 @@ import { latestTodos, parseTodos } from './agent/todo';
 import { answerText, changesItem, outputItems, renderOutput } from './ui/agent-output';
 import { sha256Hex } from './vfs/hash';
 import { changedFiles, earlierContent, editDiffs, EMPTY_HASH } from './ui/changed-files';
-import { closeFence, updateMarkdown } from './ui/markdown';
+import { closeFence, plainText, updateMarkdown } from './ui/markdown';
 import { searchText, transcriptMarkdown } from './ui/transcript';
 import { highlightBlock } from './tools/code-highlight';
 import { agentPathAllowed } from './agent/path-policy';
@@ -454,6 +454,15 @@ test('markdown: each kind of layout becomes its own elements', async () => {
   eq(html('```js\na\n\n  b < c\n```\n> q\n\n---'), '<div class="agent-code"><div class="agent-code-bar"><span>js</span><button class="compact" type="button">' + DICTIONARIES[locale]['copy.code'] + '</button></div><pre><code>a\n\n  b &lt; c</code></pre></div><blockquote><p>q</p></blockquote><hr>', 'code, quote, rule');
 });
 
+test('markdown: a search reads the words without the signs', async () => {
+  for (const [source, expected] of [
+    ['# A **b** *c* ~~d~~ `e*f*` \\* &lt;p&gt;', 'A b c d e*f* * <p>'], ['one\ntwo\n\nthree', 'one two three'], ['2 * 3 * 4 and snake_case_name', '2 * 3 * 4 and snake_case_name'],
+    ['1. x\n   - **y**\n2. z\n\n- [x] done', 'x y z done'], ['> q\n\n---\nend', 'q end'], ['```js\nlet a = "**b**"; // _c_\n```', 'let a = "**b**"; // _c_'],
+    ['[docs](https://e.co/x) <https://e.co/y> ![pic](https://e.co/z)', 'docs (https://e.co/x) https://e.co/y pic (https://e.co/z)'],
+    ['| **h** | i |\n|---|---|\n| 1 | `2` |', 'h i 1 2'], ['| h |\n|---|\n| 1 | lost? |', '| h | |---| | 1 | lost? |'], ['a <b>c</b>', 'a <b>c</b>'],
+  ]) eq(plainText(source!).replace(/\s+/g, ' '), expected, JSON.stringify(source));
+});
+
 test('markdown: an answer cannot run, load or link to anything unexpected', async () => {
   const hostile = [
     '<img src=x onerror=alert(1)>', 'text <img src=x onerror=alert(1)> text', '<script>alert(1)</script>', '<iframe src="https://e.co"></iframe>', '<a href="javascript:alert(1)">x</a>',
@@ -664,12 +673,15 @@ test('transcript: a session becomes one Markdown file', async () => {
     `${you}> plan it${agent}# Plan A\n\n> ${t('plan.revise', { feedback: 'add tests' })}\n\n# Plan B\n\n> ${t('plan.approved')}`,
     `${you}> write code${agent}\`\`\`js\nlet a\n\`\`\`\n\n*${t('status.stopped')}*\n`,
   ], 'every turn, also the compacted one, without system text, tool data and failed attempts');
-  const searched = searchText(session);
-  eq(['first line', 'Looking.', 'Which?', 'both', 'Done.', '# Plan A', 'add tests', 'write code', 'let a'].filter((part) => !searched.includes(part)), [], 'a search finds what the user saw');
-  eq(['SYSTEM', 'FILE DATA', 'HALF', 'SUMMARY', `**${t('transcript.user')}**`, `**${t('transcript.agent')}**`].filter((part) => searched.includes(part)), [], 'and nothing else');
+  const asIs = (text: string) => text;
+  const searched = searchText(session, asIs);
+  eq(['first line', 'Looking.', 'Which?', 'both', 'Done.', 'Plan A', 'add tests', 'write code', 'let a'].filter((part) => !searched.includes(part)), [], 'a search finds what the user saw');
+  eq(['SYSTEM', 'FILE DATA', 'HALF', 'SUMMARY', '# Plan', '```', `**${t('transcript.user')}**`, `**${t('transcript.agent')}**`].filter((part) => searched.includes(part)), [], 'and nothing else');
   const wrote = (name: string, changes: [string, string | null, string | null][], isError = false) => gives('5', name,
     JSON.stringify({ revision: 2, changes: changes.map(([path, before, after]) => ({ path, before, after })) }), {}, isError);
-  eq(searchText([user('go'), wrote('write_file', [['src/new.js', null, 'h1']])]), 'go\nsrc/new.js', 'also a changed file');
+  eq(searchText([user('go'), wrote('write_file', [['src/new.js', null, 'h1']])], asIs), 'go\nsrc/new.js', 'also a changed file');
+  eq(searchText([user('**go**'), says('message', 'stop', words('Use -__key__- **now**.'))], (text) => text.replaceAll('-__key__-', '[redacted]')), '**go**\nUse [redacted] now.',
+    'a request is as typed, and a key is removed before the layout can change it');
   const changed = (...results: LogEvent[]) => transcriptMarkdown([user('go'), ...results]).split(`**${t('changes.heading')}**\n\n`)[1];
   eq(changed(
     wrote('write_file', [['new.js', null, 'h1']]), wrote('write_file', [['new.js', 'h1', 'h2']]), wrote('move_file', [['a`b.js', 'h3', null], ['c.js', null, 'h3']]),

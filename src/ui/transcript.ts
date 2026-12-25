@@ -4,7 +4,7 @@ import { intlLocale, t } from '../i18n';
 import type { LogEvent, TurnEndReason } from '../session/types';
 import { outputItems, userText, type OutputItem } from './agent-output';
 import { changedFiles, changeText } from './changed-files';
-import { closeFence } from './markdown';
+import { closeFence, plainText } from './markdown';
 
 export type Exchange = { request: string; messages: AgentMessage[]; end?: TurnEndReason };
 
@@ -45,10 +45,15 @@ function itemMarkdown(item: OutputItem): string[] {
 
 const code = (path: string) => path.includes('`') ? `\`\` ${path} \`\`` : `\`${path}\``;
 
-/** What a search finds in a conversation: the requests, answers, questions, plans and changed files, as in the transcript but without its headings. */
-export function searchText(events: readonly LogEvent[]): string {
+/** What a search finds in a conversation: the requests, answers, questions, plans and changed files, as they are read on screen. */
+export function searchText(events: readonly LogEvent[], redact: (text: string) => string): string {
+  const read = (markdown: string) => plainText(redact(markdown)); // in this order: the layout could take signs out of a key
   return exchanges(events).flatMap(({ request, messages }) => [
-    request, ...outputItems(messages, () => '').flatMap(itemMarkdown), ...changedFiles(messages).map(({ path }) => path),
+    redact(request),
+    ...outputItems(messages, () => '').flatMap((item) => item.kind === 'text' ? [read(item.text)]
+      : item.kind === 'question' ? [redact(item.question), redact(item.answer ?? '')]
+      : item.kind === 'step' && item.plan ? [read(item.plan), redact(item.decision ?? '')] : []),
+    ...changedFiles(messages).map(({ path }) => redact(path)),
   ]).join('\n');
 }
 
