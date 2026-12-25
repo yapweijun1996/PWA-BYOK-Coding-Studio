@@ -45,6 +45,13 @@ function itemMarkdown(item: OutputItem): string[] {
 
 const code = (path: string) => path.includes('`') ? `\`\` ${path} \`\`` : `\`${path}\``;
 
+/** What a search finds in a conversation: the requests, answers, questions, plans and changed files, as in the transcript but without its headings. */
+export function searchText(events: readonly LogEvent[]): string {
+  return exchanges(events).flatMap(({ request, messages }) => [
+    request, ...outputItems(messages, () => '').flatMap(itemMarkdown), ...changedFiles(messages).map(({ path }) => path),
+  ]).join('\n');
+}
+
 export function transcriptMarkdown(events: readonly LogEvent[]): string {
   const started = new Date(events[0]?.time ?? 0).toLocaleString(intlLocale, { dateStyle: 'medium', timeStyle: 'short' });
   const parts = exchanges(events).map(({ request, messages, end }) => {

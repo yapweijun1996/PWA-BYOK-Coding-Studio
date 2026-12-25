@@ -353,7 +353,7 @@ export const en = {
   'conversations.heading': 'Earlier conversations',
   'conversations.note': 'Pick one to go on with it. Your files stay as they are now.',
   'conversations.empty': 'There is no conversation yet.',
-  'conversations.search': 'Search by title or date',
+  'conversations.search': 'Search titles, dates and content',
   'conversations.found': { one: '{count} conversation found.', other: '{count} conversations found.' },
   'conversations.current': '{time} · open now',
   'conversations.elsewhere': '{time} · open in another tab',

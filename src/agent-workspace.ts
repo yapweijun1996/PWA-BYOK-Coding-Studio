@@ -28,7 +28,7 @@ import { copyOnClick } from './ui/copy-button';
 import { downloadFile } from './ui/download';
 import { answerText, changesItem, outputItems, renderOutput, userText, type OutputItem } from './ui/agent-output';
 import { changedFiles, earlierContent, editDiffs } from './ui/changed-files';
-import { endText, exchanges, transcriptMarkdown, type Exchange } from './ui/transcript';
+import { endText, exchanges, searchText, transcriptMarkdown, type Exchange } from './ui/transcript';
 import { store, stored } from './tab-storage';
 import type { StoreKind } from './vfs/store';
 import { Workspace } from './vfs/workspace';
@@ -647,21 +647,55 @@ function main() {
     cancelDelete.focus();
   };
   const shownConversations = () => [...conversationList.querySelectorAll<HTMLElement>('li:not([hidden])')];
-  /** Shows the conversations with every typed word in their title or time. "Delete all" is only there when all of them are on screen. */
+  /** What was said in the listed conversations, by session. Read at the first search after the list was opened, because logs can be large. */
+  type Contents = { texts: Map<string, string>; complete: boolean };
+  let contents: Contents | undefined;
+  const readContents = async () => {
+    const reading: Contents = { texts: new Map(), complete: false };
+    contents = reading;
+    try {
+      for (const { dataset: { id } } of [...conversationList.children] as HTMLElement[]) {
+        const events = await sessionDb!.loadEvents(id!);
+        if (contents !== reading) return; // the list was closed or opened again
+        reading.texts.set(id!, redact(searchText(events)).replace(/\s+/g, ' '));
+      }
+      reading.complete = true;
+      filterConversations();
+    } catch (error) {
+      if (contents !== reading) return;
+      contents = undefined; // the next search tries again
+      conversationsNote.textContent = t('conversations.failed', { message: errorText(error) });
+    }
+  };
+  /** Shows the conversations with every typed word in their title, time or content. "Delete all" is only there when all of them are on screen. */
   const filterConversations = () => {
     const words = conversationFilter.value.toLowerCase().split(/\s+/).filter(Boolean);
     const rows = [...conversationList.children] as HTMLElement[];
     for (const row of rows) {
-      const text = row.querySelector('.conversation-open')!.textContent!.toLowerCase();
-      row.hidden = !words.every((word) => text.includes(word));
+      const match = row.querySelector('.conversation-match')!;
+      match.textContent = '';
+      const head = row.querySelector('.conversation-open')!.textContent!.toLowerCase();
+      const content = contents?.texts.get(row.dataset.id!) ?? '';
+      const said = content.toLowerCase();
+      row.hidden = !words.every((word) => head.includes(word) || said.includes(word));
+      const inside = words.find((word) => !head.includes(word));
+      if (inside && !row.hidden) { // says why it is listed
+        const start = Math.max(0, said.indexOf(inside) - 12);
+        match.textContent = `${start ? '…' : ''}${clipText(content.slice(start), 160)}`;
+      }
     }
-    confirmDelete.hidden = true; // it can be about one that is no longer shown
     deleteAll.hidden = words.length > 0 || conversationList.querySelectorAll('.conversation-delete').length < 2;
     conversationFilter.hidden = rows.length === 0;
     conversationsNote.textContent = rows.length === 0 ? t('conversations.empty')
-      : words.length ? t('conversations.found', { count: shownConversations().length }) : t('conversations.note');
+      : !words.length ? t('conversations.note')
+      : contents?.complete ? t('conversations.found', { count: shownConversations().length }) : t('session.loading');
   };
-  conversationFilter.oninput = filterConversations;
+  conversationFilter.oninput = () => {
+    confirmDelete.hidden = true; // it can be about one that is no longer shown
+    if (!contents && conversationFilter.value.trim()) void readContents();
+    filterConversations();
+  };
+  conversationsDialog.addEventListener('close', () => { contents = undefined; });
   async function showConversations() {
     if (!sessionDb) return;
     conversationFilter.value = '';
@@ -693,8 +727,11 @@ function main() {
         button.disabled = current || elsewhere;
         if (current) button.setAttribute('aria-current', 'true');
         button.onclick = () => void openConversation(id);
-        button.append(title, detail);
+        const match = document.createElement('small');
+        match.className = 'conversation-match';
+        button.append(title, detail, match);
         const item = document.createElement('li');
+        item.dataset.id = id;
         item.append(button);
         if (!elsewhere) {
           const remove = document.createElement('button');
@@ -711,6 +748,7 @@ function main() {
         }
         return item;
       }));
+      confirmDelete.hidden = true;
       filterConversations();
       deleteAll.onclick = () => {
         const open = !!session && removable.includes(session.info.id);

@@ -353,7 +353,7 @@ export const zhCN: Record<Key, Message> = {
   'conversations.heading': '以前的会话',
   'conversations.note': '选一个会话接着聊。你的文件会保持现在的样子。',
   'conversations.empty': '还没有任何会话。',
-  'conversations.search': '按标题或日期搜索',
+  'conversations.search': '搜索标题、日期和对话内容',
   'conversations.found': '找到 {count} 个会话。',
   'conversations.current': '{time} · 当前会话',
   'conversations.elsewhere': '{time} · 已在另一个标签页打开',

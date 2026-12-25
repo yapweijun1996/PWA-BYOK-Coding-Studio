@@ -28,7 +28,7 @@ import { answerText, changesItem, outputItems, renderOutput } from './ui/agent-o
 import { sha256Hex } from './vfs/hash';
 import { changedFiles, earlierContent, editDiffs, EMPTY_HASH } from './ui/changed-files';
 import { closeFence, updateMarkdown } from './ui/markdown';
-import { transcriptMarkdown } from './ui/transcript';
+import { searchText, transcriptMarkdown } from './ui/transcript';
 import { highlightBlock } from './tools/code-highlight';
 import { agentPathAllowed } from './agent/path-policy';
 import { modelSummarizer } from './session/context';
@@ -644,7 +644,7 @@ test('transcript: a session becomes one Markdown file', async () => {
   const call = (id: string, name: string, args: unknown) => ({ type: 'toolCall', id, name, arguments: args });
   const gives = (toolCallId: string, toolName: string, text: string, details = {}, isError = false) =>
     event('tool/result', { message: { role: 'toolResult', toolCallId, toolName, content: [words(text)], details, isError } });
-  const file = transcriptMarkdown([
+  const session = [
     event('session/start', { format: 1, workspaceId: 'w' }),
     event('system/message', { message: { role: 'system', content: 'SYSTEM' } }),
     user('first line\n\n# not a heading'), says('message', 'toolUse', words('Looking.'), call('1', 'read_file', { path: 'a.js' })), gives('1', 'read_file', 'FILE DATA'),
@@ -654,7 +654,8 @@ test('transcript: a session becomes one Markdown file', async () => {
     user('plan it'), says('message', 'toolUse', call('3', 'exit_plan_mode', { plan: '# Plan A' })), gives('3', 'exit_plan_mode', 'x', { decision: 'revise', feedback: 'add tests' }),
     says('message', 'toolUse', call('4', 'exit_plan_mode', { plan: '# Plan B' })), gives('4', 'exit_plan_mode', 'x', { decision: 'approved' }), event('turn/end', { reason: 'completed' }),
     user('write code'), says('attempt', 'aborted', words('```js\nlet a')), event('turn/end', { reason: 'aborted' }),
-  ]);
+  ];
+  const file = transcriptMarkdown(session);
   const [head, ...turns] = file.split('\n\n---\n\n');
   ok(head!.startsWith(`# ${t('transcript.title')}\n\n`) && head!.includes('2026'), 'title and date: ' + head);
   const [you, agent] = [`**${t('transcript.user')}**\n\n`, `\n\n**${t('transcript.agent')}**\n\n`];
@@ -663,8 +664,12 @@ test('transcript: a session becomes one Markdown file', async () => {
     `${you}> plan it${agent}# Plan A\n\n> ${t('plan.revise', { feedback: 'add tests' })}\n\n# Plan B\n\n> ${t('plan.approved')}`,
     `${you}> write code${agent}\`\`\`js\nlet a\n\`\`\`\n\n*${t('status.stopped')}*\n`,
   ], 'every turn, also the compacted one, without system text, tool data and failed attempts');
+  const searched = searchText(session);
+  eq(['first line', 'Looking.', 'Which?', 'both', 'Done.', '# Plan A', 'add tests', 'write code', 'let a'].filter((part) => !searched.includes(part)), [], 'a search finds what the user saw');
+  eq(['SYSTEM', 'FILE DATA', 'HALF', 'SUMMARY', `**${t('transcript.user')}**`, `**${t('transcript.agent')}**`].filter((part) => searched.includes(part)), [], 'and nothing else');
   const wrote = (name: string, changes: [string, string | null, string | null][], isError = false) => gives('5', name,
     JSON.stringify({ revision: 2, changes: changes.map(([path, before, after]) => ({ path, before, after })) }), {}, isError);
+  eq(searchText([user('go'), wrote('write_file', [['src/new.js', null, 'h1']])]), 'go\nsrc/new.js', 'also a changed file');
   const changed = (...results: LogEvent[]) => transcriptMarkdown([user('go'), ...results]).split(`**${t('changes.heading')}**\n\n`)[1];
   eq(changed(
     wrote('write_file', [['new.js', null, 'h1']]), wrote('write_file', [['new.js', 'h1', 'h2']]), wrote('move_file', [['a`b.js', 'h3', null], ['c.js', null, 'h3']]),

@@ -571,6 +571,8 @@ footer.studio-status { padding-bottom: calc(.2rem + env(safe-area-inset-bottom))
 #delete-conversation-text { margin: 0; overflow-wrap: anywhere; }
 .conversation-list span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .conversation-list small { color: var(--muted); font-weight: 400; }
+.conversation-match { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conversation-match:empty { display: none; }
 .session-history { margin: .25rem 0 0; padding-inline-start: 1.5rem; font: .78rem/1.5 var(--mono); overflow-wrap: anywhere; }
 .session-history li { margin-block: .35rem; }
 .session-history .event-type { color: var(--accent); }

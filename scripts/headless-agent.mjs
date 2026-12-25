@@ -2707,10 +2707,12 @@ async function runSession() {
   }
   await listIn(again);
   assert.equal(await rowCount(again), 5);
-  // Searching the list by title and date. "Delete all" is away meanwhile, because it would delete the hidden ones too.
+  // Searching the list by title, date and content. "Delete all" is away meanwhile, because it would delete the hidden ones too.
   const search = async (text) => {
     await setFilter(again, '#conversation-filter', text);
+    await waitFor('searched', async () => (await note(again)) !== 'Loading…');
     return evaluate(again, `({
+      matches: [...document.querySelectorAll('#conversation-list li:not([hidden]) .conversation-match')].map((match) => match.textContent),
       titles: [...document.querySelectorAll('#conversation-list li:not([hidden]) span')].map((span) => span.textContent),
       note: document.querySelector('#conversations-note').textContent,
       deleteAll: !document.querySelector('#delete-all-conversations').hidden,
@@ -2721,9 +2723,13 @@ async function runSession() {
   assert.equal(everything.titles.length, 5);
   assert.equal(everything.deleteAll, true);
   await click(again, '#delete-all-conversations');
-  assert.deepEqual(await search(' lightHOUSE  count '), { titles: ['Please count messages about the Lighthouse.'], note: '1 conversation found.', deleteAll: false, asking: false });
-  assert.deepEqual(await search('not-in-any-title'), { titles: [], note: '0 conversations found.', deleteAll: false, asking: false });
+  assert.deepEqual(await search(' lightHOUSE  count '), { matches: [''], titles: ['Please count messages about the Lighthouse.'], note: '1 conversation found.', deleteAll: false, asking: false });
+  assert.deepEqual(await search('not-in-any-conversation'), { matches: [], titles: [], note: '0 conversations found.', deleteAll: false, asking: false });
   assert.equal((await search(String(new Date().getFullYear()))).titles.length, 5, 'the date counts too');
+  // An answer is found too, and the row shows the place.
+  const said = await search('lighthouse message_count:');
+  assert.deepEqual(said.titles, ['Please count messages about the Lighthouse.']);
+  assert.match(said.matches[0], /MESSAGE_COUNT:\d/);
   assert.deepEqual(await search(''), everything, 'clearing it shows all of them again');
   // Deleting a found one keeps the search and the others.
   const others = (await stored(again)).sessions.length - 1;
@@ -2738,7 +2744,7 @@ async function runSession() {
   await listIn(again);
   assert.equal(await evaluate(again, "document.querySelector('#conversation-filter').value"), '', 'the search starts empty');
   assert.equal(await evaluate(again, "document.querySelectorAll('#conversation-list li:not([hidden])').length"), 4);
-  console.log('PASS the conversations can be searched by title and date, and one that was found can be deleted');
+  console.log('PASS the conversations can be searched by title, date and content, and one that was found can be deleted');
   const ids = (await stored(again)).sessions;
   const [running, taken] = [await evaluate(other, "sessionStorage.getItem('studio-session')"), fresh];
   const lastOwn = await evaluate(again, "sessionStorage.getItem('studio-session')");
