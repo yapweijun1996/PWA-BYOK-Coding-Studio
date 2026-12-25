@@ -4,7 +4,7 @@ import type { AgentEvent } from '@earendil-works/pi-agent-core';
 import { SessionDb, SessionLogError } from './session/db';
 import { makeRecorder, newSession, openSession, type SessionEngine } from './session/open';
 import { PiEventLogger } from './session/pi-events';
-import { redactValue, SessionRecorder } from './session/recorder';
+import { redactLogged, redactValue, SessionRecorder } from './session/recorder';
 import { SESSION_FORMAT_VERSION, type DeriveResult, type LogEvent, type RepairResult, type ValidateResult } from './session/types';
 import { WasmTools } from './tools/worker-client';
 
@@ -147,6 +147,20 @@ test('db: a session that cannot be read does not hide the others', async ({ db, 
     eq((await db.conversationsOf(ws)).map(({ id }) => id), [good.id], 'conversations');
   });
   eq((await db.conversationsOf(ws)).length, 2, 'nothing was changed');
+});
+
+test('db: loadEvents removes a key that was saved after it was logged; the log stays as it was', async ({ db, name, ws }) => {
+  const info = await db.createSession(ws, 1);
+  await db.append(info.id, asked(2, 2, 'ask with sk-late-1234'));
+  let keys = ['sk-late-1234'];
+  const reader = await SessionDb.open(name, (data) => redactLogged(data, keys));
+  try {
+    eq((await reader.loadEvents(info.id))[1], asked(2, 2, 'ask with [redacted]'), 'read with the key');
+    keys = ['a', 'ask', 'user']; // one that is being typed is found in ordinary words
+    eq((await reader.loadEvents(info.id))[1], asked(2, 2, 'ask with sk-late-1234'), 'read without it');
+  } finally {
+    reader.close();
+  }
 });
 
 test('db: loadEvents orders by seq and isolates sessions', async ({ db, ws }) => {

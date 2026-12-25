@@ -17,6 +17,15 @@ export function redactValue(value: unknown, secrets: readonly string[]): unknown
   return value;
 }
 
+/** Anything shorter is not a key but one that is still being typed, and would be found in ordinary words of the log. */
+const MIN_KEY_LENGTH = 8;
+
+/** Removes keys that were saved after `data` was logged. The log itself stays as it was written. */
+export function redactLogged(data: unknown, secrets: readonly string[]): unknown {
+  const keys = secrets.filter(({ length }) => length >= MIN_KEY_LENGTH);
+  return keys.length ? redactValue(data, keys) : data;
+}
+
 export interface RecorderOptions {
   db: Pick<SessionDb, 'append'>;
   sessionId: string;

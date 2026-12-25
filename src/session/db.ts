@@ -68,9 +68,10 @@ function readable<T>(req: IDBRequest<T>, next: (result: T | undefined) => void, 
 }
 
 export class SessionDb {
-  private constructor(private readonly db: IDBDatabase) {}
+  private constructor(private readonly db: IDBDatabase, private readonly redact: (data: unknown) => unknown) {}
 
-  static async open(name = DEFAULT_NAME): Promise<SessionDb> {
+  /** `redact` cleans the data of each event that `loadEvents` returns: a key can be saved after it was logged. */
+  static async open(name = DEFAULT_NAME, redact: (data: unknown) => unknown = (data) => data): Promise<SessionDb> {
     if (typeof indexedDB === 'undefined') throw new SessionLogError('UNAVAILABLE', localized('sessionError.noIdb'));
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
       const req = indexedDB.open(name, 1);
@@ -83,7 +84,7 @@ export class SessionDb {
       req.onerror = () => reject(new SessionLogError('IO', localized('sessionError.open', { message: String(req.error?.message ?? req.error) })));
       req.onblocked = () => reject(new SessionLogError('IO', localized('sessionError.blocked')));
     });
-    return new SessionDb(db);
+    return new SessionDb(db, redact);
   }
 
   close(): void {
@@ -150,7 +151,7 @@ export class SessionDb {
     const rows = await request<(LogEvent & { sessionId: string })[]>(
       tx.objectStore('events').getAll(eventsOf(sessionId)),
     );
-    return rows.map(({ sessionId: _s, ...event }) => event as LogEvent);
+    return rows.map(({ sessionId: _s, ...event }) => ({ ...event, data: this.redact(event.data) }) as LogEvent);
   }
 
   async append(sessionId: string, event: LogEvent): Promise<void> {

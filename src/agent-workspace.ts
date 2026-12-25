@@ -23,7 +23,7 @@ import { classifyFailure, type LlmFailure, type ResponseInfo } from './llm/failu
 import { WasmTools } from './tools/worker-client';
 import { credentials } from './llm/credentials';
 import { matchesPick, openWorkspace, selectionPrompt, type AgentTarget } from './agent/workspace-target';
-import { redactValue } from './session/recorder';
+import { redactLogged, redactValue } from './session/recorder';
 import { copyOnClick } from './ui/copy-button';
 import { downloadFile } from './ui/download';
 import { answerText, changesItem, outputItems, renderOutput, userText, type OutputItem } from './ui/agent-output';
@@ -527,7 +527,7 @@ function main() {
     if (render) sessionInfo.textContent = t('session.opening');
     const engine = new WasmTools();
     try {
-      sessionDb ??= await SessionDb.open();
+      sessionDb ??= await SessionDb.open(undefined, (data) => redactLogged(data, secretValues()));
       if (fresh) ownSession = (await newSession({ db: sessionDb, workspaceId: REAL_WORKSPACE_ID, now: Date.now() })).id;
       session = await openSession({ db: sessionDb, engine, workspaceId: REAL_WORKSPACE_ID, now: Date.now(), claim: claimSession, prefer: ownSession });
       ownSession = session.info.id;
