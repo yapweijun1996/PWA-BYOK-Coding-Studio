@@ -190,6 +190,8 @@ function main() {
   const review = createChangeReview(setStatus, () => showPanel('editor'));
   let target: AgentTarget | undefined;
   let picked: SelectionRequest | undefined;
+  /** What the last run put into the composer and nobody would miss there: a request that is in the log, or the approved plan. */
+  let putBack = '';
   let providerBusy = true;
   let running = false;
   let fileEditing = false;
@@ -214,8 +216,11 @@ function main() {
     releases.get(id)?.();
     releases.delete(id);
   };
-  const releaseSessions = () => {
-    for (const id of releases.keys()) releaseSession(id);
+  /** Leaves the tab with the lock of the session it has open, if any. */
+  const releaseOthers = () => {
+    for (const id of releases.keys()) {
+      if (id !== session?.info.id) releaseSession(id);
+    }
   };
   const updateControls = () => {
     const available = !providerBusy && !!target && session?.status === 'open';
@@ -521,20 +526,21 @@ function main() {
     renderResult(...loggedTurn(latest));
     showLatest();
   };
-  const loadSession = async (fresh: boolean, render = true): Promise<boolean> => {
+  /** Opens a new session or `wanted`. When that fails the tab goes on with `back`, the session it had open until now. */
+  const loadSession = async (fresh: boolean, { render = true, wanted = ownSession, back }: { render?: boolean; wanted?: string; back?: OpenedSession } = {}): Promise<boolean> => {
+    const shownInfo = sessionInfo.textContent;
+    let loaded = false;
     session = undefined;
     sessionError = '';
     if (render) sessionInfo.textContent = t('session.opening');
     const engine = new WasmTools();
     try {
       sessionDb ??= await SessionDb.open(undefined, (data) => redactLogged(data, secretValues()));
-      if (fresh) ownSession = (await newSession({ db: sessionDb, workspaceId: REAL_WORKSPACE_ID, now: Date.now() })).id;
-      session = await openSession({ db: sessionDb, engine, workspaceId: REAL_WORKSPACE_ID, now: Date.now(), claim: claimSession, prefer: ownSession });
+      const prefer = fresh ? (await newSession({ db: sessionDb, workspaceId: REAL_WORKSPACE_ID, now: Date.now() })).id : wanted;
+      session = await openSession({ db: sessionDb, engine, workspaceId: REAL_WORKSPACE_ID, now: Date.now(), claim: claimSession, prefer });
+      loaded = true;
       ownSession = session.info.id;
       store(OWN_SESSION, ownSession);
-      for (const id of releases.keys()) {
-        if (id !== session.info.id) releaseSession(id);
-      }
       contextInfo.textContent = '';
       renderTodos(session.status === 'open' ? latestTodos(session.events) : []);
       if (session.status === 'open') {
@@ -548,15 +554,17 @@ function main() {
       }
     } catch (error) {
       sessionError = t('session.storageUnavailable', { message: errorText(error) });
-      releaseSessions();
+      session ??= back; // set already when only the size of the context could not be worked out
     } finally {
+      releaseOthers();
       engine.dispose();
     }
-    if (render) renderSession();
+    if (session && !loaded) sessionInfo.textContent = shownInfo; // everything else of `back` is still on screen
+    else if (render) renderSession();
     else if (session?.status === 'open') sessionInfo.textContent = t('session.turns', { count: session.derived.turns.length });
     else if (!session) sessionInfo.textContent = sessionError;
     updateControls();
-    return session?.status === 'open';
+    return loaded && session?.status === 'open';
   };
   const contentText = (content: unknown): string => typeof content === 'string' ? content
     : Array.isArray(content) ? content.flatMap((part) => part && typeof part === 'object' && (part as { type?: unknown }).type === 'text' ? [String((part as { text?: unknown }).text ?? '')] : []).join('\n')
@@ -588,12 +596,22 @@ function main() {
   };
   const switchSession = async (load: () => Promise<boolean>) => {
     if (providerBusy || !target) return;
+    const left = session?.info.id;
     providerBusy = true;
     updateControls();
     try {
       const opened = await load();
+      if (session?.info.id !== left) {
+        // The request to retry and the plan belong to the conversation that was left. A draft of the user stays.
+        run.textContent = t('composer.send');
+        if (putBack && promptInput.value === putBack) {
+          promptInput.value = '';
+          picked = undefined;
+        }
+        putBack = '';
+      }
       if (opened) setIdleStatus();
-      else setStatus(session?.status === 'refused' ? t('status.sessionUnavailable') : sessionError || t('status.sessionUnavailable'), 'error');
+      else setStatus(sessionError || t('status.sessionUnavailable'), 'error');
     } finally {
       providerBusy = false;
       updateControls();
@@ -613,8 +631,18 @@ function main() {
       return;
     }
     conversationsDialog.close();
-    await switchSession(() => { ownSession = id; return loadSession(false); });
-    sessionMenuButton.focus(); // it was disabled meanwhile, which drops the focus
+    await switchSession(async () => {
+      const { workspace, kind } = target!;
+      const shown = workspace.revision;
+      try {
+        // Files can have changed in another tab, also by this conversation, and its list compares them with this workspace.
+        await workspace.refresh();
+        if (workspace.revision !== shown) await files.setActiveWorkspace(workspace, kind);
+      } catch { /* the conversation can be read without the files; the next run reports a workspace that cannot be read */ }
+      return loadSession(false, { wanted: id, back: session });
+    });
+    // The button was disabled meanwhile, which drops the focus, unless the user has gone on to something else.
+    if (document.activeElement === document.body) sessionMenuButton.focus();
   };
   /** Asks before deleting `ids`; `from` is the button that asked. A session that another tab has opened meanwhile stays. */
   const askDelete = (ids: string[], question: string, deleted: (count: number) => string, from: HTMLButtonElement) => {
@@ -821,8 +849,12 @@ function main() {
   sessionMenu.addEventListener('beforetoggle', (event) => {
     if ((event as ToggleEvent).newState !== 'open') return;
     const anchor = sessionMenuButton.getBoundingClientRect();
+    const { clientWidth, clientHeight } = document.documentElement;
     sessionMenu.style.top = `${anchor.bottom + 4}px`;
-    sessionMenu.style.right = `${document.documentElement.clientWidth - anchor.right}px`;
+    sessionMenu.style.right = `${clientWidth - anchor.right}px`;
+    // A short screen, such as a phone on its side, has no room for it there: it moves up by what does not fit. 100% is its height,
+    // which is only known once it is open.
+    sessionMenu.style.translate = `0 min(0px, ${clientHeight - anchor.bottom - 8}px - env(safe-area-inset-bottom, 0px) - 100%)`;
   });
   sessionMenu.addEventListener('toggle', (event) => {
     const open = (event as ToggleEvent).newState === 'open';
@@ -842,7 +874,7 @@ function main() {
   downloadSessionButton.onclick = chooseSessionAction(downloadSession);
   exportLogButton.onclick = chooseSessionAction(exportSessionLog);
   closeSessionDialog.onclick = () => sessionDialog.close();
-  newSessionButton.onclick = () => void switchSession(() => loadSession(true));
+  newSessionButton.onclick = () => void switchSession(() => loadSession(true, { back: session }));
   window.addEventListener('online', updateConnection);
   window.addEventListener('offline', updateConnection);
   const showPreview = () => {
@@ -894,8 +926,8 @@ function main() {
       else setStatus(session?.status === 'refused' ? t('status.sessionUnavailable') : sessionError || t('status.sessionUnavailable'), 'error');
     } catch (error) {
       target = undefined;
-      releaseSessions();
       session = undefined;
+      releaseOthers();
       sessionInfo.textContent = sessionError || t('status.sessionUnavailable');
       setStatus(t('status.workspaceUnavailable'), 'error');
       renderResult([notice(errorText(error))]);
@@ -1281,7 +1313,7 @@ function main() {
       let logFailure: unknown;
       try { await logger?.endTurn(turnReason); } catch (error) { logFailure = error; }
       // Reloaded even when that write failed: the next turn must start from what storage holds, not from the session as it was before this turn.
-      try { await loadSession(false, false); } catch (error) { logFailure ??= error; }
+      try { await loadSession(false, { render: false }); } catch (error) { logFailure ??= error; }
       if (logFailure !== undefined) sessionInfo.textContent = t('session.logFailed', { message: errorText(logFailure) });
       stop.onclick = null;
       stop.disabled = true;
@@ -1294,6 +1326,8 @@ function main() {
         promptInput.value = t('composer.implementPlan');
         keepDraft = false;
       }
+      const logged = keepDraft && session?.status === 'open' && exchanges(session.events).at(-1)?.request === request;
+      putBack = logged || planApproved ? promptInput.value : '';
       run.textContent = keepDraft ? t('composer.retry') : t('composer.send');
       // Back to the prompt if the run took focus away; a touch screen would open its keyboard, so it is left alone.
       const returnFocus = (document.activeElement === stop || (sentFromComposer && document.activeElement === document.body))

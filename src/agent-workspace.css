@@ -542,7 +542,7 @@ footer.studio-status { padding-bottom: calc(.2rem + env(safe-area-inset-bottom))
 /* Stays in reach while the conversation scrolls below it. */
 .session-bar { position: sticky; z-index: 1; top: -.65rem; display: flex; align-items: center; gap: .5rem; margin: -.65rem 0 0; padding: .65rem 0 .5rem; background: var(--panel); color: var(--muted); font-size: .78rem; }
 .session-meta { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: 0 .75rem; overflow-wrap: anywhere; }
-.session-menu { position: fixed; inset: auto; margin: 0; padding: .3rem; border: 1px solid var(--border); border-radius: .45rem; background: var(--panel); box-shadow: 0 6px 20px var(--shadow); }
+.session-menu { position: fixed; inset: auto; max-height: calc(100dvh - 8px - env(safe-area-inset-bottom, 0px)); overflow-y: auto; margin: 0; padding: .3rem; border: 1px solid var(--border); border-radius: .45rem; background: var(--panel); box-shadow: 0 6px 20px var(--shadow); }
 .session-menu:popover-open { display: grid; gap: .3rem; }
 .session-menu button { min-width: 9rem; min-height: 44px; text-align: start; }
 .session-actions { display: flex; flex: none; gap: .35rem; }

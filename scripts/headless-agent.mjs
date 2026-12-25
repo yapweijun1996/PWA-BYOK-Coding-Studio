@@ -9,7 +9,7 @@
 // Add --llm to run just the failure and retry flow (short idle watchdog; the backoff is the product's own; needs the mock's fail* triggers).
 // Add --context to run just the context management flow (small advertised model window, needs the mock's summary and overflow triggers).
 // Add --tools to run just the tool pipeline flow (parallel reads, ordering around writes, big file reads).
-// Add --session to run just the session event log flow (needs the mock's slow and count triggers).
+// Add --session to run just the session event log and earlier conversations flows (needs the mock's slow, count and fail401 triggers).
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -1472,6 +1472,10 @@ async function runLanguage() {
   console.log('PASS the language follows the browser, the choice persists, and a reload never drops unsent text');
 }
 
+const pickProvider = async (tab, id, status) => {
+  await evaluate(tab, `{ const p = document.querySelector('#provider'); p.value = ${JSON.stringify(id)}; p.dispatchEvent(new Event('change')); }`);
+  await waitFor(`${id} selected`, async () => { const now = await state(tab); return now.ready && now.status === status; });
+};
 const viewportOf = (tab, width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }, tab);
 // Mode and Send share one row, and an empty session still has room to read.
 async function assertCompactPane(tab, primary) {
@@ -2510,12 +2514,8 @@ async function runSession() {
   const messagesBefore = await countMessages();
   assert.equal(await sessionText(tab), `Session · ${turnsBefore + 1} turns`);
   assert.equal(await countMessages(), messagesBefore + 2, 'the next request carries the whole conversation');
-  const pickProvider = async (id, status) => {
-    await evaluate(tab, `{ const p = document.querySelector('#provider'); p.value = ${JSON.stringify(id)}; p.dispatchEvent(new Event('change')); }`);
-    await waitFor(`${id} selected`, async () => { const now = await state(tab); return now.ready && now.status === status; });
-  };
-  await pickProvider('openai', NEEDS_KEY);
-  await pickProvider('openrouter', 'Ready');
+  await pickProvider(tab, 'openai', NEEDS_KEY);
+  await pickProvider(tab, 'openrouter', 'Ready');
   assert.equal(await sessionText(tab), `Session · ${turnsBefore + 2} earlier turns`, 'also after another provider was picked');
   assert.equal(await countMessages(), messagesBefore + 4);
   await reloadReady(tab);
@@ -2809,6 +2809,196 @@ async function runSession() {
   assert.equal(await rowCount(again), 2, 'also after a reload');
   await click(again, '#close-conversations');
   console.log('PASS all conversations can be deleted at once, except those that another tab runs');
+}
+
+/** Going back to an earlier conversation: what stays behind, what the tab keeps, and what changed in the meantime. */
+async function runReopened() {
+  const { browserContextId } = await send('Target.createBrowserContext', {});
+  await setUpProvider(browserContextId);
+  const openHere = () => open(url.href, 'Ready', browserContextId);
+  const close = async (page) => send('Target.closeTarget', { targetId: (await send('Target.getTargetInfo', {}, page)).targetInfo.targetId });
+  let tab = await openHere();
+  const ask = async (text, mode) => { await sendText(tab, text, mode); return finished(tab); };
+  const startNew = async () => {
+    await click(tab, '#new-session');
+    await waitFor('new session', async () => (await sessionText(tab)) === 'New session');
+  };
+  /** Picks the conversation with this first request from the list. */
+  const reopen = async (title) => {
+    await chooseSessionAction(tab, '#open-conversations');
+    await waitFor(`${title} listed`, () => evaluate(tab, `(() => {
+      const row = [...document.querySelectorAll('#conversation-list .conversation-open')].find((button) => button.querySelector('span').textContent === ${JSON.stringify(title)});
+      row?.click();
+      return Boolean(row);
+    })()`));
+    await waitFor(`${title} loaded`, () => evaluate(tab, "!document.querySelector('#conversations-dialog').open && !document.querySelector('#session-menu-button').disabled"));
+  };
+  const ownId = () => evaluate(tab, "sessionStorage.getItem('studio-session')");
+  /** The sessions that a tab of this profile has open. */
+  const inUse = () => evaluate(tab, "navigator.locks.query().then(({ held }) => held.flatMap(({ name }) => name.startsWith('studio-session:') ? [name.slice(15)] : []))");
+  const composer = () => evaluate(tab, "[document.querySelector('#agent-prompt').value, document.querySelector('#run').textContent]");
+  /** Sets the size of the page and waits until the page knows it: a resize closes the session menu. */
+  const resize = async (width, height) => {
+    await evaluate(tab, "void (window.__resized = new Promise((done) => addEventListener('resize', () => done(), { once: true })))");
+    await viewportOf(tab, width, height);
+    await evaluate(tab, 'window.__resized');
+  };
+
+  // 1. A failed request stays in its conversation. What the user is writing comes along.
+  const COUNT = 'Please count messages.';
+  const FAILS = 'Edit src/a.js but fail401 now';
+  await ask(COUNT);
+  const counted = await ownId();
+  await startNew();
+  await ask(FAILS, 'code');
+  const failed = await ownId();
+  assert.deepEqual(await composer(), [FAILS, 'Retry']);
+  await reopen(COUNT);
+  assert.deepEqual([await ownId(), ...await composer()], [counted, '', 'Send']);
+  await setFilter(tab, '#agent-prompt', 'My own draft');
+  await reopen(FAILS);
+  assert.deepEqual([await ownId(), ...await composer()], [failed, 'My own draft', 'Send']);
+  assert.deepEqual(await requestsShown(tab), [FAILS], 'the request is still in its conversation');
+  await setFilter(tab, '#agent-prompt', '');
+  console.log('PASS a failed request does not follow the user into another conversation, and a draft does');
+
+  // 2. A conversation that cannot be read: the tab goes on with the one it has, and still owns it.
+  await evaluate(tab, `{
+    const { getAll } = IDBObjectStore.prototype;
+    window.__repair = () => { IDBObjectStore.prototype.getAll = getAll; };
+    IDBObjectStore.prototype.getAll = function (range, ...rest) {
+      if (range instanceof IDBKeyRange && range.lower[0] === ${JSON.stringify(counted)}) throw new Error('damaged record');
+      return getAll.call(this, range, ...rest);
+    };
+  }`);
+  await reopen(COUNT);
+  assert.match((await state(tab)).status, /damaged record/);
+  assert.deepEqual([await ownId(), await sessionText(tab), await requestsShown(tab)], [failed, 'Session · 1 earlier turn', [FAILS]]);
+  assert.deepEqual(await inUse(), [failed]);
+  await ask('Give me a short answer.');
+  assert.equal(await sessionText(tab), 'Session · 2 turns');
+  await evaluate(tab, 'window.__repair()');
+  // The size of the context comes last. Without it the conversation is open, so no other tab may take it.
+  await evaluate(tab, `{
+    const { postMessage } = Worker.prototype;
+    const { setTimeout: later } = window;
+    let timeLimit; // of the latest engine call
+    window.setTimeout = (run, ms, ...rest) => {
+      if (ms === 15000) timeLimit = run;
+      return later(run, ms, ...rest);
+    };
+    Worker.prototype.postMessage = function (message, ...rest) {
+      if (message?.op !== 'session_plan') return postMessage.call(this, message, ...rest);
+      window.__dropped = true;
+      later(timeLimit); // the engine never gets this call, and its time is up at once
+    };
+  }`);
+  await reopen(COUNT);
+  assert.equal(await evaluate(tab, 'window.__dropped'), true);
+  assert.deepEqual([await ownId(), await inUse()], [counted, [counted]]);
+  await reloadReady(tab);
+  console.log('PASS when a conversation cannot be opened the tab keeps the one it has, and an open one stays its own');
+
+  // 3. Someone who goes on elsewhere while a conversation loads is not interrupted.
+  await resize(1400, 900);
+  await evaluate(tab, `{
+    const { postMessage } = Worker.prototype;
+    Worker.prototype.postMessage = function (...message) { setTimeout(() => postMessage.apply(this, message), 100); };
+    const menu = document.querySelector('#session-menu-button');
+    new MutationObserver((_, observer) => {
+      if (!menu.disabled) return;
+      observer.disconnect();
+      document.querySelector('#file-filter').focus();
+    }).observe(menu, { attributes: true });
+  }`);
+  await reopen(FAILS);
+  assert.equal(await focused(tab), 'file-filter');
+  await reloadReady(tab);
+  console.log('PASS opening a conversation leaves the focus where the user has put it');
+
+  // 4. Files that changed since: the list compares with the files as they are, and the model is told once.
+  const elsewhere = await openHere();
+  await propose(elsewhere, 'batch');
+  await reviewed(elsewhere);
+  await click(elsewhere, '#approve');
+  await finished(elsewhere);
+  await close(elsewhere);
+  await reopen(TASKS.batch);
+  assert.deepEqual(await changesShown(tab), ['Edited src/a.js', 'Created src/note.txt']);
+  assert.ok((await fileOptions(tab)).includes('src/note.txt'), 'the Explorer has the new file');
+  await startNew();
+  await propose(tab, 'edit');
+  await reviewed(tab);
+  await click(tab, '#approve');
+  const { revision } = await finished(tab);
+  await evaluate(tab, `{
+    const { fetch } = window;
+    window.__sent = [];
+    window.fetch = (input, init) => { if (typeof init?.body === 'string') window.__sent.push(init.body); return fetch(input, init); };
+  }`);
+  const sentBodies = () => evaluate(tab, 'window.__sent.splice(0)');
+  const news = (body) => JSON.parse(body).messages.filter(({ role, content }) => role !== 'user' && JSON.stringify(content).includes('files changed outside this conversation'));
+  await reopen(TASKS.batch);
+  await ask(COUNT);
+  await ask(COUNT);
+  const bodies = await sentBodies();
+  assert.equal(bodies.length, 2);
+  for (const body of bodies) {
+    assert.equal(news(body).length, 1);
+    assert.match(JSON.stringify(news(body)), new RegExp(`now at revision ${revision}`));
+  }
+  // Stop is not missed while the app looks for changed files, when there is no request yet to abort.
+  await evaluate(tab, `{
+    const { getFile } = FileSystemFileHandle.prototype;
+    FileSystemFileHandle.prototype.getFile = function () {
+      const stop = document.querySelector('#stop');
+      if (!stop.disabled) {
+        FileSystemFileHandle.prototype.getFile = getFile;
+        stop.click();
+      }
+      return getFile.call(this);
+    };
+  }`);
+  const { status } = await ask(COUNT);
+  assert.deepEqual([status, (await sentBodies()).length, ...await composer()], ['Stopped', 0, COUNT, 'Retry']);
+  await startNew();
+  await ask(COUNT);
+  assert.deepEqual((await sentBodies()).flatMap(news), [], 'a new conversation has seen no files');
+  console.log('PASS a conversation that is opened again shows and tells the model that files changed');
+
+  // 5. A key that was typed into a request before it was saved in Settings.
+  const LATE_KEY = 'sk-made-up-late-key-0123456789';
+  await ask(`${COUNT} My key is ${LATE_KEY}`);
+  assert.ok((await sentBodies()).some((body) => body.includes(LATE_KEY)), 'nobody could know it yet');
+  await pickProvider(tab, 'openai', NEEDS_KEY);
+  await setFilter(tab, '#provider-key', LATE_KEY);
+  await waitFor('key saved', () => evaluate(tab, "document.querySelector('#credential-status').textContent.includes('saved encrypted')"));
+  await pickProvider(tab, 'openrouter', 'Ready');
+  await ask(COUNT);
+  const [afterwards] = await sentBodies();
+  assert.ok(!afterwards.includes(LATE_KEY) && afterwards.includes('My key is [redacted]'));
+  await chooseSessionAction(tab, '#open-session-history');
+  await waitFor('history', () => evaluate(tab, "document.querySelectorAll('#session-history li').length > 0"));
+  assert.equal(await evaluate(tab, `document.body.textContent.includes(${JSON.stringify(LATE_KEY)})`), false);
+  await click(tab, '#close-session-dialog');
+  console.log('PASS a key that was saved later is removed from the history that is sent and shown');
+
+  // 6. The whole menu is within reach on a short screen, and the next start shows the conversation and not the empty session.
+  await resize(844, 390);
+  await switchPanel(tab, 'agent');
+  await click(tab, '#session-menu-button');
+  const reachable = await evaluate(tab, `[...document.querySelectorAll('#session-menu button')].map((button) => {
+    const { left, top, width, height } = button.getBoundingClientRect();
+    return document.elementFromPoint(left + width / 2, top + height / 2) === button && top >= 0 && top + height <= innerHeight;
+  })`);
+  assert.deepEqual(reachable, [true, true, true, true]);
+  await click(tab, '#session-menu-button');
+  const last = await requestsShown(tab);
+  await startNew();
+  await close(tab);
+  tab = await openHere();
+  assert.deepEqual(await requestsShown(tab), last);
+  console.log('PASS the session menu fits a short screen and the app starts with the last conversation');
 }
 
 async function runStaticPreview() {
@@ -3517,7 +3707,10 @@ try {
     await runStaticPreview();
     await runPaneResize();
   }
-  else if (sessionOnly) await runSession();
+  else if (sessionOnly) {
+    await runSession();
+    await runReopened();
+  }
   else if (toolsOnly) await runTools();
   else if (contextOnly) await runContext();
   else if (llmOnly) await runLlm();
