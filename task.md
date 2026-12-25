@@ -90,6 +90,8 @@ Owner direction 2026-12-19: we can always build our own engine in Rust WASM. [do
 - [x] Export the session log so recordings can come from real runs (History dialog and Export log download verified in headless Chrome)
 - [x] Phase F browser engine replay done, E5 search index done, E8 independent compiler built: lazy first-use caching measured; `crates/studio-compiler` uses Oxc and passes native tests; WASM loads in Node and measures 2.4 MB raw / 863 KB gzip vs esbuild wasm 14 MB raw / 3.8 MB gzip. Preview bundling still uses esbuild; Vue SFC/module bundler integration remains a future integration task.
 - [x] Workspace UI rework (2026-12-24): Local mock removed from the product, first-run key prompt and example requests, session menu, resizable panels, light/dark theme, English and Simplified Chinese, app version with automatic updates when idle. iOS pinch zoom and safe areas remain unverified on a device.
+- [x] Answers and conversations (2026-12-24 and 2026-12-25, versions 1.2.0 to 1.26.2): Markdown answers and plans with coloured code; copy and download of an answer or the whole conversation; the files each turn changed, with their diff, restore and undo; a list of earlier conversations that can be reopened with all turns, deleted one by one or all at once, and searched by title, date and content. Verified with the scripted model in headless Chrome, and the released versions on the live site. Not tested with a real model or on an iPhone.
+- [ ] Delete the saved large tool results of a conversation together with it: call `SpillStore.purge` after `deleteSessions` in `src/agent-workspace.ts`, clean up what earlier deletions left in `studio-spill`, and cover both in the browser suite (see Known risks).
 
 ## Later
 - [x] Local Git, code-execution sandbox decision (`docs/EVALUATIONS.md`)
@@ -98,6 +100,9 @@ Owner direction 2026-12-19: we can always build our own engine in Rust WASM. [do
 - [ ] Test on real Safari/iPhone and Firefox — real Safari 27.2 and Firefox 159 pass preview + browser suites (React shell included); Playwright WebKit iPhone 15 profile (393px mobile, OPFS/locks) also passes Ready + preview. Real iPhone simulator/device unavailable (`xcrun simctl` missing), so hardware iPhone remains unverified
 
 ## Known risks
+- Deleting a conversation leaves its oversized tool results (above 100,000 characters) in this browser's private storage (`studio-spill/<sessionId>`). The app cannot open them any more, but they stay until the site data is cleared. Found 2026-12-25 while checking this documentation against the code; the deletion was added without this step.
+- The first live check of 1.24.0 saw no update within 90 seconds; the other releases of 2026-12-25 updated in 7 to 14 seconds. A cached `sw.js` on the server side is likely but not proven. No data is at risk, because the page checks again later.
+- The conversation search shows a `<br>` from a Markdown table as it was written.
 - Preview WebRTC is stopped by removing the constructors inside the frame, not by the browser. Two ways around it were tested (direct use, a child frame); the check behind the "Run scripts" toggle does not test WebRTC, only the S6 suite does. It depends on the sandbox never getting `allow-same-origin`.
 - `scripts/headless-agent.mjs` reads the hint above the prompt right after a provider is picked, without waiting. It failed once in a full `npm run verify` under heavy machine load (2026-12-25) and passed in three runs after; not fixed.
 - Search exists twice in the engine: the search tool uses `grep`, while `SearchIndex` (E5) is built, tested and exported but not used by the app. Which one stays is an open owner decision.
