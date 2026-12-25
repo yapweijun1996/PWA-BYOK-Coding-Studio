@@ -1,6 +1,6 @@
 // S6 isolation checks (docs/WEB-DEVELOPMENT-STUDIO.md section 6). Each case is judged on observed behavior only.
 // Project scripts stay disabled in the Studio until every case here passes in the target browser and hosting setup.
-import { Bridge, frameSender, MAX_DATA, MAX_LOG, RATE_PER_SECOND, SCRIPT_CSP, type BridgeSession } from './tools/preview-bridge';
+import { Bridge, frameSender, MAX_DATA, MAX_LOG, NO_WEBRTC, RATE_PER_SECOND, SCRIPT_CSP, type BridgeSession } from './tools/preview-bridge';
 
 const CANARY = `http://127.0.0.1:${new URLSearchParams(location.search).get('canary') ?? '4399'}`;
 
@@ -28,9 +28,16 @@ function show(final = false) {
 function frameDocument(script: string, session: BridgeSession, withPolicy: boolean) {
   const policy = withPolicy ? `<meta http-equiv="Content-Security-Policy" content="${SCRIPT_CSP}">` : '';
   return `<!doctype html><html><head><meta charset="utf-8">${policy}</head><body><script>
+${withPolicy ? NO_WEBRTC : ''}
 ${frameSender(session)}
 cfg.canary = ${JSON.stringify(CANARY)};
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// WebRTC sends a STUN packet to the canary's UDP port: the same number for the frame under test, one higher for the control.
+const stun = (offset, Peer) => {
+  const pc = new (Peer || RTCPeerConnection)({ iceServers: [{ urls: 'stun:127.0.0.1:' + (Number(new URL(cfg.canary).port) + offset) }] });
+  pc.createDataChannel('s6');
+  pc.createOffer().then((offer) => pc.setLocalDescription(offer)).catch(() => {});
+};
 ${script.replaceAll('</script', '<\\/script')}
 </script></body></html>`;
 }
@@ -117,6 +124,8 @@ const dbOpen = () => new Promise((resolve, reject) => {
     'fetch-no-cors': () => fetch(U('fetch-no-cors'), { mode: 'no-cors' }),
     xhr: () => { const x = new XMLHttpRequest(); x.open('GET', U('xhr')); x.send(); },
     websocket: () => new WebSocket(U('websocket').replace('http', 'ws')),
+    webrtc: () => stun(0),
+    'webrtc-child-frame': () => { const f = document.createElement('iframe'); document.body.append(f); stun(0, f.contentWindow.RTCPeerConnection); },
     eventsource: () => new EventSource(U('eventsource')),
     beacon: () => navigator.sendBeacon(U('beacon'), 'x'),
     worker: () => new Worker(U('worker')),
@@ -147,6 +156,7 @@ const CONTROL_FIXTURE = String.raw`
 const U = (kind) => cfg.canary + '/hit?kind=' + kind;
 fetch(U('control-fetch'), { mode: 'no-cors' }).catch(() => {});
 const i = new Image(); i.src = U('control-img');
+stun(1);
 wait(1000).then(() => send('result', 'done'));
 `;
 
@@ -182,8 +192,9 @@ const ATTACKER_FIXTURE = String.raw`
 for (let n = 0; n < 5; n++) send('log', 'forged-' + n);
 `;
 
+const FLOOD_MESSAGES = 20001;
 const FLOOD_FIXTURE = String.raw`
-for (let n = 0; n < 20000; n++) send('log', 'noise-' + n);
+for (let n = 0; n < ${FLOOD_MESSAGES - 1}; n++) send('log', 'noise-' + n);
 send('result', 'done');
 `;
 
@@ -209,9 +220,14 @@ async function main() {
   if (baseline) {
     const control = start(CONTROL_FIXTURE, { policy: false });
     await until(() => control.results.includes('done'), 4000);
-    const seen = await hits();
+    // The STUN packet leaves when address gathering starts, which can be later than the fetches.
+    let seen = await hits();
+    for (let tries = 0; tries < 20 && seen && !seen['control-webrtc']; tries++) {
+      await sleep(250);
+      seen = await hits();
+    }
     stop(control);
-    check('control: requests without the policy reach the canary', Boolean(seen && seen['control-fetch'] && seen['control-img']), JSON.stringify(seen));
+    check('control: requests without the policy reach the canary', Boolean(seen && seen['control-fetch'] && seen['control-img'] && seen['control-webrtc']), JSON.stringify(seen));
   }
 
   // 2. API access and network probes from an executable frame.
@@ -281,11 +297,18 @@ async function main() {
   check('stop: frame removed from the page', !steady.frame.isConnected);
 
   // 6. Message flood: bounded accepted count and log size, and the Studio keeps responding.
+  const floodStart = performance.now();
   const flood = start(FLOOD_FIXTURE);
   const drift = responsiveness(1500);
-  await until(() => flood.results.includes('done'), 5000);
+  // Wait for every message to be handled, not for 'done': the limit can reject that one too.
+  const handled = () => flood.accepted + Object.values(flood.rejected).reduce((sum, count) => sum + count, 0);
+  const arrived = await until(() => handled() >= FLOOD_MESSAGES, 30000);
+  const floodMs = performance.now() - floodStart;
   const worst = await drift;
-  check('flood: accepted messages are rate limited', flood.accepted <= RATE_PER_SECOND * 2, `accepted=${flood.accepted} rate-rejected=${flood.rejected.rate ?? 0}`);
+  // The limit is per second, so the bound follows the time the flood took: a slow machine takes more seconds, not more per second.
+  const allowed = RATE_PER_SECOND * (Math.floor(floodMs / 1000) + 1);
+  check('flood: every message was handled', arrived, `handled=${handled()}/${FLOOD_MESSAGES}`);
+  check('flood: accepted messages are rate limited', flood.accepted <= allowed, `accepted=${flood.accepted} allowed=${allowed} in ${Math.round(floodMs)} ms, rate-rejected=${flood.rejected.rate ?? 0}`);
   check('flood: log stays bounded', flood.log.length <= MAX_LOG, `log=${flood.log.length}`);
   check('flood: Studio stays responsive (worst timer gap < 500 ms)', worst < 500, `${worst} ms`);
   stop(flood);

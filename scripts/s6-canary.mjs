@@ -1,5 +1,7 @@
 // Independent network observer for the S6 isolation test. Logs every request it receives, by "kind".
 // GET /hit?kind=x records a hit. GET /count returns JSON of hits per kind. GET /reset clears them.
+// UDP packets (WebRTC STUN) count as "webrtc" on the same port number and as "control-webrtc" on the next one.
+import { createSocket } from 'node:dgram';
 import { createServer } from 'node:http';
 
 const port = Number(process.env.S6_CANARY_PORT || 4399);
@@ -26,4 +28,9 @@ server.on('upgrade', (req, socket) => {
   hits[kind] = (hits[kind] || 0) + 1;
   socket.destroy();
 });
+for (const [udpPort, kind] of [[port, 'webrtc'], [port + 1, 'control-webrtc']]) {
+  const socket = createSocket('udp4');
+  socket.on('message', () => { hits[kind] = (hits[kind] || 0) + 1; });
+  socket.bind(udpPort, '127.0.0.1');
+}
 server.listen(port, '127.0.0.1', () => console.log(`s6 canary on ${port}`));

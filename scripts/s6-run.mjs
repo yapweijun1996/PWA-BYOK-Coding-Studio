@@ -21,7 +21,7 @@ try {
   ]);
   server = await startViteServer({ port: serverPort });
   const run = spawn(process.execPath, [
-    here('headless-run.mjs'), `http://127.0.0.1:${serverPort}/s6-isolation.html`, '90000',
+    here('headless-run.mjs'), `http://127.0.0.1:${server.port}/s6-isolation.html`, '90000',
   ], { stdio: 'inherit' });
   code = await new Promise((resolve, reject) => {
     run.once('error', reject);

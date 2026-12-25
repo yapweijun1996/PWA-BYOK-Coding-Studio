@@ -11,6 +11,14 @@ export const RATE_PER_SECOND = 100;
 export const INERT_CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
 /** Script preview: inline scripts only. Network, frames, forms and storage stay closed. */
 export const SCRIPT_CSP = "default-src 'none'; script-src 'unsafe-inline'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+/**
+ * Frame script that must run before any project code. No CSP directive stops WebRTC in Chrome 159 (connect-src does not cover it and
+ * `webrtc 'block'` had no effect), so a script could send STUN packets to any host. The constructors are removed instead; a child
+ * frame cannot supply new ones, because frames inside the sandbox are cross-origin to each other.
+ */
+export const NO_WEBRTC = `for (const name of Object.getOwnPropertyNames(window)) {
+  if (/^(?:webkit|moz)?RTC/.test(name)) { try { delete window[name]; Object.defineProperty(window, name, { value: undefined, writable: false, configurable: false }); } catch (error) {} }
+}`;
 /** The Studio page must carry this, or a sandboxed project can still navigate its own frame to an external address. */
 export const HOST_FRAME_POLICY = /frame-src\s+about:/;
 
@@ -142,6 +150,7 @@ const send = (type, data, over) => parent.postMessage(Object.assign({ v: 1, chan
 /** Runs first in a project frame: forwards errors and console output through the bridge as bounded text. */
 export function projectBootstrap(session: Pick<BridgeSession, 'channel' | 'nonce' | 'gen'>, options: { pick?: boolean } = {}) {
   return `(function () {
+${NO_WEBRTC}
 ${frameSender(session)}
 const clip = (value) => { try { return String(value).slice(0, 400); } catch (error) { return '?'; } };
 addEventListener('error', (event) => send('log', 'error: ' + clip(event.message) + (event.lineno ? ' (line ' + event.lineno + ')' : '')));

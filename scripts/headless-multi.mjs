@@ -112,6 +112,11 @@ try {
   try { ws?.close(); } catch {}
   proc.kill();
   await sleep(300);
-  rmSync(profile, { recursive: true, force: true });
+  // Chrome may still be writing to its profile, and a failed cleanup must not replace the result above.
+  try {
+    rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch (error) {
+    console.error('Could not remove the temporary browser profile:', error instanceof Error ? error.message : String(error));
+  }
   process.exit(code);
 }

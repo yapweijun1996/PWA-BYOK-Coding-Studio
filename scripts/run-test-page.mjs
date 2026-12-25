@@ -10,12 +10,11 @@ if (!page) {
   console.error('Usage: node scripts/run-test-page.mjs <page.html> [timeoutMs]');
   process.exit(2);
 }
-const port = 4173;
 const runner = fileURLToPath(new URL('./headless-run.mjs', import.meta.url));
 let server;
 try {
-  server = await startViteServer({ port });
-  const run = spawn(process.execPath, [runner, `http://127.0.0.1:${port}/${page}`, timeoutMs], { stdio: 'inherit' });
+  server = await startViteServer({ port: 4173 });
+  const run = spawn(process.execPath, [runner, `http://127.0.0.1:${server.port}/${page}`, timeoutMs], { stdio: 'inherit' });
   const code = await new Promise((resolve, reject) => {
     run.once('error', reject);
     run.once('exit', (value, signal) => resolve(value ?? (signal ? 1 : 0)));
