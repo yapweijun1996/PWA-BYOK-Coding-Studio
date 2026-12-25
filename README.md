@@ -29,13 +29,13 @@ npm run preview
 
 `dev`, `build` and `build:test` first rebuild the locked WASM package under `src/wasm`. Run `npm run wasm:build` after editing Rust while the dev server is running. Production output is `dist/`. The service worker precaches the shell, and an installed copy updates itself when it is idle (the version is in `package.json`; Settings shows it); the large preview compiler needs a successful online first use before it is cached.
 
-Install Chrome or Chromium (set `CHROME_PATH` if needed). Keep loopback ports 4173, 4178 and 4185 free. From a clean checkout after `npm ci` and Rust setup, run:
+Install Chrome or Chromium (set `CHROME_PATH` if needed). The suites that use the Vite server ask for ports 4173, 4174 and 4178 and take a free port when another program holds one. Two ports are fixed and must be free: 4185 (update test) and 4399 (isolation test, TCP, with UDP 4399 and 4400). From a clean checkout after `npm ci` and Rust setup, run:
 
 ```sh
 npm run verify
 ```
 
-This builds production assets, checks the [size budgets](scripts/check-budget.mjs), runs TypeScript checks including unused symbols, then executes Rust and browser suites. Browser tests use temporary profiles and stubbed provider calls; no paid key is required. `npm test` runs the suites against already generated WASM. `npm run test:ui` isolates provider and preview journeys. GitHub Actions runs the verification command on pull requests and pushes to main, and publishes main when it passes.
+This builds production assets, checks the [size budgets](scripts/check-budget.mjs), runs TypeScript checks including unused symbols, then executes the Rust and browser suites, including the preview isolation suite (`npm run test:s6`). Browser tests use temporary profiles and stubbed provider calls; no paid key is required. `npm test` runs the suites against already generated WASM. `npm run test:ui` isolates provider and preview journeys. GitHub Actions runs the verification command on pull requests and pushes to main, and publishes main when it passes.
 
 `scripts/mock-llm.mjs` is a scripted model server for tests only; the app has no option to use it. To run the agent flows, start it and a dev server on port 4178, then run `node scripts/headless-agent.mjs`. The runner enters a fake OpenRouter key and redirects provider requests to the script through Chrome's debugging protocol, so no request leaves the machine.
 
