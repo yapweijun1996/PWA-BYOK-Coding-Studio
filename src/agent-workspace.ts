@@ -15,7 +15,7 @@ import { displayLimits, limitsOf, pause, requestError, RETRY_POLICY, selectedMod
 import { SpillStore } from './tools/spill-store';
 import { estimateTokens, manageContext, modelSummarizer } from './session/context';
 import { agentPathAllowed } from './agent/path-policy';
-import { buildSystemPrompt } from './agent/prompt';
+import { buildSystemPrompt, changedFilesNote } from './agent/prompt';
 import { interactiveTools, type PlanDecision } from './agent/agent-tools';
 import { createInteraction } from './agent/interaction';
 import { latestTodos, type TodoItem } from './agent/todo';
@@ -1093,6 +1093,7 @@ function main() {
         history = managed.derived;
         if (managed.compactions > 0) setStatus(t('status.running'));
       }
+      await workspace.refresh(); // for changedFilesNote; before the check, because Stop only aborts a request that has started
       if (stopped) {
         turnReason = 'aborted';
         keepDraft = true;
@@ -1175,10 +1176,11 @@ function main() {
       if (opened.derived.messages.length === 0) await log.logLeadingSystem(agent.state.messages[0] as never);
       firstMessage = agent.state.messages.length;
       const userMessage = { role: 'user' as const, content: request, timestamp: Date.now() };
-      // A resumed session keeps its first system prompt, so a changed mode is announced to the model explicitly.
+      // A resumed session keeps its first system prompt, so a changed mode and changed files are announced to the model explicitly.
       const modeChanged = opened.derived.lastMode !== undefined && opened.derived.lastMode !== mode;
-      await agent.prompt(modeChanged
-        ? [{ role: 'system' as const, content: `Mode changed. ${modes[mode].instruction}`, timestamp: Date.now() }, userMessage]
+      const updates = [modeChanged && `Mode changed. ${modes[mode].instruction}`, changedFilesNote(opened.events, workspace.revision)].filter(Boolean);
+      await agent.prompt(updates.length
+        ? [{ role: 'system' as const, content: updates.join('\n\n'), timestamp: Date.now() }, userMessage]
         : [userMessage]);
       await workspace.refresh();
       await files.setActiveWorkspace(workspace, target.kind);

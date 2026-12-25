@@ -1,6 +1,7 @@
 // Browser test suite for the session event log host side (src/session/*).
 // Results are written to #result as JSON and to document.title (read by scripts/headless-run.mjs).
 import type { AgentEvent } from '@earendil-works/pi-agent-core';
+import { changedFilesNote } from './agent/prompt';
 import { SessionDb, SessionLogError } from './session/db';
 import { makeRecorder, newSession, openSession, type SessionEngine } from './session/open';
 import { PiEventLogger } from './session/pi-events';
@@ -395,6 +396,19 @@ test('open: a tab without a session gets the last conversation that can be read,
   await withUnreadable(only.id, async () => {
     assert(await open(`${ws}-other`) !== only.id, 'a new session when none can be read');
   });
+});
+
+test('prompt: the model is told once that files changed since it last saw them', async () => {
+  const result = (data: object) => ({ type: 'tool/result', data: { message: toolResult('c1', JSON.stringify(data)) } }) as unknown as LogEvent;
+  const system = (content: string) => ({ type: 'system/message', data: { message: { role: 'system', content } } }) as unknown as LogEvent;
+  const failed = result({ ok: false, code: 'NOT_FOUND' });
+  eq(changedFilesNote([asked(2, 1, 'hello'), failed], 5), undefined, 'it has seen no files');
+  eq(changedFilesNote([result({ revision: 3 }), result({ revision: 5 }), failed], 5), undefined, 'nothing changed');
+  const note = changedFilesNote([result({ revision: 5 }), result({ revision: 3 }), failed], 5);
+  assert(note?.includes('now at revision 5') && note.includes('read a file again'), 'files changed: ' + note);
+  const told = [result({ revision: 3 }), system(`Mode changed.\n\n${note}`), asked(3, 2, 'hello')];
+  eq(changedFilesNote(told, 5), undefined, 'it knows');
+  assert(changedFilesNote(told, 6)?.includes('now at revision 6'), 'and they changed again');
 });
 
 // ---------- real engine ----------
