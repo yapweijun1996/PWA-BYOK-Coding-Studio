@@ -96,6 +96,10 @@ const sessionDialog = document.querySelector<HTMLDialogElement>('#session-dialog
 const sessionHistoryList = document.querySelector<HTMLOListElement>('#session-history')!;
 const sessionHistoryNote = document.querySelector<HTMLElement>('#session-history-note')!;
 const closeConversations = document.querySelector<HTMLButtonElement>('#close-conversations')!;
+const confirmDelete = document.querySelector<HTMLElement>('#confirm-delete-conversation')!;
+const confirmDeleteText = document.querySelector<HTMLElement>('#delete-conversation-text')!;
+const cancelDelete = document.querySelector<HTMLButtonElement>('#cancel-delete-conversation')!;
+const applyDelete = document.querySelector<HTMLButtonElement>('#delete-conversation')!;
 const closeSessionDialog = document.querySelector<HTMLButtonElement>('#close-session-dialog')!;
 const retryWorkspace = document.querySelector<HTMLButtonElement>('#retry-workspace')!;
 const revision = document.querySelector<HTMLElement>('#revision')!;
@@ -204,8 +208,12 @@ function main() {
       return new Promise<void>((release) => { releases.set(id, release); resolve(true); });
     }).catch(() => resolve(false));
   });
+  const releaseSession = (id: string) => {
+    releases.get(id)?.();
+    releases.delete(id);
+  };
   const releaseSessions = () => {
-    for (const [id, release] of releases) { release(); releases.delete(id); }
+    for (const id of releases.keys()) releaseSession(id);
   };
   const updateControls = () => {
     const available = !providerBusy && !!target && session?.status === 'open';
@@ -517,8 +525,8 @@ function main() {
       session = await openSession({ db: sessionDb, engine, workspaceId: REAL_WORKSPACE_ID, now: Date.now(), claim: claimSession, prefer: ownSession });
       ownSession = session.info.id;
       store(OWN_SESSION, ownSession);
-      for (const [id, release] of releases) {
-        if (id !== session.info.id) { release(); releases.delete(id); }
+      for (const id of releases.keys()) {
+        if (id !== session.info.id) releaseSession(id);
       }
       contextInfo.textContent = '';
       renderTodos(session.status === 'open' ? latestTodos(session.events) : []);
@@ -590,15 +598,54 @@ function main() {
       conversationsNote.textContent = t('conversations.locked');
       return;
     }
+    // Another tab can have deleted it after the list was drawn; loadSession would open a different one.
+    if (!(await sessionDb!.sessionsOf(REAL_WORKSPACE_ID)).some((known) => known.id === id)) {
+      releaseSession(id);
+      if (await listConversations()) conversationsNote.textContent = t('conversations.gone');
+      closeConversations.focus();
+      return;
+    }
     conversationsDialog.close();
     await switchSession(() => { ownSession = id; return loadSession(false); });
     sessionMenuButton.focus(); // it was disabled meanwhile, which drops the focus
+  };
+  const askDelete = (id: string, title: string, from: HTMLButtonElement) => {
+    confirmDeleteText.textContent = t('conversations.deleteConfirm', { title });
+    confirmDelete.hidden = false;
+    cancelDelete.onclick = () => {
+      confirmDelete.hidden = true;
+      from.focus();
+    };
+    applyDelete.onclick = async () => {
+      confirmDelete.hidden = true;
+      const row = [...conversationList.children].indexOf(from.parentElement!);
+      let note = t('conversations.locked');
+      if (await claimSession(id)) { // another tab can have opened it after the list was drawn
+        try {
+          await sessionDb!.deleteSession(id);
+          note = (await listConversations()) ? t('conversations.deleted', { title }) : '';
+        } catch (error) {
+          note = t('conversations.deleteFailed', { message: errorText(error) });
+        } finally {
+          releaseSession(id);
+        }
+      }
+      if (note) conversationsNote.textContent = note;
+      (conversationList.children[row]?.querySelector<HTMLButtonElement>('button:enabled') ?? closeConversations).focus();
+    };
+    cancelDelete.focus();
   };
   async function showConversations() {
     if (!sessionDb) return;
     conversationList.replaceChildren();
     conversationsNote.textContent = t('session.loading');
+    confirmDelete.hidden = true;
     conversationsDialog.showModal();
+    await listConversations();
+  }
+  /** Draws the list as it is now; false when it could not be loaded, which the note then says. */
+  async function listConversations(): Promise<boolean> {
+    if (!sessionDb) return false;
     try {
       const [conversations, locks] = await Promise.all([sessionDb.conversationsOf(REAL_WORKSPACE_ID), navigator.locks.query()]);
       const owned = new Set(locks.held?.map(({ name }) => name));
@@ -606,6 +653,7 @@ function main() {
       conversationList.replaceChildren(...conversations.map(({ id, usedAt, firstMessage }) => {
         const button = document.createElement('button');
         button.type = 'button';
+        button.className = 'conversation-open';
         const title = document.createElement('span');
         title.textContent = clipText(redact(userText(firstMessage as unknown as AgentMessage)).replace(/\s+/g, ' ').trim(), 200);
         const detail = document.createElement('small');
@@ -619,10 +667,21 @@ function main() {
         button.append(title, detail);
         const item = document.createElement('li');
         item.append(button);
+        if (!button.disabled) {
+          const remove = document.createElement('button');
+          remove.type = 'button';
+          remove.className = 'conversation-delete';
+          remove.textContent = t('conversations.delete');
+          remove.setAttribute('aria-label', t('conversations.deleteLabel', { title: title.textContent }));
+          remove.onclick = () => askDelete(id, title.textContent!, remove);
+          item.append(remove);
+        }
         return item;
       }));
+      return true;
     } catch (error) {
       conversationsNote.textContent = t('conversations.failed', { message: errorText(error) });
+      return false;
     }
   }
   async function showSessionHistory() {

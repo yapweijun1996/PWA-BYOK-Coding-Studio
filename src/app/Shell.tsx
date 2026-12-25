@@ -626,6 +626,17 @@ export function Shell() {
           <p id="conversations-note" className="pane-note" role="status" />
           <ul id="conversation-list" className="conversation-list" />
         </div>
+        <div id="confirm-delete-conversation" className="dialog-footer checkpoint-confirm" hidden>
+          <p id="delete-conversation-text" />
+          <div className="actions">
+            <button id="cancel-delete-conversation" type="button">
+{t('checkpoints.cancel')}
+            </button>
+            <button id="delete-conversation" className="primary" type="button" aria-describedby="delete-conversation-text">
+{t('conversations.delete')}
+            </button>
+          </div>
+        </div>
       </dialog>
       <dialog id="session-dialog" aria-labelledby="session-dialog-heading">
         <div className="dialog-heading">

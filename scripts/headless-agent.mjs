@@ -2510,23 +2510,24 @@ async function runSession() {
   const listed = async () => {
     await chooseSessionAction(tab, '#open-conversations');
     return waitFor('conversations listed', () => evaluate(tab, `(() => {
-      const rows = [...document.querySelectorAll('#conversation-list button')];
+      const rows = [...document.querySelectorAll('#conversation-list .conversation-open')];
       return document.querySelector('#conversations-dialog').open && rows.length > 0 && rows.map((row) => ({
-        title: row.querySelector('span').textContent, detail: row.querySelector('small').textContent, disabled: row.disabled,
+        title: row.querySelector('span').textContent, detail: row.querySelector('small').textContent, disabled: row.disabled, deletable: Boolean(row.parentElement.querySelector('.conversation-delete')),
       }));
     })()`));
   };
-  const pick = (index) => evaluate(tab, `document.querySelectorAll('#conversation-list button')[${index}].click()`);
+  const pick = (index) => evaluate(tab, `document.querySelectorAll('#conversation-list .conversation-open')[${index}].click()`);
   const ownId = () => evaluate(tab, "sessionStorage.getItem('studio-session')");
   const own = await ownId();
   let rows = await listed();
   assert.deepEqual(rows.map((row) => row.title), ['Please count messages.', 'Read the file src/a.js.', 'Read the file src/a.js.'], 'last used first, by the first request');
   assert.deepEqual(rows.map((row) => row.disabled), [true, true, false]);
+  assert.deepEqual(rows.map((row) => row.deletable), [false, false, true], 'one that a tab runs cannot be deleted');
   assert.match(rows[0].detail, / · open in another tab$/);
   assert.match(rows[1].detail, / · open now$/);
   assert.match(rows[2].detail, /^\w+ \d+, 20\d\d, \d+:\d\d [AP]M$/);
   // Another tab can open one after the list was drawn.
-  await evaluate(tab, "document.querySelector('#conversation-list button').disabled = false");
+  await evaluate(tab, "document.querySelector('#conversation-list .conversation-open').disabled = false");
   await pick(0);
   await waitFor('taken by the other tab', () => evaluate(tab, "document.querySelector('#conversations-note').textContent.includes('is open in another tab')"));
   assert.equal(await ownId(), own, 'the conversation of this tab stays');
@@ -2581,6 +2582,77 @@ async function runSession() {
   assert.equal(await sessionText(again), `Session · ${turnsBefore + 6} earlier turns`, 'a new tab goes on with the last used conversation');
   assert.equal(await evaluate(again, "sessionStorage.getItem('studio-session')"), own);
   console.log('PASS an earlier conversation can be opened again from the list');
+
+  // 9. Deleting a conversation. `again` runs one, `other` has a list that was drawn before.
+  const listIn = async (page) => {
+    await chooseSessionAction(page, '#open-conversations');
+    await waitFor('list drawn', () => evaluate(page, "document.querySelectorAll('#conversation-list li').length > 0"));
+  };
+  const note = (page) => evaluate(page, "document.querySelector('#conversations-note').textContent");
+  const rowCount = (page) => evaluate(page, "document.querySelectorAll('#conversation-list li').length");
+  const stored = (page, id) => evaluate(page, `(async () => {
+    const db = await new Promise((resolve, reject) => { const open = indexedDB.open('studio-sessions'); open.onsuccess = () => resolve(open.result); open.onerror = () => reject(open.error); });
+    const tx = db.transaction(['sessions', 'events']);
+    const read = (request) => new Promise((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
+    const id = ${JSON.stringify(id ?? null)};
+    const sessions = await read(tx.objectStore('sessions').getAllKeys());
+    const events = await read(tx.objectStore('events').getAllKeys());
+    db.close();
+    return id === null ? { sessions, events: events.length } : { session: sessions.includes(id), events: events.filter(([owner]) => owner === id).length };
+  })()`);
+  await send('Page.bringToFront', {}, again);
+  await viewportOf(again, 390, 700);
+  await switchPanel(again, 'agent');
+  await listIn(again);
+  await listIn(other);
+  assert.equal(await rowCount(again), 3);
+  assert.equal(await evaluate(again, "document.querySelectorAll('.conversation-delete').length"), 1);
+  assert.equal(await evaluate(again, "document.querySelector('.conversation-delete').getAttribute('aria-label')"), 'Delete the conversation “Read the file src/a.js.”');
+  const fits = await evaluate(again, `(() => {
+    const button = document.querySelector('.conversation-delete').getBoundingClientRect();
+    const dialog = document.querySelector('#conversations-dialog').getBoundingClientRect();
+    return { inside: button.right <= dialog.right && dialog.right <= innerWidth, height: button.height, overflow: document.querySelector('#conversations-dialog').scrollWidth - document.querySelector('#conversations-dialog').clientWidth };
+  })()`);
+  assert.ok(fits.inside && fits.height >= 44 && fits.overflow <= 0, 'the button fits a phone: ' + JSON.stringify(fits));
+  const allBefore = await stored(again);
+  await click(again, '.conversation-delete');
+  assert.match(await evaluate(again, "document.querySelector('#delete-conversation-text').textContent"), /^Delete “Read the file src\/a\.js\.”\? This cannot be undone\./);
+  await click(again, '#cancel-delete-conversation');
+  assert.equal(await shown(again, '#confirm-delete-conversation'), false);
+  assert.equal(await evaluate(again, "document.activeElement.className"), 'conversation-delete', 'Cancel returns to the button');
+  assert.deepEqual(await stored(again), allBefore, 'Cancel deletes nothing');
+  // Another tab can take it after the list was drawn.
+  await evaluate(other, `navigator.locks.request('studio-session:${sessionId}', () => new Promise((release) => { window.__release = release; })) && true`);
+  await waitFor('lock taken', () => evaluate(other, 'Boolean(window.__release)'));
+  await click(again, '.conversation-delete');
+  await click(again, '#delete-conversation');
+  await waitFor('not deleted while in use', async () => (await note(again)).includes('is open in another tab'));
+  assert.deepEqual(await stored(again), allBefore);
+  await evaluate(other, 'window.__release()');
+  // The one that cannot be opened can be deleted, with all its events.
+  assert.ok((await stored(again, sessionId)).events > 0);
+  await click(again, '.conversation-delete');
+  await click(again, '#delete-conversation');
+  await waitFor('deleted', async () => (await note(again)) === 'Deleted “Read the file src/a.js.”.');
+  assert.equal(await rowCount(again), 2);
+  assert.deepEqual(await stored(again, sessionId), { session: false, events: 0 });
+  const allAfter = await stored(again);
+  assert.deepEqual(allAfter.sessions, allBefore.sessions.filter((id) => id !== sessionId), 'the others stay');
+  assert.equal(await evaluate(again, "document.querySelector('#conversations-dialog').contains(document.activeElement)"), true, 'the focus stays in the dialog');
+  // The other tab still lists it: picking it opens nothing else.
+  const kept = await evaluate(other, "sessionStorage.getItem('studio-session')");
+  await evaluate(other, "[...document.querySelectorAll('#conversation-list .conversation-open')].find((row) => !row.disabled).click()");
+  await waitFor('gone', async () => (await note(other)) === 'That conversation was deleted in another tab.');
+  assert.equal(await rowCount(other), 2);
+  assert.equal(await evaluate(other, "sessionStorage.getItem('studio-session')"), kept);
+  assert.deepEqual(await stored(other), allAfter, 'nothing was created');
+  await click(again, '#close-conversations');
+  await reloadReady(again);
+  await listIn(again);
+  assert.equal(await rowCount(again), 2, 'also after a reload');
+  assert.equal(await evaluate(again, "sessionStorage.getItem('studio-session')"), own);
+  await click(again, '#close-conversations');
+  console.log('PASS a conversation can be deleted from the list, except one that a tab runs');
 }
 
 async function runStaticPreview() {
