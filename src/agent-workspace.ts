@@ -88,6 +88,7 @@ const newSessionButton = document.querySelector<HTMLButtonElement>('#new-session
 const conversationsButton = document.querySelector<HTMLButtonElement>('#open-conversations')!;
 const conversationsDialog = document.querySelector<HTMLDialogElement>('#conversations-dialog')!;
 const conversationsNote = document.querySelector<HTMLElement>('#conversations-note')!;
+const conversationFilter = document.querySelector<HTMLInputElement>('#conversation-filter')!;
 const conversationList = document.querySelector<HTMLUListElement>('#conversation-list')!;
 const historyButton = document.querySelector<HTMLButtonElement>('#open-session-history')!;
 const exportLogButton = document.querySelector<HTMLButtonElement>('#export-session-log')!;
@@ -625,7 +626,7 @@ function main() {
     };
     applyDelete.onclick = async () => {
       confirmDelete.hidden = true;
-      const row = [...conversationList.children].indexOf(from.parentElement!);
+      const row = shownConversations().indexOf(from.parentElement!);
       const claimed: string[] = [];
       let note = t('conversations.locked');
       try {
@@ -641,12 +642,30 @@ function main() {
       // After the list is drawn, which would show them as open in another tab. When deleting failed, this tab keeps its own.
       for (const id of claimed) if (id !== session?.info.id) releaseSession(id);
       if (listed) conversationsNote.textContent = note;
-      (conversationList.children[row]?.querySelector<HTMLButtonElement>('button:enabled') ?? closeConversations).focus();
+      (shownConversations()[row]?.querySelector<HTMLButtonElement>('button:enabled') ?? closeConversations).focus();
     };
     cancelDelete.focus();
   };
+  const shownConversations = () => [...conversationList.querySelectorAll<HTMLElement>('li:not([hidden])')];
+  /** Shows the conversations with every typed word in their title or time. "Delete all" is only there when all of them are on screen. */
+  const filterConversations = () => {
+    const words = conversationFilter.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const rows = [...conversationList.children] as HTMLElement[];
+    for (const row of rows) {
+      const text = row.querySelector('.conversation-open')!.textContent!.toLowerCase();
+      row.hidden = !words.every((word) => text.includes(word));
+    }
+    confirmDelete.hidden = true; // it can be about one that is no longer shown
+    deleteAll.hidden = words.length > 0 || conversationList.querySelectorAll('.conversation-delete').length < 2;
+    conversationFilter.hidden = rows.length === 0;
+    conversationsNote.textContent = rows.length === 0 ? t('conversations.empty')
+      : words.length ? t('conversations.found', { count: shownConversations().length }) : t('conversations.note');
+  };
+  conversationFilter.oninput = filterConversations;
   async function showConversations() {
     if (!sessionDb) return;
+    conversationFilter.value = '';
+    conversationFilter.hidden = true;
     conversationList.replaceChildren();
     conversationsNote.textContent = t('session.loading');
     confirmDelete.hidden = deleteAll.hidden = true;
@@ -659,7 +678,6 @@ function main() {
     try {
       const [conversations, locks] = await Promise.all([sessionDb.conversationsOf(REAL_WORKSPACE_ID), navigator.locks.query()]);
       const owned = new Set(locks.held?.map(({ name }) => name));
-      conversationsNote.textContent = t(conversations.length ? 'conversations.note' : 'conversations.empty');
       const removable: string[] = [];
       conversationList.replaceChildren(...conversations.map(({ id, usedAt, firstMessage }) => {
         const button = document.createElement('button');
@@ -693,7 +711,7 @@ function main() {
         }
         return item;
       }));
-      deleteAll.hidden = removable.length < 2;
+      filterConversations();
       deleteAll.onclick = () => {
         const open = !!session && removable.includes(session.info.id);
         askDelete(removable, t(open ? 'conversations.deleteAllOpenConfirm' : 'conversations.deleteAllConfirm', { count: removable.length }),

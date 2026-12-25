@@ -623,6 +623,7 @@ export function Shell() {
           </button>
         </div>
         <div className="dialog-body">
+          <input id="conversation-filter" type="search" placeholder={t('conversations.search')} aria-label={t('conversations.search')} autoComplete="off" aria-controls="conversation-list" hidden />
           <p id="conversations-note" className="pane-note" role="status" />
           <ul id="conversation-list" className="conversation-list" />
           <button id="delete-all-conversations" className="compact" type="button" hidden>

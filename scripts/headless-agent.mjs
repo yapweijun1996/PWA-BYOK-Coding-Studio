@@ -2698,15 +2698,47 @@ async function runSession() {
   assert.deepEqual(await stored(again, own), { session: false, events: 0 }, 'and the deleted one stays away');
   console.log('PASS a conversation can be deleted from the list, except one that another tab runs');
 
-  // 10. Deleting all of them at once: one that another tab runs, also when it was opened after the list was drawn, stays.
-  for (let count = 0; count < 2; count++) {
+  // 10. Searching them, then deleting all of them at once: one that another tab runs, also when it was opened after the list was drawn, stays.
+  for (const request of ['Please count messages about the Lighthouse.', 'Please count messages.', 'Please count messages.']) {
     await click(again, '#new-session');
     await waitFor('new session', async () => (await sessionText(again)) === 'New session');
-    await sendText(again, 'Please count messages.');
+    await sendText(again, request);
     await finished(again);
   }
   await listIn(again);
-  assert.equal(await rowCount(again), 4);
+  assert.equal(await rowCount(again), 5);
+  // Searching the list by title and date. "Delete all" is away meanwhile, because it would delete the hidden ones too.
+  const search = async (text) => {
+    await setFilter(again, '#conversation-filter', text);
+    return evaluate(again, `({
+      titles: [...document.querySelectorAll('#conversation-list li:not([hidden]) span')].map((span) => span.textContent),
+      note: document.querySelector('#conversations-note').textContent,
+      deleteAll: !document.querySelector('#delete-all-conversations').hidden,
+      asking: !document.querySelector('#confirm-delete-conversation').hidden,
+    })`);
+  };
+  const everything = await search('');
+  assert.equal(everything.titles.length, 5);
+  assert.equal(everything.deleteAll, true);
+  await click(again, '#delete-all-conversations');
+  assert.deepEqual(await search(' lightHOUSE  count '), { titles: ['Please count messages about the Lighthouse.'], note: '1 conversation found.', deleteAll: false, asking: false });
+  assert.deepEqual(await search('not-in-any-title'), { titles: [], note: '0 conversations found.', deleteAll: false, asking: false });
+  assert.equal((await search(String(new Date().getFullYear()))).titles.length, 5, 'the date counts too');
+  assert.deepEqual(await search(''), everything, 'clearing it shows all of them again');
+  // Deleting a found one keeps the search and the others.
+  const others = (await stored(again)).sessions.length - 1;
+  await search('lighthouse');
+  await click(again, '#conversation-list li:not([hidden]) .conversation-delete');
+  await click(again, '#delete-conversation');
+  await waitFor('the found one deleted', async () => (await note(again)) === 'Deleted “Please count messages about the Lighthouse.”.');
+  assert.equal(await evaluate(again, "document.querySelectorAll('#conversation-list li:not([hidden])').length"), 0);
+  assert.equal(await focused(again), 'close-conversations', 'the focus stays in the dialog');
+  assert.equal((await stored(again)).sessions.length, others);
+  await click(again, '#close-conversations');
+  await listIn(again);
+  assert.equal(await evaluate(again, "document.querySelector('#conversation-filter').value"), '', 'the search starts empty');
+  assert.equal(await evaluate(again, "document.querySelectorAll('#conversation-list li:not([hidden])').length"), 4);
+  console.log('PASS the conversations can be searched by title and date, and one that was found can be deleted');
   const ids = (await stored(again)).sessions;
   const [running, taken] = [await evaluate(other, "sessionStorage.getItem('studio-session')"), fresh];
   const lastOwn = await evaluate(again, "sessionStorage.getItem('studio-session')");
