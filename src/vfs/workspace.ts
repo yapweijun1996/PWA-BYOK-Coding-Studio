@@ -495,33 +495,3 @@ export class Workspace {
     });
   }
 }
-
-/** Browser storage quota, where the browser exposes it (PRD FS-06). */
-export async function storageEstimate(): Promise<{ usage?: number; quota?: number } | null> {
-  if (typeof navigator === 'undefined' || !navigator.storage?.estimate) return null;
-  const e = await navigator.storage.estimate();
-  const out: { usage?: number; quota?: number } = {};
-  if (e.usage !== undefined) out.usage = e.usage;
-  if (e.quota !== undefined) out.quota = e.quota;
-  return out;
-}
-
-/** Ask the browser not to evict this origin's storage. Not a guarantee; iOS behaviour is unconfirmed, so report the result honestly.
- * Some Firefox versions leave persist() pending while a permission prompt is unanswered, so the check is bounded. */
-export async function requestPersistence(): Promise<'granted' | 'denied' | 'unsupported'> {
-  if (typeof navigator === 'undefined' || !navigator.storage?.persist) return 'unsupported';
-  const bounded = (promise: Promise<boolean>, ms = 1500): Promise<boolean> => new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(false), ms);
-    promise.then((value) => { clearTimeout(timer); resolve(value); }, () => { clearTimeout(timer); resolve(false); });
-  });
-  if (navigator.storage.persisted && (await bounded(navigator.storage.persisted()))) return 'granted';
-  return (await bounded(navigator.storage.persist())) ? 'granted' : 'denied';
-}
-
-export type QuotaLevel = 'ok' | 'warn' | 'critical' | 'unknown';
-/** Turn a storage estimate into a UI-ready level (UI/UX design section 6: warn before data loss, never delete by default). */
-export function quotaStatus(est: { usage?: number; quota?: number } | null, warnAt = 0.8, criticalAt = 0.95): { level: QuotaLevel; fraction: number | null } {
-  if (!est || !est.quota || est.usage === undefined) return { level: 'unknown', fraction: null };
-  const fraction = est.usage / est.quota;
-  return { level: fraction >= criticalAt ? 'critical' : fraction >= warnAt ? 'warn' : 'ok', fraction };
-}

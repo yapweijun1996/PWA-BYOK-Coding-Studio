@@ -39,15 +39,19 @@ export function deflateRawSupported(): Promise<boolean> {
   return deflateProbe;
 }
 
-/** Ask the browser to keep this origin's storage; false/undefined means the request was not granted. */
+/** Some Firefox versions leave persist() pending while a permission prompt is unanswered, so no answer in time counts as not granted. */
+function answered(promise: Promise<boolean>, ms = 1500): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms);
+    promise.then((value) => { clearTimeout(timer); resolve(value); }, () => { clearTimeout(timer); resolve(false); });
+  });
+}
+
+/** Ask the browser to keep this origin's storage; false means not granted, undefined that the browser cannot be asked. */
 export async function requestPersistence(): Promise<boolean | undefined> {
-  try {
-    if (!navigator.storage?.persist) return undefined;
-    if (await navigator.storage.persisted()) return true;
-    return await navigator.storage.persist();
-  } catch {
-    return undefined;
-  }
+  if (typeof navigator === 'undefined' || !navigator.storage?.persist) return undefined;
+  if (navigator.storage.persisted && await answered(navigator.storage.persisted())) return true;
+  return answered(navigator.storage.persist());
 }
 
 export async function storageEstimate(): Promise<StorageEstimate | undefined> {

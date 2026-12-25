@@ -61,11 +61,6 @@ export class Credentials {
   get canForget() {
     return this.loadError || this.removalError || this.unreadable.size > 0 || this.states.size > 0;
   }
-  /** Whether a key entered in this tab would be gone after a reload. */
-  get unsaved() {
-    return [...this.states.values()].some((state) => state !== 'persisted')
-      || (this.loadError && [...this.entries.values()].some((entry) => entry.key.trim()));
-  }
   async remember(id: string, entry: SavedKey) {
     if (this.clearing) return;
     this.entries.set(id, entry);

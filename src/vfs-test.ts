@@ -8,7 +8,8 @@ import { VfsError, type VfsErrorCode } from './vfs/errors';
 import { normalizePath } from './vfs/path';
 import { IdbStore, MemoryStore, OpfsStore, openBestStore, openWorkspaceStore, opfsWritesSupported, type Store } from './vfs/store';
 import { formatStorageSize, storageSummary } from './tools/storage-summary';
-import { quotaStatus, requestPersistence, storageEstimate, Workspace } from './vfs/workspace';
+import { Workspace } from './vfs/workspace';
+import { quotaState, requestPersistence, storageEstimate } from './vfs/capabilities';
 import { DEFAULT_IMPORT_LIMITS, MANIFEST_NAME, deflateRaw, exportZip, importZip, planImport, readZip, supportsDeflateRaw, writeZip } from './vfs/zip';
 import { buildRawZip, type RawEntry } from './vfs/zip-test-util';
 
@@ -360,7 +361,7 @@ test('ws: 20 concurrent writers serialize with no lost update', async (_e, ctx) 
 
 test('ws: storage estimate is reported', async () => {
   const e = await storageEstimate();
-  assert(e === null || typeof e.quota === 'number', 'estimate shape');
+  assert(e === undefined || (typeof e.usage === 'number' && typeof e.quota === 'number'), 'estimate shape');
 }, 'opfs');
 
 // ---------- dispatcher ----------
@@ -701,12 +702,13 @@ test('status bar: storage sizes are readable and never round up to 1000 of a uni
 
 test('compat: persistence request and quota levels', async () => {
   const p = await requestPersistence();
-  assert(p === 'granted' || p === 'denied' || p === 'unsupported', 'persist result is one of three honest states');
-  eq(quotaStatus(null).level, 'unknown', 'no estimate');
-  eq(quotaStatus({ usage: 10, quota: 100 }).level, 'ok', 'ok');
-  eq(quotaStatus({ usage: 80, quota: 100 }).level, 'warn', 'warn at 80%');
-  eq(quotaStatus({ usage: 96, quota: 100 }).level, 'critical', 'critical at 95%');
-  eq(quotaStatus({ usage: 5 }).level, 'unknown', 'missing quota');
+  assert(p === true || p === false || p === undefined, 'persist result is granted, not granted, or cannot be asked');
+  eq(quotaState(10, 100), 'ok', 'ok');
+  eq(quotaState(80, 100), 'warning', 'warning at 80%');
+  eq(quotaState(91, 100), 'warning', 'still warning below 92%');
+  eq(quotaState(92, 100), 'critical', 'critical at 92%');
+  eq(quotaState(5, 0), 'ok', 'no quota reported');
+  eq(quotaState(Number.NaN, 100), 'ok', 'unreadable usage');
 }, 'memory');
 
 test('store: OPFS put aborts or closes the writable when write or close fails', async () => {

@@ -955,7 +955,7 @@ function main() {
   };
   // A reload must not drop work, or a key that exists only in this tab.
   initLanguageSetting(() => running ? 'language.blockedRun' : files.unsaved ? 'language.blockedDraft'
-    : promptInput.value.trim() ? 'language.blockedPrompt' : credentials.unsaved ? 'language.blockedKeys' : undefined);
+    : promptInput.value.trim() ? 'language.blockedPrompt' : credentials.hasUnsaved ? 'language.blockedKeys' : undefined);
   restoreExtraModels();
   KeyStore.open()
     .then((store) => credentials.load(store))
@@ -1276,12 +1276,11 @@ function main() {
     } finally {
       clearTimeout(idleTimer);
       worker.dispose();
-      try {
-        await logger?.endTurn(turnReason);
-        await loadSession(false, false);
-      } catch (error) {
-        sessionInfo.textContent = t('session.logFailed', { message: errorText(error) });
-      }
+      let logFailure: unknown;
+      try { await logger?.endTurn(turnReason); } catch (error) { logFailure = error; }
+      // Reloaded even when that write failed: the next turn must start from what storage holds, not from the session as it was before this turn.
+      try { await loadSession(false, false); } catch (error) { logFailure ??= error; }
+      if (logFailure !== undefined) sessionInfo.textContent = t('session.logFailed', { message: errorText(logFailure) });
       stop.onclick = null;
       stop.disabled = true;
       // An approved plan ends the run in Plan mode; the user applies it in Code mode, which is only selected here, never by the model.

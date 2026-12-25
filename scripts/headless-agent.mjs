@@ -1295,6 +1295,33 @@ async function runProviders() {
   assert.match(await evaluate(tab, "document.querySelector('#context-info').textContent"), /\/ (1\.05|1)M/, 'the context indicator uses the listed window');
   console.log('PASS a model missing from the catalog is selectable after Load models and reaches the request');
 
+  // The write that closes a turn in the log fails once. The tab must go on from what storage holds, not from the session as it was before that turn.
+  const userMessages = async () => (await readLog(tab)).events.filter((event) => event.type === 'user/message').length;
+  const loggedBefore = await userMessages();
+  await evaluate(tab, `(() => {
+    const add = IDBObjectStore.prototype.add;
+    IDBObjectStore.prototype.add = function (row, ...rest) {
+      const request = add.call(this, row, ...rest);
+      if (row?.type === 'turn/end') {
+        IDBObjectStore.prototype.add = add;
+        queueMicrotask(() => { try { this.transaction.abort(); } catch { /* already aborted */ } });
+      }
+      return request;
+    };
+  })()`);
+  await sendText(tab, 'List the files.', 'ask');
+  await finished(tab);
+  assert.match(await sessionText(tab), /^Session log failed: /, 'the failed write is reported');
+  await evaluate(tab, 'window.__calls.length = 0');
+  await sendText(tab, 'List the files.', 'ask');
+  await finished(tab);
+  // Every provider request in this suite is answered with a 401, so a turn that ran is one whose request was sent.
+  assert.equal((await evaluate(tab, 'window.__calls')).length, 1, 'the next turn reaches the provider');
+  assert.match(await sessionText(tab), /^Session · \d+ turns$/, 'and its log write succeeds');
+  assert.equal(await userMessages(), loggedBefore + 2, 'both requests are in the log');
+  assert.equal((await readLog(tab)).events.at(-1).type, 'turn/end', 'the log ends with a closed turn');
+  console.log('PASS a failed log write at the end of a turn does not break the next turn');
+
   // OpenRouter: pick the model first, then restrict it to some of the companies that serve it.
   const body = async () => JSON.parse((await evaluate(tab, 'window.__calls'))[0].body);
   const routingReady = () => waitFor('provider list', () => evaluate(tab, "/providers serve this model/.test(document.querySelector('#routing-status').textContent)"));
