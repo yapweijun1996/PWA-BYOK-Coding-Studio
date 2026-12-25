@@ -355,6 +355,7 @@ export const en = {
   'conversations.empty': 'There is no conversation yet.',
   'conversations.search': 'Search titles, dates and content',
   'conversations.found': { one: '{count} conversation found.', other: '{count} conversations found.' },
+  'conversations.unread': { one: 'The content of {count} conversation could not be read.', other: 'The content of {count} conversations could not be read.' },
   'conversations.current': '{time} · open now',
   'conversations.elsewhere': '{time} · open in another tab',
   'conversations.locked': 'That conversation is open in another tab. Go on with it there, or close that tab first.',

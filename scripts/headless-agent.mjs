@@ -2877,6 +2877,19 @@ async function runReopened() {
   assert.deepEqual(await inUse(), [failed]);
   await ask('Give me a short answer.');
   assert.equal(await sessionText(tab), 'Session · 2 turns');
+  // The search still finds what was said in the others and says that one is missing. That one is found by its title.
+  await chooseSessionAction(tab, '#open-conversations');
+  await waitFor('conversations listed', () => evaluate(tab, "document.querySelectorAll('#conversation-list li').length === 2"));
+  const search = async (text) => {
+    await setFilter(tab, '#conversation-filter', text);
+    await waitFor('searched', () => evaluate(tab, "document.querySelector('#conversations-note').textContent !== 'Loading…'"));
+    return evaluate(tab, "[document.querySelector('#conversations-note').textContent, ...[...document.querySelectorAll('#conversation-list li:not([hidden]) span')].map((title) => title.textContent)]");
+  };
+  const missing = 'The content of 1 conversation could not be read.';
+  assert.deepEqual(await search('short answer'), [`1 conversation found. ${missing}`, FAILS]);
+  assert.deepEqual(await search('count messages'), [`1 conversation found. ${missing}`, COUNT]);
+  await click(tab, '#close-conversations');
+  console.log('PASS a conversation that cannot be read does not stop the search in the others');
   await evaluate(tab, 'window.__repair()');
   // The size of the context comes last. Without it the conversation is open, so no other tab may take it.
   await evaluate(tab, `{

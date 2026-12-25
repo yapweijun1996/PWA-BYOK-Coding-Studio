@@ -355,6 +355,7 @@ export const zhCN: Record<Key, Message> = {
   'conversations.empty': '还没有任何会话。',
   'conversations.search': '搜索标题、日期和对话内容',
   'conversations.found': '找到 {count} 个会话。',
+  'conversations.unread': '有 {count} 个会话的内容无法读取。',
   'conversations.current': '{time} · 当前会话',
   'conversations.elsewhere': '{time} · 已在另一个标签页打开',
   'conversations.locked': '这个会话已在另一个标签页打开。请在那边继续，或先关闭那个标签页。',

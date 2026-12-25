@@ -681,19 +681,24 @@ function main() {
   const readContents = async () => {
     const reading: Contents = { texts: new Map(), complete: false };
     contents = reading;
-    try {
-      for (const { dataset: { id } } of [...conversationList.children] as HTMLElement[]) {
+    let failure: unknown;
+    for (const { dataset: { id } } of [...conversationList.children] as HTMLElement[]) {
+      try {
         const events = await sessionDb!.loadEvents(id!);
         if (contents !== reading) return; // the list was closed or opened again
         reading.texts.set(id!, searchText(events, redact).replace(/\s+/g, ' '));
+      } catch (error) {
+        if (contents !== reading) return;
+        failure = error; // only this one is left out, and the note says so
       }
-      reading.complete = true;
-      filterConversations();
-    } catch (error) {
-      if (contents !== reading) return;
-      contents = undefined; // the next search tries again
-      conversationsNote.textContent = t('conversations.failed', { message: errorText(error) });
     }
+    if (failure !== undefined && !reading.texts.size) {
+      contents = undefined; // none can be read: the next search tries again
+      conversationsNote.textContent = t('conversations.failed', { message: errorText(failure) });
+      return;
+    }
+    reading.complete = true;
+    filterConversations();
   };
   /** Shows the conversations with every typed word in their title, time or content. "Delete all" is only there when all of them are on screen. */
   const filterConversations = () => {
@@ -714,9 +719,11 @@ function main() {
     }
     deleteAll.hidden = words.length > 0 || conversationList.querySelectorAll('.conversation-delete').length < 2;
     conversationFilter.hidden = rows.length === 0;
+    const unread = contents?.complete ? rows.filter(({ dataset: { id } }) => !contents!.texts.has(id!)).length : 0;
     conversationsNote.textContent = rows.length === 0 ? t('conversations.empty')
       : !words.length ? t('conversations.note')
-      : contents?.complete ? t('conversations.found', { count: shownConversations().length }) : t('session.loading');
+      : contents?.complete ? [t('conversations.found', { count: shownConversations().length }), ...(unread ? [t('conversations.unread', { count: unread })] : [])].join(' ')
+      : t('session.loading');
   };
   conversationFilter.oninput = () => {
     confirmDelete.hidden = true; // it can be about one that is no longer shown
