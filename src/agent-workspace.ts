@@ -201,6 +201,8 @@ function main() {
   const releases = new Map<string, () => void>();
   /** The session of this tab, also after a reload: another tab can have used a newer one. */
   let ownSession = stored(OWN_SESSION) ?? undefined;
+  /** The open session is from before the last turn, because it could not be loaded again after it. The next request loads it first. */
+  let behindLog = false;
   // Updating reloads the page, so it waits while that would lose work. The update module checks the page itself for the rest.
   initPwa(() => fileEditing ? 'draft' : providerBusy ? 'working' : null);
   const sessionLock = (id: string) => `studio-session:${id}`;
@@ -539,6 +541,7 @@ function main() {
       const prefer = fresh ? (await newSession({ db: sessionDb, workspaceId: REAL_WORKSPACE_ID, now: Date.now() })).id : wanted;
       session = await openSession({ db: sessionDb, engine, workspaceId: REAL_WORKSPACE_ID, now: Date.now(), claim: claimSession, prefer });
       loaded = true;
+      behindLog = false;
       ownSession = session.info.id;
       store(OWN_SESSION, ownSession);
       contextInfo.textContent = '';
@@ -1054,6 +1057,18 @@ function main() {
       setStatus(t('status.workspaceMismatch'));
       return;
     }
+    if (behindLog) {
+      providerBusy = true;
+      updateControls();
+      const loaded = await loadSession(false, { render: false, back: session });
+      providerBusy = false;
+      updateControls();
+      if (!loaded) {
+        setStatus(sessionError || t('status.sessionUnavailable'), 'error');
+        if (sentFromComposer) promptInput.focus();
+        return;
+      }
+    }
     if (picked) {
       providerBusy = true;
       updateControls();
@@ -1319,8 +1334,11 @@ function main() {
       worker.dispose();
       let logFailure: unknown;
       try { await logger?.endTurn(turnReason); } catch (error) { logFailure = error; }
-      // Reloaded even when that write failed: the next turn must start from what storage holds, not from the session as it was before this turn.
-      try { await loadSession(false, { render: false }); } catch (error) { logFailure ??= error; }
+      // Reloaded even when that write failed: the next turn must start from what storage holds, not from the session as it was before
+      // this turn. While storage is full that fails too, because the open turn cannot be closed in the log.
+      await loadSession(false, { render: false, back: opened });
+      behindLog = session === opened;
+      if (behindLog) logFailure ??= sessionError;
       if (logFailure !== undefined) sessionInfo.textContent = t('session.logFailed', { message: errorText(logFailure) });
       stop.onclick = null;
       stop.disabled = true;

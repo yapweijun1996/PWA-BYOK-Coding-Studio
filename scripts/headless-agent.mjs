@@ -1322,6 +1322,38 @@ async function runProviders() {
   assert.equal((await readLog(tab)).events.at(-1).type, 'turn/end', 'the log ends with a closed turn');
   console.log('PASS a failed log write at the end of a turn does not break the next turn');
 
+  // Storage is full from the end of a turn on, so the session cannot be loaded again either. The tab keeps it and tries again with each request.
+  await evaluate(tab, `(() => {
+    const add = IDBObjectStore.prototype.add;
+    let full = false;
+    window.__freeStorage = () => { IDBObjectStore.prototype.add = add; };
+    IDBObjectStore.prototype.add = function (row, ...rest) {
+      const request = add.call(this, row, ...rest);
+      full ||= row?.type === 'turn/end';
+      if (full) queueMicrotask(() => { try { this.transaction.abort(); } catch { /* already aborted */ } });
+      return request;
+    };
+  })()`);
+  const own = await evaluate(tab, "sessionStorage.getItem('studio-session')");
+  const owned = () => evaluate(tab, `navigator.locks.query().then(({ held }) => held.some(({ name }) => name === 'studio-session:${own}'))`);
+  await sendText(tab, 'List the files.', 'ask');
+  await finished(tab);
+  assert.match(await sessionText(tab), /^Session log failed: /);
+  assert.equal(await owned(), true, 'the tab still owns its session');
+  await evaluate(tab, 'window.__calls.length = 0');
+  await sendText(tab, 'Read the file src/a.js.', 'ask');
+  await waitFor('refused while storage is full', async () => (await state(tab)).status.startsWith('Session storage unavailable: '));
+  assert.deepEqual(await evaluate(tab, "[document.querySelector('#agent-prompt').value, document.querySelector('#run').disabled, window.__calls.length]"),
+    ['Read the file src/a.js.', false, 0], 'nothing is sent, and the request can be sent again');
+  await evaluate(tab, "window.__freeStorage(); document.querySelector('#run').click()");
+  await waitFor('sent after storage was freed', async () => (await evaluate(tab, 'window.__calls')).length === 1);
+  await finished(tab);
+  assert.match(await sessionText(tab), /^Session · \d+ turns$/);
+  assert.equal(await userMessages(), loggedBefore + 4, 'both requests are in the log');
+  assert.equal((await readLog(tab)).events.at(-1).type, 'turn/end');
+  assert.equal(await evaluate(tab, "sessionStorage.getItem('studio-session')"), own, 'it is still the same conversation');
+  console.log('PASS after storage was full at the end of a turn the next request is sent as soon as there is space');
+
   // OpenRouter: pick the model first, then restrict it to some of the companies that serve it.
   const body = async () => JSON.parse((await evaluate(tab, 'window.__calls'))[0].body);
   const routingReady = () => waitFor('provider list', () => evaluate(tab, "/providers serve this model/.test(document.querySelector('#routing-status').textContent)"));
